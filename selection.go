@@ -3,14 +3,12 @@ package gql2sql
 import (
 	gql "github.com/graphql-go/graphql"
 	"github.com/graphql-go/graphql/language/ast"
-	"maps"
-	"slices"
 )
 
 // Only the immediate projection is needed here. GraphQL handles output
 // completion and aliases; loaders sharing a field are called once per page.
-func selectedFields(info gql.ResolveInfo) []string {
-	fields, seen := map[string]bool{}, map[string]bool{}
+func selectedFields(info gql.ResolveInfo) map[string][]*ast.Field {
+	fields, seen := map[string][]*ast.Field{}, map[string]bool{}
 	var visit func(*ast.SelectionSet)
 	visit = func(set *ast.SelectionSet) {
 		if set == nil {
@@ -20,7 +18,7 @@ func selectedFields(info gql.ResolveInfo) []string {
 			switch n := item.(type) {
 			case *ast.Field:
 				if included(n.Directives, info.VariableValues) {
-					fields[n.Name.Value] = true
+					fields[n.Name.Value] = append(fields[n.Name.Value], n)
 				}
 			case *ast.InlineFragment:
 				if included(n.Directives, info.VariableValues) {
@@ -38,7 +36,7 @@ func selectedFields(info gql.ResolveInfo) []string {
 	for _, f := range info.FieldASTs {
 		visit(f.SelectionSet)
 	}
-	return slices.Sorted(maps.Keys(fields))
+	return fields
 }
 func included(ds []*ast.Directive, vars map[string]any) bool {
 	for _, d := range ds {

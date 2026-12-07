@@ -2,114 +2,97 @@ package gql2sql
 
 import (
 	"errors"
-	"fmt"
-	gql "github.com/graphql-go/graphql"
+
 	"maps"
 	"slices"
+
+	gql "github.com/graphql-go/graphql"
 )
 
 func required(t gql.Type) *gql.NonNull    { return gql.NewNonNull(t) }
 func arg(t gql.Input) *gql.ArgumentConfig { return &gql.ArgumentConfig{Type: t} }
 
-func (my *Engine) register(m *model, q, mu gql.Fields) error {
-	output := gql.Fields{}
+func (my *Engine) register(m *model, q, mu gql.Fields) {
+	field := func(op string, t gql.Output, args gql.FieldConfigArgument) *gql.Field {
+		return &gql.Field{Type: t, Args: args, Resolve: func(p gql.ResolveParams) (any, error) { return my.resolve(p, m, op) }}
+	}
 	filters := gql.InputObjectConfigFieldMap{}
-	create, patch := gql.InputObjectConfigFieldMap{}, gql.InputObjectConfigFieldMap{}
 	for _, f := range m.Fields {
-		t := m.types[f]
-		var out gql.Output = t
-		if m.columns[f].Required {
-			out = required(t)
-		}
-		output[f] = &gql.Field{Type: out}
-		filters[f] = &gql.InputObjectFieldConfig{Type: t}
+		filters[f] = &gql.InputObjectFieldConfig{Type: m.types[f]}
 	}
-	for f := range m.Loaders {
-		output[f] = &gql.Field{Type: gql.String}
+	where := arg(gql.NewInputObject(gql.InputObjectConfig{Name: m.Name + "Filter", Fields: filters}))
+	id := arg(required(gql.ID))
+	q["get"+m.Name] = field("get", m.object, gql.FieldConfigArgument{"id": id})
+	q["list"+m.Name] = field("list", required(gql.NewList(required(m.object))), gql.FieldConfigArgument{"where": where, "after": arg(gql.ID), "first": {Type: gql.Int, DefaultValue: 50}})
+	q["count"+m.Name] = field("count", required(gql.String), gql.FieldConfigArgument{"where": where})
+	if len(m.Groups)+len(m.Sums) > 0 {
+		q["stats"+m.Name] = m.statsField(where, field)
 	}
+	if m.Delete {
+		mu["delete"+m.Name] = field("delete", required(gql.String), gql.FieldConfigArgument{"id": id})
+	}
+	if len(m.Writable) == 0 {
+		return
+	}
+	create, patch := gql.InputObjectConfigFieldMap{}, gql.InputObjectConfigFieldMap{}
 	for _, f := range m.Writable {
-		var input gql.Input = m.types[f]
+		var t gql.Input = m.types[f]
+		patch[f] = &gql.InputObjectFieldConfig{Type: t}
 		if m.columns[f].Required && !m.columns[f].Default {
-			input = required(input)
+			t = required(t)
 		}
-		create[f] = &gql.InputObjectFieldConfig{Type: input}
-		patch[f] = &gql.InputObjectFieldConfig{Type: m.types[f]}
+		create[f] = &gql.InputObjectFieldConfig{Type: t}
 	}
-	object := gql.NewObject(gql.ObjectConfig{Name: m.Name, Fields: output})
-	filter := gql.NewInputObject(gql.InputObjectConfig{Name: m.Name + "Filter", Fields: filters})
-	add := func(fields gql.Fields, name string, field *gql.Field) error {
-		if fields[name] != nil {
-			return fmt.Errorf("duplicate operation %s", name)
-		}
-		fields[name] = field
-		return nil
+	key := m.columns[m.key]
+	if !key.Generated && !key.Default {
+		create[m.key] = &gql.InputObjectFieldConfig{Type: required(gql.ID)}
 	}
-	for _, op := range []string{"list", "count", "create", "update", "delete"} {
-		var name string
-		args := gql.FieldConfigArgument{}
-		var result gql.Output = gql.String
-		fields := mu
-		switch op {
-		case "list", "count":
-			fields = q
-			args["where"] = arg(filter)
-			name = op + m.Name
-			if op == "list" {
-				result = required(gql.NewList(required(object)))
-				args["first"] = &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 50}
-				args["after"] = arg(gql.ID)
-			}
-		case "create", "update":
-			if len(m.Writable) == 0 {
-				continue
-			}
-			inputs := patch
-			if op == "create" {
-				inputs = create
-			} else {
-				args["id"] = arg(required(gql.ID))
-			}
-			args["input"] = arg(required(gql.NewInputObject(gql.InputObjectConfig{Name: op + m.Name + "Input", Fields: inputs})))
-			name = op + m.Name
-		case "delete":
-			if !m.Delete {
-				continue
-			}
-			args["id"] = arg(required(gql.ID))
-			name = op + m.Name
-		}
-		field := &gql.Field{Type: result, Args: args, Resolve: func(p gql.ResolveParams) (any, error) { return my.resolve(p, m, op) }}
-		if err := add(fields, name, field); err != nil {
-			return err
-		}
+	input := func(prefix string, fields gql.InputObjectConfigFieldMap) *gql.ArgumentConfig {
+		return arg(required(gql.NewInputObject(gql.InputObjectConfig{Name: prefix + m.Name + "Input", Fields: fields})))
 	}
-	return nil
+	if key.Generated || key.Default || m.types[m.key] != nil {
+		mu["create"+m.Name] = field("create", required(gql.String), gql.FieldConfigArgument{"input": input("Create", create)})
+	}
+	mu["update"+m.Name] = field("update", required(gql.String), gql.FieldConfigArgument{"id": id, "input": input("Update", patch)})
 }
 func (my *Engine) resolve(p gql.ResolveParams, m *model, op string) (any, error) {
 	where, _ := p.Args["where"].(map[string]any)
 	input, _ := p.Args["input"].(map[string]any)
 	selected := selectedFields(p.Info)
-	columns := map[string]bool{}
-	access := slices.Sorted(maps.Keys(where))
-	access = append(access, slices.Sorted(maps.Keys(input))...)
-	for _, f := range selected {
-		if l, ok := m.Loaders[f]; ok {
-			columns[l.Key] = true
-			access = append(access, l.Key, f)
-		} else if m.types[f] != nil {
-			columns[f] = true
-			access = append(access, f)
-		}
+	columns, access := m.project(selected)
+	filters, inputs := slices.Sorted(maps.Keys(where)), slices.Sorted(maps.Keys(input))
+	var measures []string
+	if op == "stats" {
+		measures = m.measureFields(p.Args, selected)
 	}
+	access = append(access, filters...)
+	access = append(access, inputs...)
+	access = append(access, measures...)
 	slices.Sort(access)
-	tenant, err := my.policy(p.Context, Access{m.Name, op, slices.Compact(access)})
-	if err != nil || m.Tenant != "" && tenant == "" {
+	grant, err := my.authorize(p.Context, m, Access{Action: op, Fields: slices.Compact(access), Filters: filters, Inputs: inputs, Measures: measures})
+	if err != nil {
 		return nil, errors.New("access denied")
 	}
 	run := p.Context.Value(executionKey{}).(execution)
 	stmt := statement{dialect: my.dialect}
-	if op == "list" || op == "count" {
-		return my.read(p, m, run, &stmt, op, tenant, where, columns, selected)
+	if op == "stats" {
+		return my.stats(p, m, run, &stmt, grant, where, selected)
 	}
-	return my.write(p, m, run, &stmt, op, tenant, input)
+	if op == "get" {
+		stmt.match(m.key, "=", p.Args["id"])
+		p.Args = map[string]any{"first": 1}
+		result, err := my.read(p, m, run, &stmt, "list", grant, nil, columns, selected)
+		if err != nil {
+			return nil, err
+		}
+		rows := result.([]map[string]any)
+		if len(rows) == 0 {
+			return nil, nil
+		}
+		return rows[0], nil
+	}
+	if op == "list" || op == "count" {
+		return my.read(p, m, run, &stmt, op, grant, where, columns, selected)
+	}
+	return my.write(p, m, run, &stmt, op, grant, input)
 }

@@ -16,24 +16,29 @@ import (
 
 type Source interface {
 	catalog.Dialect
-	Triggers(table, clock string) []string
+	Triggers(table, clock, tenant string) []string
 }
 type Clock struct {
 	dialect Source
-	tables  map[string]string
+	tables  map[string]engine.Resource
 }
 
 var name = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
-// New maps GraphQL resource names to physical tables. Each clock represents
-// all tenants of one table. Caches still partition values by tenant.
-func New(dialect Source, tables map[string]string) (*Clock, error) {
-	c := &Clock{dialect: dialect, tables: map[string]string{}}
-	for resource, table := range tables {
-		if !name.MatchString(table) || len(table) > 63 {
-			return nil, fmt.Errorf("invalid table %q", table)
+// New derives the version namespace and tenant column from each resource.
+func New(dialect Source, resources ...engine.Resource) (*Clock, error) {
+	if dialect == nil {
+		return nil, fmt.Errorf("change source required")
+	}
+	c := &Clock{dialect: dialect, tables: map[string]engine.Resource{}}
+	for _, r := range resources {
+		if _, exists := c.tables[r.Name]; exists || !name.MatchString(r.Name) {
+			return nil, fmt.Errorf("invalid or duplicate resource %q", r.Name)
 		}
-		c.tables[resource] = table
+		if !name.MatchString(r.Table) || len(r.Table) > 63 || r.Tenant != "" && !name.MatchString(r.Tenant) {
+			return nil, fmt.Errorf("invalid table or tenant column %q", r.Table)
+		}
+		c.tables[r.Name] = r
 	}
 	return c, nil
 }
@@ -45,25 +50,34 @@ func clockName(table string) string {
 // Migration returns ordered one-time migration statements. The incarnation
 // distinguishes a rebuilt clock from cached values of an earlier installation.
 func (my *Clock) Migration(resource string) ([]string, error) {
-	table, ok := my.tables[resource]
+	r, ok := my.tables[resource]
 	if !ok {
 		return nil, fmt.Errorf("unknown resource %q", resource)
 	}
-	clock := clockName(table)
+	clock := clockName(r.Table)
 	q := my.dialect.Quote(clock)
 	token := strings.ToLower(rand.Text())
-	ddl := []string{"CREATE TABLE " + q + " (slot INTEGER PRIMARY KEY, epoch VARCHAR(64) NOT NULL, version BIGINT NOT NULL)",
-		"INSERT INTO " + q + " (slot,epoch,version) VALUES (1,'" + token + "',0)"}
-	return append(ddl, my.dialect.Triggers(table, clock)...), nil
+	// The base row is the readiness marker. MySQL DDL may commit partway
+	// through setup; the engine bypasses caching until the last statement.
+	ddl := []string{"CREATE TABLE " + q + " (slot VARCHAR(190) PRIMARY KEY, epoch VARCHAR(64) NOT NULL DEFAULT '', version BIGINT NOT NULL)"}
+	ddl = append(ddl, my.dialect.Triggers(r.Table, clock, r.Tenant)...)
+	return append(ddl, "INSERT INTO "+q+" (slot,epoch,version) VALUES ('','"+token+"',0)"), nil
 }
 
 // Revision reads a committed version from the same primary as the query.
 func (my *Clock) Revision(ctx context.Context, db engine.Runner, resource, tenant string) (string, error) {
-	table, ok := my.tables[resource]
+	r, ok := my.tables[resource]
 	if !ok {
 		return "", nil
 	}
-	rows, err := db.QueryContext(ctx, "SELECT epoch,version FROM "+my.dialect.Quote(clockName(table))+" WHERE slot=1")
+	clock := my.dialect.Quote(clockName(r.Table))
+	var args []any
+	query := "SELECT base.epoch,base.version,0 FROM " + clock + " base WHERE base.slot=''"
+	if r.Tenant != "" {
+		query = "SELECT base.epoch,base.version,COALESCE(t.version,0) FROM " + clock + " base LEFT JOIN " + clock + " t ON t.slot=" + my.dialect.Bind(1) + " WHERE base.slot=''"
+		args = []any{tenant}
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return "", err
 	}
@@ -75,9 +89,9 @@ func (my *Clock) Revision(ctx context.Context, db engine.Runner, resource, tenan
 		return "", fmt.Errorf("clock not initialized for %s", resource)
 	}
 	var epoch string
-	var version int64
-	if err := rows.Scan(&epoch, &version); err != nil {
+	var version, scoped int64
+	if err := rows.Scan(&epoch, &version, &scoped); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s/%d", epoch, version), rows.Err()
+	return fmt.Sprintf("%s/%d/%d", epoch, version, scoped), rows.Err()
 }

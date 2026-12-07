@@ -1,0 +1,103 @@
+# gql2sql
+
+gql2sql 从已有数据库读取字段、主键和外键，为显式登记的资源生成 GraphQL 接口。引擎接收标准 `*sql.DB`，无需安装数据库扩展。PostgreSQL、MySQL 和 SQLite 各有独立方言包。运行环境为 Go 1.27.4 或更新版本。
+
+## 接入
+
+```go
+pool, err := db.DB() // db 为应用现有的 *gorm.DB；已有 *sql.DB 时直接使用
+if err != nil {
+    return err
+}
+
+products := gql2sql.Resource{
+    Name: "Product", Table: "products", Tenant: "merchant_id",
+    Fields:   []string{"id", "name", "category_id", "price"},
+    Writable: []string{"name", "category_id", "price"},
+    Groups:   []string{"category_id"}, Sums: []string{"price"},
+    Relations: map[string]string{"category": "category_id"},
+}
+categories := gql2sql.Resource{
+    Name: "Category", Table: "categories", Tenant: "merchant_id",
+    Fields: []string{"id", "name"},
+}
+
+engine, err := gql2sql.New(ctx, pool, postgres.Dialect{}, gql2sql.Config{
+    Resources: []gql2sql.Resource{products, categories},
+    Policy:    authorize, // 应用根据已认证会话实现
+})
+if err != nil {
+    return err
+}
+mux.Handle("/graphql", authenticate(engine))
+```
+
+`products.category_id` 应有指向 `categories` 主键的外键。数据库连接池由应用关闭。请先运行数据库迁移，再构建引擎；结构或配置变化后重新构建并切换实例。
+
+上面的登记会生成 `getProduct`、`listProduct`、`countProduct`、`statsProduct`、`createProduct` 和 `updateProduct`。设置 `Delete: true` 才会生成删除操作。配置 `Operations` 可进一步限制根操作，例如仅开放 `get`、`list` 和 `update`。例如：
+
+```graphql
+query Catalog($after: ID) {
+  listProduct(first: 50, after: $after) {
+    id
+    name
+    category { name }
+  }
+  statsProduct(group: BY_category_id) { group count sum_price }
+}
+```
+
+列表按主键升序，`after` 为上一页最后一条主键，默认 50 条，上限 200 条。过滤输入支持已开放列的等值条件。主键使用 ID；大整数、十进制数、计数和受影响行数使用字符串传输。统计采用底层数据库的数值语义。当前支持单列主键和指向已登记资源主键的多对一关系。一个关系投影最多对本页发起一次批量查询。配置错误、歧义关系和不支持的公开字段类型会阻止构建。
+
+## 身份、权限与事务
+
+所有用户共享一份 schema 和标准自省。宿主负责验证身份并放入请求 context；每次执行重新调用 `Policy`。权限输入包括资源、动作、字段，以及参与过滤、写入和统计的字段。拒绝时返回错误。授权返回值示意：
+
+```go
+return gql2sql.Grant{
+    Tenant: session.MerchantID,
+    Match: map[string]any{"owner_id": session.UserID},
+}, nil
+```
+
+`Tenant` 和 `Match` 由服务端决定。引擎把它们绑定到查询、统计、更新和删除条件，在新增记录中填入固定值。跨租户关联会再次应用目标资源的策略。允许所有操作的策略会把相应写权限交给调用方，部署时必须提供适当的应用策略。固定客户端可用 `Config.Documents` 限制可执行文档；需要自省的客户端要一并登记其自省文档。
+
+一个独立 mutation 操作中的根字段共用事务；任一字段失败则回滚。调用方已经开启事务时使用 `ExecuteOn`。GORM 事务可直接传 `tx.Statement.ConnPool`。在 GORM transaction 回调里检查 GraphQL 错误并返回 error，让 GORM 执行回滚。查询要求多条 SQL 共享快照时，也可传入隔离级别合适的事务。引擎生成的 SQL 直接走数据库驱动；GORM 的业务钩子、软删除等语义须通过策略或业务动作明确实现。
+
+## 扩展
+
+- `Resource.Loaders` 将计算字段关联到父记录的键。一次调用接收当前 Runner 和一批去重后的键；返回值按键分配，缺项为 null。默认输出 String，可声明 GraphQL 对象类型。加载器应在数据库查询或外部请求中执行相同的身份约束。
+- `Config.Actions` 登记带类型、参数和所属资源的业务 mutation。回调接收本次事务和已经计算的 Grant，业务代码负责状态机、行条件及第三方副作用。需要可靠投递的外部操作应使用应用事务 outbox。
+- 单实例直接挂载 Engine。可选的独立 [gateway 模块](gateway/) 使用 Nautilus 对固定 HTTPS 服务执行自省并合并查询和 mutation；重复根字段会阻止启动。宿主通过 HTTP Transport 签发下游凭据，下游独立鉴权。网关目前接受查询和 mutation 后端，订阅使用引擎直连入口。跨服务写入没有分布式事务。
+
+## 缓存与订阅
+
+每个引擎有界缓存已验证的 GraphQL 文档。查询结果缓存默认关闭。启用后仍先鉴权；键包含资源、租户、权限分区、参数化 SQL、绑定值、投影和数据修订。应用使用额外会话级可见性时，必须提供对应的 `Grant.Partition` 并保证数据库会话隔离；无法表达这些依赖时保持结果直读。事务内绕过结果缓存。外部计算字段每次批量加载。每实例缓存最多 256 份基础查询结果，估算超过 1 MiB 的单项跳过缓存。
+
+有可靠修订号时传 `Config.Revision`。仓库自带可选的触发器实现：
+
+```go
+clock, err := change.New(postgres.Dialect{}, products, categories)
+if err != nil { return err }
+// 在受控迁移中分别调用 clock.Migration("Product")、clock.Migration("Category")，
+// 将返回的 SQL 固化到迁移文件并仅执行一次。引擎启动不会执行 DDL。
+config.Revision = clock.Revision
+```
+
+外部应用通过普通 INSERT、UPDATE、DELETE 写入时，同一事务推进修订；修改租户归属会同时推进旧、新租户。读取缓存前在主库查询修订，因此多个实例可各自保存结果，无需 Redis。版本不可读时直接读取业务表。简单查询本身很便宜时，可按资源关闭此机制。租户键需采用统一的规范值（如规范 UUID），长度不超过 190 字符，且与版本表使用一致的相等语义。
+
+PostgreSQL 触发器也覆盖 TRUNCATE。MySQL 的 TRUNCATE、外键级联、绕开触发器的导入，以及数据库恢复和切换到历史副本，需要由运维迁移主动推进全局修订或重建缓存实例。SQLite 使用会触发隐式删除的 REPLACE 时，应启用递归触发器，或采用普通 UPDATE / UPSERT。无法保证写入覆盖时，保持相关资源直读。迁移角色需要 DDL 权限，写入角色需要能够执行相应触发器和其中的版本更新。
+
+`Config.Refresh` 大于零时，公开 `watch<Resource>` 最新快照订阅。通过 Go channel 或带 `Accept: text/event-stream` 的 HTTP POST 消费。按配置间隔重新鉴权、读取并比较结果。接入变更时钟后，未变化的基础结果可复用；普通账号也可直接轮询。每实例最多 128 条并行订阅。订阅会合并中间状态；持久事件重放和原生 WAL/binlog 消费不在此版本内。
+
+## 验证
+
+```sh
+go test -race ./...
+./scripts/test.sh
+GQL2SQL_SOAK=90s ./scripts/test.sh
+```
+
+完整脚本启动隔离的 PostgreSQL 18 和 MySQL 8.4 临时容器，SQLite 使用临时文件，结束后清理。覆盖三库 CRUD、关系、租户、自省、外部写入失效、事务与网关；另有真实 HTTP/SSE、GORM 回滚和 SQL 次数回归。性能测试报告耗时、吞吐和分配，持续压测可通过 `GQL2SQL_P95_BUDGET` 传入目标环境的 p95 上限。微基准与 HTTP 压测的测量口径不同。
+
+实测负载、回归项目和复现口径见[首版验证记录](docs/verification.md)。

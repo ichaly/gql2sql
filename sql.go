@@ -2,15 +2,19 @@ package gql2sql
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"gitee.com/ichaly/gql2sql/catalog"
-	gql "github.com/graphql-go/graphql"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"gitee.com/ichaly/gql2sql/catalog"
+	gql "github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/language/ast"
 )
 
 type statement struct {
@@ -45,29 +49,19 @@ func (my *Engine) failed(ctx context.Context, err error) error {
 	return errors.New("operation failed")
 }
 
-func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statement, op, tenant string, filter map[string]any, projection map[string]bool, selected []string) (any, error) {
+func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statement, op string, grant Grant, filter map[string]any, projection map[string]bool, selected map[string][]*ast.Field) (any, error) {
 	q := my.dialect.Quote
-	if m.Tenant != "" {
-		s.match(m.Tenant, "=", tenant)
-	}
+	s.restrict(grant.Match)
 	for _, f := range slices.Sorted(maps.Keys(filter)) {
 		s.match(f, "=", filter[f])
 	}
 	table := " FROM " + q(m.Table)
 	if op == "count" {
-		rows, err := run.runner.QueryContext(p.Context, "SELECT COUNT(*)"+table+s.where(), s.args...)
+		rows, err := my.fetch(p.Context, run, m, grant, "SELECT COUNT(*)"+table+s.where(), s.args, []string{"count"})
 		if err != nil {
-			return nil, my.failed(p.Context, err)
+			return nil, err
 		}
-		defer rows.Close()
-		var n int64
-		if !rows.Next() {
-			return nil, my.failed(p.Context, errors.New("missing count row"))
-		}
-		if err = rows.Scan(&n); err != nil {
-			return nil, my.failed(p.Context, err)
-		}
-		return strconv.FormatInt(n, 10), nil
+		return fmt.Sprint(rows[0]["count"]), nil
 	}
 	first, _ := p.Args["first"].(int)
 	if first < 0 || first > 200 {
@@ -85,39 +79,16 @@ func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statemen
 		quoted[i] = q(f)
 	}
 	query := "SELECT " + strings.Join(quoted, ",") + table + s.where() + " ORDER BY " + q(m.key) + " LIMIT " + s.bind(first)
-	cacheKey := ""
-	if run.pooled && my.revision != nil {
-		revision, err := my.revision(p.Context, run.runner, m.Name, tenant)
-		if err == nil && revision != "" {
-			key, err := json.Marshal([]any{m.Name, tenant, revision, query, s.args})
-			if err != nil {
-				return nil, my.failed(p.Context, err)
-			}
-			cacheKey = string(key)
-		} else if err != nil && my.report != nil {
-			my.report(p.Context, err)
-		}
+	records, err := my.fetch(p.Context, run, m, grant, query, s.args, columns)
+	if err != nil {
+		return nil, err
 	}
-	var records []map[string]any
-	hit := false
-	if cacheKey != "" {
-		records, hit = my.results.Get(cacheKey)
-	}
-	if !hit {
-		var err error
-		records, err = readRows(p.Context, run.runner, query, s.args, columns)
-		if err != nil {
-			return nil, my.failed(p.Context, err)
-		}
-		if cacheKey != "" {
-			my.results.Add(cacheKey, records)
-		}
-	}
-	// Cached SQL rows stay immutable. External fields always load fresh.
+	// Attach fields to private copies, preserving immutable cached rows.
 	copied := false
-	for _, f := range selected {
-		loader, ok := m.Loaders[f]
-		if !ok || len(records) == 0 {
+	for f, nodes := range selected {
+		loader, custom := m.Loaders[f]
+		rel, related := m.links[f]
+		if len(records) == 0 || (!custom && !related) {
 			continue
 		}
 		if !copied {
@@ -127,25 +98,86 @@ func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statemen
 			}
 			copied = true
 		}
+		if related {
+			child := p
+			child.Info.FieldASTs = nodes
+			if err := my.join(child, run, records, f, rel); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		keys := map[string]bool{}
 		for _, row := range records {
 			if v := row[loader.Key]; v != nil {
 				keys[fmt.Sprint(v)] = true
 			}
 		}
-		values, err := loader.Load(p.Context, slices.Sorted(maps.Keys(keys)))
+		values, err := loader.Load(p.Context, run.runner, slices.Sorted(maps.Keys(keys)))
 		if err != nil {
 			return nil, my.failed(p.Context, err)
 		}
 		for _, row := range records {
 			if v := row[loader.Key]; v != nil {
 				if value, ok := values[fmt.Sprint(v)]; ok {
+					if ts, ok := v.(time.Time); ok {
+						v = ts.Format(time.RFC3339Nano)
+					}
 					row[f] = value
 				}
 			}
 		}
 	}
 	return records, nil
+}
+
+// fetch shares raw projections only; relations and external fields are completed
+// after a cache hit, using their own current permissions and dependencies.
+func (my *Engine) fetch(ctx context.Context, run execution, m *model, grant Grant, query string, args []any, columns []string) ([]map[string]any, error) {
+	var key [sha256.Size]byte
+	cache := false
+	if run.pooled && my.revision != nil {
+		rev, err := my.revision(ctx, run.runner, m.Name, grant.Tenant)
+		if err != nil && my.report != nil {
+			my.report(ctx, err)
+		}
+		if err == nil && rev != "" {
+			data, err := json.Marshal([]any{m.Name, grant.Tenant, grant.Partition, rev, query, args, columns})
+			if err != nil {
+				return nil, my.failed(ctx, err)
+			}
+			key = sha256.Sum256(data)
+			cache = true
+			if rows, ok := my.results.Get(key); ok {
+				return rows, nil
+			}
+		}
+	}
+	rows, err := readRows(ctx, run.runner, query, args, columns)
+	if err != nil {
+		return nil, my.failed(ctx, err)
+	}
+	if cache && cacheable(rows) {
+		my.results.Add(key, rows)
+	}
+	return rows, nil
+}
+
+// Bound the amount retained per entry independently of the database column widths.
+func cacheable(rows []map[string]any) bool {
+	size := 0
+	for _, row := range rows {
+		size += 64
+		for k, v := range row {
+			size += len(k) + 48
+			if s, ok := v.(string); ok {
+				size += len(s)
+			}
+		}
+		if size > 1<<20 {
+			return false
+		}
+	}
+	return true
 }
 func readRows(ctx context.Context, db Runner, query string, args []any, columns []string) ([]map[string]any, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
@@ -169,14 +201,29 @@ func readRows(ctx context.Context, db Runner, query string, args []any, columns 
 			if b, ok := v.([]byte); ok {
 				v = string(b)
 			}
+			if ts, ok := v.(time.Time); ok {
+				v = ts.Format(time.RFC3339Nano)
+			}
 			row[f] = v
 		}
 		records = append(records, row)
 	}
 	return records, rows.Err()
 }
-func (my *Engine) write(p gql.ResolveParams, m *model, run execution, s *statement, op, tenant string, input map[string]any) (any, error) {
+func (my *Engine) write(p gql.ResolveParams, m *model, run execution, s *statement, op string, grant Grant, input map[string]any) (any, error) {
 	q := my.dialect.Quote
+	input = maps.Clone(input)
+	if op == "create" && input == nil {
+		input = map[string]any{}
+	}
+	for col, value := range grant.Match {
+		if _, ok := input[col]; ok {
+			return nil, errors.New("scoped field cannot be assigned")
+		}
+		if op == "create" {
+			input[col] = value
+		}
+	}
 	keys := slices.Sorted(maps.Keys(input))
 	names, values, assignments := []string{}, []string{}, []string{}
 	for _, f := range keys {
@@ -191,19 +238,13 @@ func (my *Engine) write(p gql.ResolveParams, m *model, run execution, s *stateme
 	table := q(m.Table)
 	var query string
 	if op == "create" {
-		if m.Tenant != "" {
-			names = append(names, q(m.Tenant))
-			values = append(values, s.bind(tenant))
-		}
 		if len(names) == 0 {
 			return nil, errors.New("empty input")
 		}
 		query = "INSERT INTO " + table + " (" + strings.Join(names, ",") + ") VALUES (" + strings.Join(values, ",") + ")"
 	} else {
 		s.match(m.key, "=", p.Args["id"])
-		if m.Tenant != "" {
-			s.match(m.Tenant, "=", tenant)
-		}
+		s.restrict(grant.Match)
 		if op == "delete" {
 			query = "DELETE FROM " + table + s.where()
 		} else {

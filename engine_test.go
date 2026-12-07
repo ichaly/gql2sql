@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/change"
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
@@ -24,12 +26,12 @@ import (
 
 type identity struct{}
 
-func policy(ctx context.Context, a engine.Access) (string, error) {
+func policy(ctx context.Context, a engine.Access) (engine.Grant, error) {
 	tenant, _ := ctx.Value(identity{}).(string)
 	if tenant == "" {
-		return "", errors.New("denied")
+		return engine.Grant{}, errors.New("denied")
 	}
-	return tenant, nil
+	return engine.Grant{Tenant: tenant}, nil
 }
 func configured() *engine.Config {
 	return &engine.Config{Policy: policy, Resources: []engine.Resource{{Name: "Product", Table: "products", Tenant: "tenant", Fields: []string{"id", "name"}, Writable: []string{"name"}, Delete: true}}}
@@ -70,7 +72,7 @@ func setup(t testing.TB, db *sql.DB, d catalog.Dialect, c *engine.Config) *engin
 func TestDialects(t *testing.T) {
 	for _, test := range []struct {
 		driver, env, id string
-		dialect         catalog.Dialect
+		dialect         change.Source
 	}{
 		{"sqlite3", "", "integer primary key", sqlite.Dialect{}},
 		{"pgx", "GQL2SQL_TEST_POSTGRES", "serial primary key", postgres.Dialect{}},
@@ -88,13 +90,44 @@ func TestDialects(t *testing.T) {
 				db = database(t, test.driver, dsn)
 			}
 			// Refuse to take over any existing fixture.
-			exec(t, db, "CREATE TABLE products(id "+test.id+", tenant varchar(40) NOT NULL,name varchar(80) NOT NULL)")
+			exec(t, db, "CREATE TABLE brands(id integer primary key,tenant varchar(40) NOT NULL,name varchar(80) NOT NULL)")
+			t.Cleanup(func() { exec(t, db, "DROP TABLE brands") })
+			exec(t, db, "INSERT INTO brands VALUES(1,'A','visible'),(2,'B','private')")
+			exec(t, db, "CREATE TABLE products(id "+test.id+", tenant varchar(40) NOT NULL,name varchar(80) NOT NULL,brand integer,quantity integer NOT NULL DEFAULT 0, FOREIGN KEY (brand) REFERENCES brands(id))")
 			t.Cleanup(func() { exec(t, db, "DROP TABLE products") })
 			cfg := configured()
+			cfg.Resources[0].Relations = map[string]string{"maker": "brand"}
+			cfg.Resources[0].Fields = append(cfg.Resources[0].Fields, "quantity")
+			cfg.Resources[0].Groups = []string{"name"}
+			cfg.Resources[0].Sums = []string{"quantity"}
+			cfg.Resources = append(cfg.Resources, engine.Resource{Name: "Brand", Table: "brands", Tenant: "tenant", Fields: []string{"id", "name"}})
+			clock, err := change.New(test.dialect.(change.Source), cfg.Resources[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			migration, err := clock.Migration("Product")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Each run owns its clock; database tests may be repeated on the same disposable DB.
+			t.Cleanup(func() {
+				exec(t, db, "DROP TABLE "+strings.Fields(migration[0])[2])
+				if test.driver == "pgx" {
+					for _, ddl := range migration {
+						if strings.HasPrefix(ddl, "CREATE FUNCTION ") {
+							exec(t, db, "DROP FUNCTION "+strings.Fields(ddl)[2]+" CASCADE")
+						}
+					}
+				}
+			})
+			for _, ddl := range migration {
+				exec(t, db, ddl)
+			}
+			cfg.Revision = clock.Revision
 			var calls atomic.Int32
-			cfg.Resources[0].Loaders = map[string]engine.Loader{"label": {Key: "name", Load: func(_ context.Context, keys []string) (map[string]string, error) {
+			cfg.Resources[0].Loaders = map[string]engine.Loader{"label": {Key: "name", Load: func(_ context.Context, _ engine.Runner, keys []string) (map[string]any, error) {
 				calls.Add(1)
-				out := map[string]string{}
+				out := map[string]any{}
 				for _, k := range keys {
 					out[k] = "item " + k
 				}
@@ -108,6 +141,32 @@ func TestDialects(t *testing.T) {
 				success(t, e.Execute(ctx, create, "Add", map[string]any{"name": name}))
 			}
 			success(t, e.Execute(b, create, "Add", map[string]any{"name": "hidden"}))
+			peer := setup(t, db, test.dialect, cfg)
+			foreign := "{listProduct{maker{name}}}"
+			first := success(t, peer.Execute(ctx, foreign, "", nil))
+			if first["listProduct"].([]any)[0].(map[string]any)["maker"] != nil {
+				t.Fatal(first)
+			}
+			exec(t, db, "UPDATE products SET brand=1 WHERE name='one'")
+			exec(t, db, "UPDATE products SET brand=2 WHERE name='two'")
+			before, err := clock.Revision(ctx, db, "Product", "B")
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec(t, db, "UPDATE products SET name='one' WHERE name='one' AND tenant='A'")
+			after, err := clock.Revision(ctx, db, "Product", "B")
+			if err != nil || before != after {
+				t.Fatal("unrelated tenant clock changed", err)
+			}
+			changed := success(t, peer.Execute(ctx, foreign, "", nil))["listProduct"].([]any)
+			if changed[0].(map[string]any)["maker"].(map[string]any)["name"] != "visible" || changed[1].(map[string]any)["maker"] != nil {
+				t.Fatal(changed)
+			}
+
+			stats := success(t, e.Execute(ctx, "{statsProduct(group:BY_name){group count sum_quantity}}", "", nil))
+			if groups := stats["statsProduct"].([]any); len(groups) != 2 || groups[0].(map[string]any)["sum_quantity"] != "0" {
+				t.Fatal(stats)
+			}
 			listing := `query {listProduct{...Fields} countProduct} fragment Fields on Product{id name label}`
 			r := success(t, e.Execute(ctx, listing, "", nil))
 			rows := r["listProduct"].([]any)
@@ -152,9 +211,9 @@ func TestPolicyBeforeCache(t *testing.T) {
 	exec(t, db, "CREATE TABLE products(id INTEGER PRIMARY KEY,tenant text,name text)")
 	c := configured()
 	var deny atomic.Bool
-	c.Policy = func(ctx context.Context, a engine.Access) (string, error) {
+	c.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 		if deny.Load() {
-			return "", errors.New("revoked")
+			return engine.Grant{}, errors.New("revoked")
 		}
 		return policy(ctx, a)
 	}

@@ -3,12 +3,15 @@ package gql2sql
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	gql "github.com/graphql-go/graphql"
@@ -27,25 +30,41 @@ type Runner interface {
 type Resource struct {
 	Name, Table, Tenant string
 	Fields, Writable    []string
+	Groups, Sums        []string
+	Operations          []string
 	Delete              bool
 	Loaders             map[string]Loader
+	// Relations maps a public field to the local column of a single-column foreign key.
+	Relations map[string]string
 }
 
-// Loader resolves a computed string for every distinct key in one page.
+// Loader resolves a typed field for every distinct key in one page.
 // A missing key produces null. Context contains the caller's identity.
 type Loader struct {
+	Type gql.Output
 	Key  string
-	Load func(context.Context, []string) (map[string]string, error)
+	Load func(context.Context, Runner, []string) (map[string]any, error)
 }
 type Access struct {
-	Resource, Action string
-	Fields           []string
+	Resource, Action          string
+	Filters, Inputs, Measures []string
+	Fields                    []string
 }
 
-// Policy must authorize every named field for the action. The return value
-// is the trusted tenant ID for tenant-scoped tables.
-type Policy func(context.Context, Access) (string, error)
+// Grant contains trusted server-side row predicates. Match applies to reads,
+// counts and writes, and supplies immutable values on create.
+type Grant struct {
+	Tenant string
+	Match  map[string]any
+	// Partition separates materialized results when external session settings
+	// affect visibility beyond Tenant and Match.
+	Partition string
+}
+type Policy func(context.Context, Access) (Grant, error)
 type Config struct {
+	Actions map[string]Action
+	// Refresh enables latest-state subscriptions when positive.
+	Refresh   time.Duration
 	Resources []Resource
 	Policy    Policy
 	// Optional error sink for database and integration errors, never sent to clients.
@@ -57,14 +76,16 @@ type Config struct {
 	Documents []string
 }
 type Engine struct {
+	streams   chan struct{}
+	refresh   time.Duration
 	db        *sql.DB
 	dialect   catalog.Dialect
 	policy    Policy
 	report    func(context.Context, error)
 	revision  func(context.Context, Runner, string, string) (string, error)
 	schema    gql.Schema
-	plans     *lru.Cache[string, *ast.Document]
-	results   *lru.Cache[string, []map[string]any]
+	parsed    *lru.Cache[string, *ast.Document]
+	results   *lru.Cache[[sha256.Size]byte, []map[string]any]
 	documents map[string]bool
 }
 type model struct {
@@ -72,6 +93,8 @@ type model struct {
 	key     string
 	columns map[string]catalog.Column
 	types   map[string]*gql.Scalar
+	object  *gql.Object
+	links   map[string]link
 }
 type execution struct {
 	runner Runner
@@ -85,26 +108,71 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	if db == nil || dialect == nil || c.Policy == nil {
 		return nil, errors.New("database, dialect and policy are required")
 	}
-	plans, _ := lru.New[string, *ast.Document](256)
-	results, _ := lru.New[string, []map[string]any](256)
-	e := &Engine{db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, plans: plans, results: results, documents: map[string]bool{}}
-	queries, mutations := gql.Fields{}, gql.Fields{}
+	parsed, _ := lru.New[string, *ast.Document](256)
+	results, _ := lru.New[[sha256.Size]byte, []map[string]any](256)
+	e := &Engine{streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results, documents: map[string]bool{}}
+	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
+	models := map[string]*model{}
+	tables := map[string]*model{}
 	for _, r := range c.Resources {
 		if !identifier.MatchString(r.Name) || !identifier.MatchString(r.Table) || len(r.Fields) == 0 {
 			return nil, fmt.Errorf("invalid resource %q", r.Name)
 		}
-		if queries[r.Name] != nil {
+		if models[r.Name] != nil || tables[r.Table] != nil {
 			return nil, fmt.Errorf("duplicate resource %q", r.Name)
 		}
 		m, err := describe(ctx, db, dialect, r)
 		if err != nil {
 			return nil, err
 		}
-		if err := e.register(m, queries, mutations); err != nil {
+		models[r.Name] = m
+		tables[r.Table] = m
+	}
+	for _, m := range models {
+		if err := m.link(ctx, db, dialect, tables); err != nil {
 			return nil, err
 		}
+		m.object = gql.NewObject(gql.ObjectConfig{Name: m.Name, Fields: gql.FieldsThunk(func() gql.Fields { return m.output() })})
+	}
+	for _, m := range models {
+		e.register(m, queries, mutations)
+		if m.Operations != nil {
+			for _, op := range m.Operations {
+				if queries[op+m.Name] == nil && mutations[op+m.Name] == nil {
+					return nil, fmt.Errorf("unavailable operation %s.%s", m.Name, op)
+				}
+			}
+			for _, op := range []string{"get", "list", "count", "stats", "create", "update", "delete"} {
+				if !slices.Contains(m.Operations, op) {
+					delete(queries, op+m.Name)
+					delete(mutations, op+m.Name)
+				}
+			}
+		}
+	}
+	if c.Refresh < 0 || c.Refresh > 0 && c.Refresh < 10*time.Millisecond {
+		return nil, errors.New("refresh must be zero or at least 10ms")
+	}
+	if c.Refresh > 0 {
+		for name := range models {
+			if queries["list"+name] == nil {
+				continue
+			}
+			field := *queries["list"+name]
+			field.Description = "Latest snapshot, refreshed at the configured interval. Intermediate states may be coalesced."
+			subscriptions["watch"+name] = &field
+		}
+	}
+	for name, action := range c.Actions {
+		if !identifier.MatchString(name) || mutations[name] != nil || models[action.Resource] == nil || action.Run == nil || action.Type == nil {
+			return nil, fmt.Errorf("invalid action %q", name)
+		}
+		mutations[name] = e.action(name, models[action.Resource], action)
 	}
 	config := gql.SchemaConfig{Query: gql.NewObject(gql.ObjectConfig{Name: "Query", Fields: queries})}
+	if len(subscriptions) > 0 {
+		config.Subscription = gql.NewObject(gql.ObjectConfig{Name: "Subscription", Fields: subscriptions})
+	}
 	if len(mutations) > 0 {
 		config.Mutation = gql.NewObject(gql.ObjectConfig{Name: "Mutation", Fields: mutations})
 	}
@@ -128,11 +196,8 @@ func describe(ctx context.Context, db *sql.DB, d catalog.Dialect, r Resource) (*
 	}
 	r.Fields = slices.Clone(r.Fields)
 	r.Writable = slices.Clone(r.Writable)
-	loaders := map[string]Loader{}
-	for k, v := range r.Loaders {
-		loaders[k] = v
-	}
-	r.Loaders = loaders
+	r.Loaders = maps.Clone(r.Loaders)
+	r.Relations = maps.Clone(r.Relations)
 	m := &model{Resource: r, columns: map[string]catalog.Column{}, types: map[string]*gql.Scalar{}}
 	for _, c := range cols {
 		m.columns[c.Name] = c
@@ -168,9 +233,23 @@ func describe(ctx context.Context, db *sql.DB, d catalog.Dialect, r Resource) (*
 			return nil, fmt.Errorf("%s: invalid writable field %q", r.Name, f)
 		}
 	}
-	for name, l := range loaders {
+	for name, l := range r.Loaders {
 		if !identifier.MatchString(name) || m.columns[name].Name != "" || m.types[l.Key] == nil || l.Load == nil {
 			return nil, fmt.Errorf("%s: invalid loader %q", r.Name, name)
+		}
+	}
+	m.Groups = slices.Clone(r.Groups)
+	m.Sums = slices.Clone(r.Sums)
+	for _, f := range m.Groups {
+		if m.types[f] == nil {
+			return nil, fmt.Errorf("unknown group %q", f)
+		}
+	}
+	for _, f := range m.Sums {
+		t := m.types[f]
+		c := m.columns[f]
+		if t == nil || (t != gql.Int && t != gql.Float && c.Type != "int8" && c.Type != "bigint" && !strings.HasPrefix(c.Type, "decimal") && !strings.HasPrefix(c.Type, "numeric")) {
+			return nil, fmt.Errorf("invalid measure %q", f)
 		}
 	}
 	return m, nil
@@ -184,7 +263,7 @@ func scalar(name string) *gql.Scalar {
 		return gql.Float
 	case "bool", "boolean":
 		return gql.Boolean
-	case "char", "character", "bpchar", "varchar", "character varying", "text", "longtext", "mediumtext", "tinytext", "uuid", "bigint", "int8", "numeric", "decimal":
+	case "char", "character", "bpchar", "varchar", "character varying", "text", "timestamp", "timestamptz", "date", "datetime", "time", "longtext", "mediumtext", "tinytext", "uuid", "bigint", "int8", "numeric", "decimal":
 		return gql.String
 	}
 	return nil
@@ -193,18 +272,24 @@ func (my *Engine) prepare(doc string) (*ast.Document, []gqlerrors.FormattedError
 	if len(doc) > 32768 {
 		return nil, []gqlerrors.FormattedError{{Message: "document too large"}}
 	}
-	if cached, ok := my.plans.Get(doc); ok {
+	if cached, ok := my.parsed.Get(doc); ok {
 		return cached, nil
+	}
+	if err := checkTokens(doc); err != nil {
+		return nil, gqlerrors.FormatErrors(err)
 	}
 	parsed, err := parser.Parse(parser.ParseParams{Source: doc})
 	if err != nil {
+		return nil, gqlerrors.FormatErrors(err)
+	}
+	if err := budget(parsed); err != nil {
 		return nil, gqlerrors.FormatErrors(err)
 	}
 	valid := gql.ValidateDocument(&my.schema, parsed, nil)
 	if !valid.IsValid {
 		return nil, valid.Errors
 	}
-	my.plans.Add(doc, parsed)
+	my.parsed.Add(doc, parsed)
 	return parsed, nil
 }
 func (my *Engine) Execute(ctx context.Context, doc, name string, variables map[string]any) *gql.Result {
@@ -226,5 +311,26 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 	if len(errs) > 0 {
 		return &gql.Result{Errors: errs}
 	}
-	return gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: parsed, OperationName: name, Args: variables, Context: context.WithValue(ctx, executionKey{}, scope)})
+	op, err := operation(parsed, name)
+	if err != nil || op.Operation == ast.OperationTypeSubscription {
+		return failure("expected a query or mutation")
+	}
+	var tx *sql.Tx
+	if scope.pooled && op.Operation == ast.OperationTypeMutation {
+		tx, err = my.db.BeginTx(ctx, nil)
+		if err != nil {
+			return failure(my.failed(ctx, err).Error())
+		}
+		defer tx.Rollback()
+		scope = execution{runner: tx}
+	}
+	result := gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: parsed, OperationName: name, Args: variables, Context: context.WithValue(ctx, executionKey{}, scope)})
+	if tx != nil {
+		if len(result.Errors) > 0 {
+			result.Data = nil
+		} else if err := tx.Commit(); err != nil {
+			return failure(my.failed(ctx, err).Error())
+		}
+	}
+	return result
 }

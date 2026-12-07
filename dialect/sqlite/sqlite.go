@@ -4,21 +4,27 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"strings"
+
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/internal/journal"
 )
 
 type Dialect struct{}
 
-func (my Dialect) Quote(s string) string { return `"` + s + `"` }
-func (my Dialect) Bind(int) string       { return "?" }
+func (my Dialect) Quote(s string) string {
+	const quote = "\""
+	return quote + strings.ReplaceAll(s, quote, quote+quote) + quote
+}
+func (my Dialect) Bind(int) string { return "?" }
 func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
-	return catalog.Read(ctx, db, `SELECT name,type,"notnull" OR pk>0,dflt_value IS NOT NULL,pk>0,hidden<>0 FROM pragma_table_xinfo(?, 'main') ORDER BY cid`, table)
+	return catalog.Read(ctx, db, `SELECT name,CASE WHEN lower(type) IN ('integer','int') THEN 'bigint' ELSE type END,"notnull" OR pk>0,dflt_value IS NOT NULL OR (pk>0 AND lower(type)='integer'),pk>0,hidden<>0 FROM pragma_table_xinfo(?, 'main') ORDER BY cid`, table)
 }
 
-func (my Dialect) Triggers(table, clock string) []string {
-	var ddl []string
-	for _, event := range []string{"INSERT", "UPDATE", "DELETE"} {
-		ddl = append(ddl, "CREATE TRIGGER "+my.Quote(clock+"_"+event)+" AFTER "+event+" ON "+my.Quote(table)+" BEGIN UPDATE "+my.Quote(clock)+" SET version=version+1 WHERE slot=1; END")
-	}
-	return ddl
+func (my Dialect) Triggers(table, clock, tenant string) []string {
+	return journal.Rows(my.Quote, table, clock, tenant, "ON CONFLICT(slot) DO UPDATE SET version=version+1")
+}
+
+func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, error) {
+	return catalog.ReadRelations(ctx, db, `SELECT "from","table",coalesce("to",'') FROM pragma_foreign_key_list(?, 'main') GROUP BY id HAVING count(*)=1`, table)
 }

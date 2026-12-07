@@ -4,14 +4,19 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"gitee.com/ichaly/gql2sql/catalog"
 	"strconv"
+	"strings"
+
+	"gitee.com/ichaly/gql2sql/catalog"
 )
 
 type Dialect struct{}
 
-func (my Dialect) Quote(s string) string { return `"` + s + `"` }
-func (my Dialect) Bind(n int) string     { return "$" + strconv.Itoa(n) }
+func (my Dialect) Quote(s string) string {
+	const quote = "\""
+	return quote + strings.ReplaceAll(s, quote, quote+quote) + quote
+}
+func (my Dialect) Bind(n int) string { return "$" + strconv.Itoa(n) }
 func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
 	return catalog.Read(ctx, db, `SELECT a.attname,t.typname,a.attnotnull,
  a.atthasdef OR a.attidentity <> '', EXISTS(SELECT FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary AND a.attnum=ANY(i.indkey::smallint[])),
@@ -21,8 +26,34 @@ func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]cata
  WHERE n.nspname=current_schema() AND c.relname=$1 AND c.relkind IN ('r','p') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`, table)
 }
 
-func (my Dialect) Triggers(table, clock string) []string {
-	fn := my.Quote(clock + "_advance")
-	return []string{"CREATE FUNCTION " + fn + "() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ BEGIN UPDATE " + my.Quote(clock) + " SET version=version+1 WHERE slot=1; RETURN NULL; END $$",
-		"CREATE TRIGGER " + my.Quote(clock+"_write") + " AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON " + my.Quote(table) + " FOR EACH STATEMENT EXECUTE FUNCTION " + fn + "()"}
+func (my Dialect) Triggers(table, clock, tenant string) []string {
+	q := my.Quote
+	fn := q(clock + "_advance")
+	body := "BEGIN UPDATE " + q(clock) + " SET version=version+1 WHERE slot=''; RETURN NULL; END"
+	events := "INSERT OR UPDATE OR DELETE OR TRUNCATE"
+	each := "STATEMENT"
+	if tenant != "" {
+		bump := func(row string) string {
+			return "INSERT INTO " + q(clock) + " AS c(slot,version) VALUES (CAST(" + row + "." + q(tenant) + " AS text),1) ON CONFLICT(slot) DO UPDATE SET version=c.version+1;"
+		}
+		body = "BEGIN IF TG_OP IN ('UPDATE','DELETE') THEN " + bump("OLD") + " END IF; IF TG_OP IN ('INSERT','UPDATE') THEN " + bump("NEW") + " END IF; RETURN NULL; END"
+		events = "INSERT OR UPDATE OR DELETE"
+		each = "ROW"
+	}
+	ddl := []string{"CREATE FUNCTION " + fn + "() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ " + body + " $$", "CREATE TRIGGER " + q(clock+"_write") + " AFTER " + events + " ON " + q(table) + " FOR EACH " + each + " EXECUTE FUNCTION " + fn + "()"}
+	if tenant != "" {
+		reset := q(clock + "_reset")
+		ddl = append(ddl, "CREATE FUNCTION "+reset+"() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ BEGIN UPDATE "+q(clock)+" SET version=version+1 WHERE slot=''; RETURN NULL; END $$", "CREATE TRIGGER "+q(clock+"_truncate")+" AFTER TRUNCATE ON "+q(table)+" FOR EACH STATEMENT EXECUTE FUNCTION "+reset+"()")
+	}
+	return ddl
+}
+
+func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, error) {
+	return catalog.ReadRelations(ctx, db, `SELECT a.attname, dst.relname, b.attname
+ FROM pg_constraint f JOIN pg_class src ON src.oid=f.conrelid JOIN pg_class dst ON dst.oid=f.confrelid
+ JOIN pg_namespace ns ON ns.oid=src.relnamespace
+ JOIN pg_attribute a ON a.attrelid=src.oid AND a.attnum=f.conkey[1]
+ JOIN pg_attribute b ON b.attrelid=dst.oid AND b.attnum=f.confkey[1]
+ WHERE f.contype='f' AND cardinality(f.conkey)=1 AND src.relnamespace=dst.relnamespace
+ AND ns.nspname=current_schema() AND src.relname=$1`, table)
 }

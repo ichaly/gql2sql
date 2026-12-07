@@ -35,3 +35,26 @@ func Read(ctx context.Context, db *sql.DB, query, table string) ([]Column, error
 	}
 	return columns, rows.Err()
 }
+
+// Relation identifies a single-column foreign key in the same schema.
+type Relation struct{ Column, Table, Target string }
+type Relations interface {
+	Relations(context.Context, *sql.DB, string) ([]Relation, error)
+}
+
+func ReadRelations(ctx context.Context, db *sql.DB, query, table string) ([]Relation, error) {
+	rows, err := db.QueryContext(ctx, query, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Relation
+	for rows.Next() {
+		var r Relation
+		if err := rows.Scan(&r.Column, &r.Table, &r.Target); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
