@@ -111,7 +111,8 @@ func (my *Engine) join(p gql.ResolveParams, run execution, rows []map[string]any
 	cols, fields := target.project(selected)
 	cols[target.key] = true
 	slices.Sort(fields)
-	grant, err := my.authorize(p.Context, target, Access{Action: "list", Fields: slices.Compact(fields)})
+	fields = slices.Compact(fields)
+	grant, err := my.authorize(p.Context, target, Access{Action: "list", Fields: fields, Reads: fields})
 	if err != nil {
 		return errors.New("access denied")
 	}

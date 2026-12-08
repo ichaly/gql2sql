@@ -62,21 +62,29 @@ func (my *Engine) resolve(p gql.ResolveParams, m *model, op string) (any, error)
 	where, _ := p.Args["where"].(map[string]any)
 	input, _ := p.Args["input"].(map[string]any)
 	selected := selectedFields(p.Info)
-	columns, access := m.project(selected)
+	columns, projected := m.project(selected)
+	slices.Sort(projected)
+	projected = slices.Compact(projected)
+	var reads []string
+	if op == "get" || op == "list" {
+		reads = projected
+	}
 	filters, inputs := slices.Sorted(maps.Keys(where)), slices.Sorted(maps.Keys(input))
 	ids, byID := p.Args["ids"].([]any)
-	if byID {
+	if byID || p.Args["id"] != nil || p.Args["after"] != nil {
 		filters = append(filters, m.key)
+		slices.Sort(filters)
+		filters = slices.Compact(filters)
 	}
 	var measures []string
 	if op == "stats" {
 		measures = m.measureFields(p.Args, selected)
 	}
-	access = append(access, filters...)
+	access := append(slices.Clip(projected), filters...)
 	access = append(access, inputs...)
 	access = append(access, measures...)
 	slices.Sort(access)
-	grant, err := my.authorize(p.Context, m, Access{Action: op, Fields: slices.Compact(access), Filters: filters, Inputs: inputs, Measures: measures})
+	grant, err := my.authorize(p.Context, m, Access{Action: op, Reads: reads, Fields: slices.Compact(access), Filters: filters, Inputs: inputs, Measures: measures})
 	if err != nil {
 		return nil, errors.New("access denied")
 	}

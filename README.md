@@ -94,6 +94,35 @@ mux.Handle("/graphql", authenticate(handler))
 
 读取订单关系时，订单策略收到关系名、引用键字段和底层列名。只有通过策略的订单行会参与批量读取。客户服务对列表动作、目标字段、主键过滤和租户独立执行自己的策略。目标行不可见时关系为 `null`，字段拒绝或凭据失效时返回 GraphQL 错误。所有用户共享组合 Schema。网关最多缓存 256 个查询计划，每次请求都重新执行认证与权限检查。
 
+### 可选的 Casbin 权限适配器
+
+`gitee.com/ichaly/gql2sql/auth` 提供共享的 `auth.Config`。宿主从已认证的 context 返回 `auth.Identity{User, Tenant}`，再为每个模块绑定名字。同进程可以共用一个 Casbin SyncedEnforcer；独立部署时，各进程可加载同一策略库。策略存储和多实例变更通知由宿主选择 Casbin Adapter 和 Watcher。引擎每次访问都批量校验操作和所用字段，撤权在本地 Enforcer 加载后生效。
+
+```go
+modelConfig, err := model.NewModelFromString(auth.Model)
+if err != nil { return err }
+enforcer, err := casbin.NewSyncedEnforcer(modelConfig, policyStore)
+if err != nil { return err }
+permissions := auth.Config{Enforcer: enforcer, Identify: authenticatedIdentity}
+ordersConfig.Policy, err = permissions.Policy("orders")
+if err != nil { return err }
+crmConfig.Policy, err = permissions.Policy("crm")
+if err != nil { return err }
+```
+
+使用内置模型时，下面四条策略允许租户 A 的 Alice 列出客户姓名并按主键过滤：
+
+```csv
+g, user:alice, role:sales, tenant:A
+p, role:sales, tenant:A, crm.Customer, list
+p, role:sales, tenant:A, crm.Customer.name, read
+p, role:sales, tenant:A, crm.Customer.id, filter
+```
+
+跨模块读取客户还需授予目标主键的 `read` 以回填关系，并在来源模块授予列表及关系字段、引用键字段和底层列的 `read`。单租户身份的 Tenant 留空，策略域填写 `single`。同一字段可分别授予 `read`、`filter`、`write`、`aggregate`；按 id 获取、更新、删除及游标分页会检查主键的 `filter`。自定义 mutation 的资源动作使用 `action:<名称>`，参数使用 `write`，业务回调负责落实 Grant 和自定义返回内容的可见性。
+
+资源声明的租户列由引擎根据已验证身份限制。若销售只能看到自己的订单，宿主可设置可选的 `Scope(ctx, identity, module, access)`，对这些订单返回 `map[string]any{"owner_id": identity.User}`。这些等值条件与租户条件同时进入 SQL。现有项目也可继续直接提供 `Config.Policy`。
+
 ## 缓存与订阅
 
 每个引擎有界缓存已验证的 GraphQL 文档。查询结果缓存默认关闭。启用后仍先鉴权；键包含资源、租户、权限分区、参数化 SQL、绑定值、投影和数据修订。应用使用额外会话级可见性时，必须提供对应的 `Grant.Partition` 并保证数据库会话隔离；无法表达这些依赖时保持结果直读。事务内绕过结果缓存。外部计算字段每次批量加载。每实例缓存最多 256 份基础查询结果，估算超过 1 MiB 的单项跳过缓存。

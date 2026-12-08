@@ -50,7 +50,9 @@ type Loader struct {
 type Access struct {
 	Resource, Action          string
 	Filters, Inputs, Measures []string
-	Fields                    []string
+	Fields                    []string // Union retained for policies that check all uses alike.
+	Reads                     []string // Projected fields and required loader/reference fields.
+	Custom                    bool     // A registered business mutation.
 }
 
 // Grant contains trusted server-side row predicates. Match applies to reads,

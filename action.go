@@ -20,7 +20,7 @@ type Action struct {
 
 func (my *Engine) action(name string, m *model, a Action) *gql.Field {
 	return &gql.Field{Type: a.Type, Args: a.Args, Resolve: func(p gql.ResolveParams) (any, error) {
-		grant, err := my.authorize(p.Context, m, Access{Action: name, Inputs: slices.Sorted(maps.Keys(p.Args))})
+		grant, err := my.authorize(p.Context, m, Access{Action: name, Custom: true, Inputs: slices.Sorted(maps.Keys(p.Args))})
 		if err != nil {
 			return nil, errors.New("access denied")
 		}
