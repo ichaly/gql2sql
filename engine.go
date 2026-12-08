@@ -75,6 +75,7 @@ type Config struct {
 	Refresh   time.Duration
 	Resources []Resource
 	Discovery *Discovery
+	Many      []Many
 	Policy    Policy
 	// Optional error sink for database and integration errors, never sent to clients.
 	OnError func(context.Context, error)
@@ -105,6 +106,8 @@ type model struct {
 	types      map[string]*gql.Scalar
 	object     *gql.Object
 	links      map[string]link
+	many       map[string]collection
+	foreign    []catalog.Relation
 }
 type execution struct {
 	runner Runner
@@ -124,6 +127,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
 	models := map[string]*model{}
 	tables := map[string]*model{}
+	pivots := map[string]*model{}
 	auto := c.Resources == nil
 	resources, hidden, err := resourcesFor(ctx, db, dialect, c)
 	if err != nil {
@@ -136,8 +140,8 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 		if auto {
 			if !discoverable(r.Table, cols) {
-				if c.Discovery != nil && slices.ContainsFunc(c.Discovery.Overrides, func(o Resource) bool { return o.Table == r.Table }) {
-					return nil, fmt.Errorf("%s: discovery requires a supported single primary key and table name", r.Table)
+				if identifier.MatchString(r.Table) {
+					pivots[r.Table] = pivotModel(r, cols)
 				}
 				continue
 			}
@@ -170,6 +174,9 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			return nil, err
 		}
 		m.object = gql.NewObject(gql.ObjectConfig{Name: m.Name, Fields: gql.FieldsThunk(func() gql.Fields { return m.output() })})
+	}
+	if err := connectMany(ctx, db, dialect, c, tables, pivots, hidden); err != nil {
+		return nil, err
 	}
 	for _, m := range models {
 		e.register(m, queries, mutations)

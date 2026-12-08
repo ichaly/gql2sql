@@ -39,3 +39,8 @@ func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
 func (my Dialect) DefaultInsert(table string) string {
 	return "INSERT INTO " + my.Quote(table) + " () VALUES ()"
 }
+
+func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][]string, error) {
+	return catalog.ReadKeys(ctx, db, `SELECT index_name,coalesce(column_name,'') FROM information_schema.statistics
+ WHERE table_schema=DATABASE() AND table_name=? AND non_unique=0 ORDER BY index_name,seq_in_index`, table)
+}

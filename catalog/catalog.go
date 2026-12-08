@@ -80,3 +80,30 @@ func ReadTables(ctx context.Context, db *sql.DB, query string) ([]string, error)
 	}
 	return names, rows.Err()
 }
+
+// UniqueKeys returns the complete column sets of unconditional unique indexes.
+type UniqueKeys interface {
+	UniqueKeys(context.Context, *sql.DB, string) ([][]string, error)
+}
+
+func ReadKeys(ctx context.Context, db *sql.DB, query, table string) ([][]string, error) {
+	rows, err := db.QueryContext(ctx, query, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys [][]string
+	var previous string
+	for rows.Next() {
+		var index, column string
+		if err := rows.Scan(&index, &column); err != nil {
+			return nil, err
+		}
+		if len(keys) == 0 || previous != index {
+			keys = append(keys, nil)
+			previous = index
+		}
+		keys[len(keys)-1] = append(keys[len(keys)-1], column)
+	}
+	return keys, rows.Err()
+}

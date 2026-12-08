@@ -32,3 +32,8 @@ func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]ca
 func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
 	return catalog.ReadTables(ctx, db, `SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name`)
 }
+
+func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][]string, error) {
+	return catalog.ReadKeys(ctx, db, `SELECT i.name,coalesce(c.name,'') FROM pragma_index_list(?, 'main') i JOIN pragma_index_xinfo(i.name,'main') c
+ WHERE i."unique"=1 AND i.partial=0 AND c."key"=1 ORDER BY i.name,c.seqno`, table)
+}

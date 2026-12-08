@@ -56,6 +56,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 	if err != nil {
 		return err
 	}
+	my.foreign = refs
 	handled := map[string]bool{}
 	for _, ref := range refs {
 		target := tables[ref.Table]
@@ -115,6 +116,9 @@ func (my *model) output() gql.Fields {
 		}
 		out[f] = &gql.Field{Type: t}
 	}
+	for f, l := range my.many {
+		out[f] = l.field(f)
+	}
 	for f, l := range my.links {
 		out[f] = &gql.Field{Type: l.target.object}
 	}
@@ -132,6 +136,8 @@ func (my *model) project(selected map[string][]*ast.Field) (map[string]bool, []s
 			column := my.References[name]
 			cols[column] = true
 			access = append(access, name, column)
+		case my.many[f].target != nil:
+			cols[my.key] = true
 		case my.links[f].target != nil:
 			cols[my.links[f].column] = true
 		case my.Loaders[f].Load != nil:

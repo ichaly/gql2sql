@@ -94,12 +94,16 @@ func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statemen
 	if err != nil {
 		return nil, err
 	}
+	return my.expand(p, m, run, records, selected)
+}
+func (my *Engine) expand(p gql.ResolveParams, m *model, run execution, records []map[string]any, selected map[string][]*ast.Field) ([]map[string]any, error) {
 	// Attach fields to private copies, preserving immutable cached rows.
 	copied := false
 	for f, nodes := range selected {
 		loader, custom := m.Loaders[f]
 		rel, related := m.links[f]
-		if len(records) == 0 || (!custom && !related) {
+		many, collection := m.many[f]
+		if len(records) == 0 || (!custom && !related && !collection) {
 			continue
 		}
 		if !copied {
@@ -109,10 +113,16 @@ func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statemen
 			}
 			copied = true
 		}
-		if related {
+		if related || collection {
 			child := p
 			child.Info.FieldASTs = nodes
-			if err := my.join(child, run, records, f, rel); err != nil {
+			var err error
+			if collection {
+				err = my.loadMany(child, run, records, m, f, many)
+			} else {
+				err = my.join(child, run, records, f, rel)
+			}
+			if err != nil {
 				return nil, err
 			}
 			continue

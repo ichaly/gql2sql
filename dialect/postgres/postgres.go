@@ -61,3 +61,11 @@ func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]ca
 func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
 	return catalog.ReadTables(ctx, db, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') AND NOT c.relispartition ORDER BY c.relname`)
 }
+
+func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][]string, error) {
+	return catalog.ReadKeys(ctx, db, `SELECT i.indexrelid::text,a.attname FROM pg_index i JOIN pg_class t ON t.oid=i.indrelid
+ JOIN pg_namespace ns ON ns.oid=t.relnamespace CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(n,pos)
+ JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.n
+ WHERE ns.nspname=current_schema() AND t.relname=$1 AND i.indisunique AND i.indisvalid
+ AND i.indpred IS NULL AND i.indexprs IS NULL AND k.pos<=i.indnkeyatts ORDER BY i.indexrelid,k.pos`, table)
+}

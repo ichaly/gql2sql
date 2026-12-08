@@ -66,11 +66,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		r := overrides[table]
 		r.Table = table
 		if r.Name == "" {
-			for _, word := range strings.Split(inflection.Singular(table), "_") {
-				if word != "" {
-					r.Name += strings.ToUpper(word[:1]) + word[1:]
-				}
-			}
+			r.Name = resourceName(table)
 		}
 		resources = append(resources, r)
 	}
@@ -145,4 +141,14 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 	}
 	r.Delete = true // Limit individual mutation roots with Operations.
 	return nil
+}
+
+func resourceName(table string) string {
+	var name string
+	for _, word := range strings.Split(inflection.Singular(table), "_") {
+		if word != "" {
+			name += strings.ToUpper(word[:1]) + word[1:]
+		}
+	}
+	return name
 }
