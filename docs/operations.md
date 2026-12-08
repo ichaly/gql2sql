@@ -1,0 +1,42 @@
+# CRUD、分页与自省
+
+对于含有 `price` 列且通过 `category_id` 外键引用分类的商品表，可直接执行：
+
+```graphql
+query Catalog($after: ID) {
+  listProduct(first: 50, after: $after) {
+    id
+    name
+    category { name }
+  }
+  statsProduct(group: BY_category_id) { group count sum_price }
+}
+```
+
+列表按主键升序，`after` 为上一页最后一条主键，默认 50 条，上限 200 条。过滤输入支持已开放列的等值条件。主键使用 ID；大整数、十进制数、计数和受影响行数使用字符串传输。统计采用底层数据库的数值语义。普通资源使用单列主键，支持多对一关系和通过中间表的多对多集合。一个关系投影最多对本页发起一次批量查询。配置错误、歧义关系和不支持的公开字段类型会阻止构建。
+
+| 根字段（以 Product 为例） | 参数与结果 |
+|---|---|
+| `getProduct` | 以 `id: ID!` 获取可见对象，没有匹配行时返回 null |
+| `listProduct` | `where` 中多个等值条件同时生效。主键公开时可传 `ids` 批量选择，最多 200 个 |
+| `countProduct` | 可用相同的 `where`，返回符合行权限的总条数，类型为 String |
+| `createProduct` | 输入来自可写列。必填且无默认值的普通列在创建输入中必填，无默认值的非生成主键也需提供 |
+| `updateProduct` | 以 `id` 定位，用 `input` 提交要更新的列 |
+| `deleteProduct` | 以 `id` 定位。三个写入操作均返回受影响行数字符串，例如 `"1"` |
+
+自动发现时，隐藏必填且无默认值的非租户列可能使创建操作无法生成；隐藏主键会移除按键读取、更新、删除和游标参数。可写列为空时没有更新操作。管理后台应从自省中读取可用操作、参数、输入类型和必填性，再按业务权限展示按钮。共享 schema 不描述当前用户能看到哪些行。
+
+```graphql
+query Inspect {
+  __schema { queryType { fields { name } } mutationType { fields { name } } }
+  __type(name: "Product") { fields { name } }
+}
+```
+
+```graphql
+mutation Rename { updateProduct(id: "1", input: {name: "彩色铅笔"}) }
+```
+
+[可执行的查询与修改示例](../examples/README.md)
+
+[返回模块目录](../README.md)

@@ -1,0 +1,20 @@
+# 本地多对一关联
+
+以 `products.category_id → categories.id` 为例，两个表进入同一引擎后，单列物理外键可直接生成 `Product.category`。数据库拆分前没有建外键，也可以在自动发现的基础上补一条逻辑关联：
+
+```go
+Discovery: &gql2sql.Discovery{Overrides: []gql2sql.Resource{{
+    Table: "products",
+    Joins: map[string]gql2sql.Join{
+        "category": {Column: "category_id", Table: "categories"},
+    },
+}}},
+```
+
+`Joins` 的键决定 GraphQL 字段名，目标列为目标资源的单列主键。已有物理外键时可用 `Relations: map[string]string{"category": "category_id"}` 指定公开名。只有数据库位于同一个引擎时才使用这两种配置。
+
+`listProduct { name category { name } }` 批量收集本页关联键，再按目标主键读取。多个商品共享分类时复用同批结果，查询次数随关联投影增长。目标不存在或行策略过滤掉目标时关系为 null。来源和目标都会执行访问策略。普通外键生成指向目标的对象字段；当前没有由它生成反向一对多列表的接口。
+
+[中间表集合](many.md) · [跨服务引用](gateway.md) · [SQL 次数回归](../transport_test.go)
+
+[返回模块目录](../README.md)
