@@ -1,5 +1,11 @@
 # 扩展字段与业务动作
 
+例如，给 Product 注册以 name 为键的 label 加载器后，客户端可以选取计算字段：
+
+```graphql
+{ listProduct(first: 10) { name label } }
+```
+
 - `Resource.Loaders` 将计算字段关联到父记录的键。一次调用接收当前 Runner 和一批去重后的键；返回值按键分配，缺项为 null。默认输出 String，可声明 GraphQL 对象类型。加载器应在数据库查询或外部请求中执行相同的身份约束。
 - `Config.Actions` 登记带类型、参数和所属资源的业务 mutation。回调接收本次事务和已经计算的 Grant，业务代码负责状态机、行条件及第三方副作用。需要可靠投递的外部操作应使用应用事务 outbox。
 

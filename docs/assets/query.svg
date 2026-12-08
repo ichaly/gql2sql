@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="850" height="448" viewBox="0 0 850 448" role="img" aria-labelledby="title desc">
+  <title id="title">一页商品的查询流程</title>
+  <desc id="desc">启动时发现表并生成共享 schema。请求时先选择字段并鉴权，再读取商品页，分别批量加载分类和标签。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M1 1 L7 4 L1 7" fill="none" stroke="#526579" stroke-width="1.4"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: 'Hiragino Sans GB','Noto Sans CJK SC',sans-serif; fill: #19354b; }
+    .phase { font-size: 21px; font-weight: bold; }
+    .label { font-size: 18px; font-weight: bold; }
+    .detail { font-size: 15px; fill: #42586c; }
+    .node { fill: white; stroke: #9aafbc; }
+    .edge { fill: none; stroke: #526579; stroke-width: 1.8; marker-end: url(#arrow); }
+  </style>
+  <rect width="850" height="448" fill="#fff"/>
+  <rect x="8" y="8" width="834" height="144" rx="12" fill="#eaf3f5"/>
+  <rect x="8" y="172" width="834" height="268" rx="12" fill="#f0f2fa"/>
+  <text class="phase" x="32" y="43">启动时 · 建立共享 schema</text>
+  <text class="phase" x="32" y="214">每次请求 · 读取一页商品</text>
+  <g class="node">
+    <rect x="32" y="64" width="250" height="64" rx="8"/>
+    <rect x="345" y="64" width="250" height="64" rx="8"/>
+    <rect x="32" y="260" width="184" height="76" rx="8"/>
+    <rect x="248" y="260" width="153" height="76" rx="8"/>
+    <rect x="435" y="260" width="142" height="76" rx="8"/>
+    <rect x="619" y="230" width="197" height="62" rx="8"/>
+    <rect x="619" y="316" width="197" height="62" rx="8"/>
+  </g>
+  <g class="edge">
+    <path d="M282 96 H337"/>
+    <path d="M216 298 H241"/>
+    <path d="M401 298 H428"/>
+    <path d="M577 298 H596 V261 H612"/>
+    <path d="M596 298 V347 H612"/>
+  </g>
+  <g text-anchor="middle">
+    <text class="label" x="157" y="90">发现表和关联</text>
+    <text class="detail" x="157" y="114">物理外键、显式中间表映射</text>
+    <text class="label" x="470" y="90">生成 GraphQL 字段</text>
+    <text class="detail" x="470" y="114">listProduct、category、tags</text>
+    <text class="label" x="124" y="290">校验文档、选列</text>
+    <text class="detail" x="124" y="316">含关联需要的键</text>
+    <text class="label" x="324" y="290">检查权限</text>
+    <text class="detail" x="324" y="316">字段、租户、行</text>
+    <text class="label" x="506" y="290">读取商品页</text>
+    <text class="detail" x="506" y="316">条件与分页</text>
+    <text class="label" x="718" y="256">批量读取分类</text>
+    <text class="detail" x="718" y="278">按本页分类键查询</text>
+    <text class="label" x="718" y="342">批量读取标签</text>
+    <text class="detail" x="718" y="364">联查中间表与标签表</text>
+  </g>
+  <text class="detail" x="32" y="410">两种关联各自鉴权，按整页商品批量读取，再按键回填到每件商品。</text>
+</svg>

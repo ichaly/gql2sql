@@ -46,3 +46,7 @@ go.work.sum
 !README.md
 !LICENSE
 !*/
+
+# 模块文档与文档配图
+!/docs/**/*.md
+!/docs/assets/**

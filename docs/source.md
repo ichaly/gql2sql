@@ -2,6 +2,50 @@
 
 第一次读这个项目，可以先运行 `go run ./examples/catalog`，再打开[商品样例](../examples/catalog/main.go)。其中的建表语句是输入，`engine.New` 生成 GraphQL schema，`e.Execute` 执行商品查询。沿着这两个调用，便能分别看到引擎如何理解一张表，以及它如何读取一页数据。
 
+## 跟读一次带关联的查询
+
+以下操作可以直接传给商品样例。样例从 Go 调用引擎，跳过 HTTP 层，适合在下面的函数上设断点。
+
+```sh
+go run ./examples/catalog -query '{ listProduct(first: 2) { name category { name } tags { name } } }'
+```
+
+![启动时从表生成 schema；请求时先鉴权、读取商品页，再分别批量加载分类和标签。](assets/query.png)
+
+[查看可编辑的 SVG 图源](assets/query.svg)
+
+### 启动时识别商品表
+
+`New` 调用 `resourcesFor` 选表，通过方言读取列。自动发现模式的 `infer` 推断公开字段和写入范围，`describe` 把列与资源配置整理为内部 model。
+
+[engine.go](../engine.go) · [discovery.go](../discovery.go)
+
+### 生成可自省的字段
+
+`model.link` 识别商品到分类的外键，`connectMany` 绑定样例显式声明的商品标签中间表。`model.output` 定义对象字段，`register` 注册 listProduct 等根操作。到这一步，客户端已经可以通过自省看到 category 和 tags。
+
+[relation.go](../relation.go) · [many.go](../many.go) · [schema.go](../schema.go)
+
+### 校验请求并确定所需列
+
+`Execute → run → prepare` 取得通过 schema 校验的文档；`run` 选择要执行的操作。GraphQL 执行到 listProduct 时调用 `resolve`。它通过 `selectedFields` 和 `model.project` 提取投影，除 name 外还会读出装配关联所需的键。
+
+[engine.go](../engine.go) · [selection.go](../selection.go) · [schema.go](../schema.go)
+
+### 在读取前应用权限
+
+`resolve` 把动作、投影、过滤等信息交给 `authorize`。宿主策略返回 Grant，引擎把当前租户并入行条件。`read` 将条件与分页参数绑定到 SQL，再由 `fetch` 取基础行。样例未配置 Revision，这里直接访问 SQLite。
+
+[policy.go](../policy.go) · [sql.go](../sql.go)
+
+### 批量回填关联
+
+`expand` 把整页商品交给 `join` 加载分类，交给 `loadMany` 通过中间表加载标签。每种关联按一批父记录处理，关联读取也要检查对应资源的策略。GraphQL 最终只返回请求的字段。
+
+[sql.go](../sql.go) · [relation.go](../relation.go) · [many.go](../many.go)
+
+想验证是否出现 N+1，可以运行 `go test -run '^(TestSQLCountBound|TestManyQueryCount)$' -v .`。这两个用例直接统计访问数据库的次数，分别覆盖多对一和多对多。
+
 ## 代码树
 
 仓库有两个 Go 模块。根模块提供单库引擎，`gateway/` 有自己的 go.mod，负责组合多个服务。根目录的生产 Go 文件属于同一个包，按执行职责分文件。
@@ -39,24 +83,6 @@ gql2sql/
 ├── AGENTS.md                       仓库开发与验证约定
 └── .gitignore                      文件跟踪规则
 ```
-
-## 跟读一次带关联的查询
-
-以下操作可以直接传给商品样例。样例从 Go 调用引擎，跳过 HTTP 层，适合在下面的函数上设断点。
-
-```sh
-go run ./examples/catalog -query '{ listProduct(first: 2) { name category { name } tags { name } } }'
-```
-
-| 阶段 | 这条查询在代码中发生了什么 |
-|---|---|
-| ① 启动时识别商品表 | `New` 调用 `resourcesFor` 选表，通过方言读取列。自动发现模式的 `infer` 推断公开字段和写入范围，`describe` 把列与资源配置整理为内部 model。[engine.go](../engine.go) · [discovery.go](../discovery.go) |
-| ② 生成可自省的字段 | `model.link` 识别商品到分类的外键，`connectMany` 绑定样例显式声明的商品标签中间表。`model.output` 定义对象字段，`register` 注册 listProduct 等根操作。到这一步，客户端已经可以通过自省看到 category 和 tags。[relation.go](../relation.go) · [many.go](../many.go) · [schema.go](../schema.go) |
-| ③ 校验请求并确定所需列 | `Execute → run → prepare` 取得通过 schema 校验的文档；`run` 选择要执行的操作。GraphQL 执行到 listProduct 时调用 `resolve`。它通过 `selectedFields` 和 `model.project` 提取投影，除 name 外还会读出装配关联所需的键。[engine.go](../engine.go) · [selection.go](../selection.go) · [schema.go](../schema.go) |
-| ④ 在读取前应用权限 | `resolve` 把动作、投影、过滤等信息交给 `authorize`。宿主策略返回 Grant，引擎把当前租户并入行条件。`read` 将条件与分页参数绑定到 SQL，再由 `fetch` 取基础行。样例未配置 Revision，这里直接访问 SQLite。[policy.go](../policy.go) · [sql.go](../sql.go) |
-| ⑤ 批量回填关联 | `expand` 把整页商品交给 `join` 加载分类，交给 `loadMany` 通过中间表加载标签。每种关联按一批父记录处理，关联读取也要检查对应资源的策略。GraphQL 最终只返回请求的字段。[sql.go](../sql.go) · [relation.go](../relation.go) · [many.go](../many.go) |
-
-想验证是否出现 N+1，可以运行 `go test -run '^(TestSQLCountBound|TestManyQueryCount)$' -v .`。这两个用例直接统计访问数据库的次数，分别覆盖多对一和多对多。
 
 ## 按职责定位实现
 

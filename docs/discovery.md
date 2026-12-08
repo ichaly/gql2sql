@@ -13,6 +13,8 @@ mux.Handle("/graphql", authenticate(engine))
 
 先迁移，再构建 Engine。比如有 `products`、`categories` 两张表，且 `products.category_id` 外键指向 `categories.id`，启动后会生成 `Product`、`Category` 和 `Product.category`。新增表后重新构建或重启实例即可更新自省。数据库连接池由宿主关闭。
 
+## 配置发现例外
+
 只在需要例外时填写 `Discovery`。以下示例屏蔽整张表及一个字段，并给没有物理外键的历史列补充多对一关联：
 
 ```go

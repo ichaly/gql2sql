@@ -10,6 +10,8 @@ if err != nil { return err }
 mux.Handle("/graphql", authenticate(engine))
 ```
 
+## 字段类型与触发器
+
 通过 information_schema 读取 DATABASE() 对应库的元数据，DSN 应指定数据库名。跨库外键不会生成同引擎关系。INT UNSIGNED 读作大整数，使用字符串传输；TINYINT 按整数处理。自增列识别为生成列。启用变更时钟后，请单独处理 TRUNCATE、外键级联和绕开触发器的导入。集成测试版本为 MySQL 8.4.2。
 
 普通 CRUD 只要求访问元数据及业务 SQL 所需权限。触发器迁移由部署人员单独应用。宿主管理连接池生命周期；使用 GORM 时可复用已有连接。

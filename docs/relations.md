@@ -11,6 +11,8 @@ Discovery: &gql2sql.Discovery{Overrides: []gql2sql.Resource{{
 }}},
 ```
 
+## 关系命名与批量读取
+
 `Joins` 的键决定 GraphQL 字段名，目标列为目标资源的单列主键。已有物理外键时可用 `Relations: map[string]string{"category": "category_id"}` 指定公开名。只有数据库位于同一个引擎时才使用这两种配置。
 
 `listProduct { name category { name } }` 批量收集本页关联键，再按目标主键读取。多个商品共享分类时复用同批结果，查询次数随关联投影增长。目标不存在或行策略过滤掉目标时关系为 null。来源和目标都会执行访问策略。普通外键生成指向目标的对象字段；当前没有由它生成反向一对多列表的接口。

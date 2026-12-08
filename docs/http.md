@@ -8,6 +8,8 @@ curl -sS http://localhost:8080/graphql \
   -d '{"query":"query Page($n:Int){listProduct(first:$n){id name}}","operationName":"Page","variables":{"n":10}}'
 ```
 
+## 请求限制与错误
+
 仅接受 POST 和 application/json。请求体最大 1 MiB，超过限制或 JSON 非法返回 400，方法错误返回 405，媒体类型错误返回 415。常规请求执行超时 15 秒，响应标记 Cache-Control: no-store。客户端还要读取 GraphQL 响应中的 errors，包括 HTTP 200 时的校验、权限和执行错误。宿主可通过 Config.OnError 接收底层错误用于日志。
 
 ```sh

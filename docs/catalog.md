@@ -1,5 +1,11 @@
 # 数据库元数据与类型
 
+例如，SQLite 表里的 `id INTEGER PRIMARY KEY` 会公开为 GraphQL `ID`，同表的普通 `stock INTEGER` 会公开为 `String`，以保留 64 位整数的精度。可运行下面的测试核对读写结果。
+
+```sh
+go test -run "^TestSQLiteIntegerPrecision$" -v .
+```
+
 方言把物理元数据转换成同一套 Go 类型，schema 和查询执行使用这份描述。接入已有数据库时先确认连接选中的库或 schema，以及运行账号能看到哪些表和约束。
 
 | 接口 | 返回信息 | 引擎用途 |

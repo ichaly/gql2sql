@@ -1,6 +1,6 @@
 # GORM 与事务
 
-一个独立 mutation 操作中的根字段共用事务；任一字段失败则回滚。调用方已经开启事务时使用 `ExecuteOn`。GORM 事务可直接传 `tx.Statement.ConnPool`。在 GORM transaction 回调里检查 GraphQL 错误并返回 error，让 GORM 执行回滚。查询要求多条 SQL 共享快照时，也可传入隔离级别合适的事务。引擎生成的 SQL 直接走数据库驱动；GORM 的业务钩子、软删除等语义须通过策略或业务动作明确实现。
+在 GORM 的事务回调中，把当前连接传给引擎：
 
 ```go
 err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -12,7 +12,13 @@ err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 })
 ```
 
-在回调中执行其他 GORM 写入时也要使用 `tx`。普通 `Execute` 取引擎自己的连接，不能看到其他连接尚未提交的数据。事务内查询绕过结果缓存。跨服务 mutation 涉及多个事务，原子性限于各服务。
+## 提交与回滚
+
+1. 调用方用 GORM 开启事务。回调中的 GORM 写入使用 `tx`，GraphQL 使用 `ExecuteOn` 和同一个 `tx.Statement.ConnPool`。
+2. 读取 GraphQL 结果中的 errors。有错误时从回调返回 error，GORM 会回滚之前的写入；成功返回 nil 时由 GORM 提交。
+3. 需要多条查询共享快照时，由调用方选择事务隔离级别。事务内查询绕过结果缓存。
+
+独立调用 `Execute` 时，引擎自管事务，同一个 mutation 的多个根字段一起提交或回滚。跨服务 mutation 由各服务分别提交。引擎通过数据库驱动执行 SQL，GORM 钩子和软删除语义需在策略或业务动作中明确实现。
 
 [完整示例与回滚断言](../gorm_test.go)
 
