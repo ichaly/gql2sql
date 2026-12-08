@@ -28,3 +28,7 @@ func (my Dialect) Triggers(table, clock, tenant string) []string {
 func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, error) {
 	return catalog.ReadRelations(ctx, db, `SELECT "from","table",coalesce("to",'') FROM pragma_foreign_key_list(?, 'main') GROUP BY id HAVING count(*)=1`, table)
 }
+
+func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
+	return catalog.ReadTables(ctx, db, `SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name`)
+}

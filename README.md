@@ -1,6 +1,6 @@
 # gql2sql
 
-gql2sql 从已有数据库读取字段、主键和外键，为显式登记的资源生成 GraphQL 接口。引擎接收标准 `*sql.DB`，无需安装数据库扩展。PostgreSQL、MySQL 和 SQLite 各有独立方言包。运行环境为 Go 1.27.4 或更新版本。
+gql2sql 启动时从已有数据库发现表、字段、主键和外键，自动生成 GraphQL 接口。引擎接收标准 `*sql.DB`，无需安装数据库扩展。PostgreSQL、MySQL 和 SQLite 各有独立方言包。运行环境为 Go 1.27.4 或更新版本。
 
 ## 接入
 
@@ -10,31 +10,35 @@ if err != nil {
     return err
 }
 
-products := gql2sql.Resource{
-    Name: "Product", Table: "products", Tenant: "merchant_id",
-    Fields:   []string{"id", "name", "category_id", "price"},
-    Writable: []string{"name", "category_id", "price"},
-    Groups:   []string{"category_id"}, Sums: []string{"price"},
-    Relations: map[string]string{"category": "category_id"},
-}
-categories := gql2sql.Resource{
-    Name: "Category", Table: "categories", Tenant: "merchant_id",
-    Fields: []string{"id", "name"},
-}
-
-engine, err := gql2sql.New(ctx, pool, postgres.Dialect{}, gql2sql.Config{
-    Resources: []gql2sql.Resource{products, categories},
-    Policy:    authorize, // 应用根据已认证会话实现
-})
-if err != nil {
-    return err
-}
+engine, err := gql2sql.New(ctx, pool, postgres.Dialect{}, gql2sql.Config{Policy: authorize})
+if err != nil { return err }
 mux.Handle("/graphql", authenticate(engine))
 ```
 
-`products.category_id` 应有指向 `categories` 主键的外键。数据库连接池由应用关闭。请先运行数据库迁移，再构建引擎；结构或配置变化后重新构建并切换实例。
+先迁移，再构建 Engine。比如有 `products`、`categories` 两张表，且 `products.category_id` 外键指向 `categories.id`，启动后会生成 `Product`、`Category` 和 `Product.category`。新增表后重新构建或重启实例即可更新自省。数据库连接池由宿主关闭。
 
-上面的登记会生成 `getProduct`、`listProduct`、`countProduct`、`statsProduct`、`createProduct` 和 `updateProduct`。设置 `Delete: true` 才会生成删除操作。配置 `Operations` 可进一步限制根操作，例如仅开放 `get`、`list` 和 `update`。例如：
+只在需要例外时填写 `Discovery`。以下示例屏蔽整张表及一个字段，并给没有物理外键的历史列补充多对一关联：
+
+```go
+cfg := gql2sql.Config{
+    Policy: authorize,
+    Discovery: &gql2sql.Discovery{
+        Exclude: []string{"audit_logs", "users.password_hash"},
+        Overrides: []gql2sql.Resource{
+            {Table: "products", Tenant: "merchant_id", Joins: map[string]gql2sql.Join{
+                "reviewer": {Column: "reviewer_id", Table: "users"},
+            }},
+        },
+    },
+}
+```
+
+- PostgreSQL 使用当前 schema，MySQL 使用当前数据库，SQLite 使用 main。发现普通表，跳过视图、无主键或复合主键表、引擎的 `gql_clock_` 缓存表，以及不符合引擎标识符和主键类型要求的表。类型名按表名单数转 PascalCase，字段保留数据库列名；命名冲突可用 `Overrides` 调整。
+- 自动公开支持的标量列，生成查询、计数、分组、数值求和与可执行的写操作。主键和生成列不进入更新输入。删除默认生成，资源可通过 `Operations` 限制操作，执行仍须通过 `Policy`。新增的普通列在下次构建时也会公开，应在迁移发布前配置敏感列的屏蔽规则。
+- 默认将 `tenant_id` 作为租户列并从公开字段中移除。其他租户键需要像示例一样声明。只有连接两张公开资源且目标是单列主键的物理外键自动生成关系。`category_id` 生成 `category`；没有 `_id` 后缀时使用列名加 `Ref`。屏蔽关联列会同时移除自动生成的关系。
+- 已有应用可继续使用 `Config.Resources` 逐表声明白名单。设置该切片会沿用显式模式；自动发现时使用 `Discovery.Overrides` 只填写例外。
+
+对含 `price` 列和上述分类外键的商品表，可直接执行：
 
 ```graphql
 query Catalog($after: ID) {
@@ -130,7 +134,9 @@ p, role:sales, tenant:A, crm.Customer.id, filter
 有可靠修订号时传 `Config.Revision`。仓库自带可选的触发器实现：
 
 ```go
-clock, err := change.New(postgres.Dialect{}, products, categories)
+clock, err := change.New(postgres.Dialect{},
+    gql2sql.Resource{Name: "Product", Table: "products", Tenant: "merchant_id"},
+)
 if err != nil { return err }
 // 在受控迁移中分别调用 clock.Migration("Product")、clock.Migration("Category")，
 // 将返回的 SQL 固化到迁移文件并仅执行一次。引擎启动不会执行 DDL。

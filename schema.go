@@ -34,7 +34,14 @@ func (my *Engine) register(m *model, q, mu gql.Fields) {
 	if m.Delete {
 		mu["delete"+m.Name] = field("delete", required(gql.String), gql.FieldConfigArgument{"id": id})
 	}
-	if len(m.Writable) == 0 {
+	hiddenKey := m.discovered && m.types[m.key] == nil
+	if hiddenKey {
+		delete(q, "get"+m.Name)
+		delete(q["list"+m.Name].Args, "after")
+		delete(mu, "delete"+m.Name)
+	}
+	key := m.columns[m.key]
+	if len(m.Writable) == 0 && !m.discovered {
 		return
 	}
 	create, patch := gql.InputObjectConfigFieldMap{}, gql.InputObjectConfigFieldMap{}
@@ -46,17 +53,31 @@ func (my *Engine) register(m *model, q, mu gql.Fields) {
 		}
 		create[f] = &gql.InputObjectFieldConfig{Type: t}
 	}
-	key := m.columns[m.key]
 	if !key.Generated && !key.Default {
 		create[m.key] = &gql.InputObjectFieldConfig{Type: required(gql.ID)}
 	}
 	input := func(prefix string, fields gql.InputObjectConfigFieldMap) *gql.ArgumentConfig {
 		return arg(required(gql.NewInputObject(gql.InputObjectConfig{Name: prefix + m.Name + "Input", Fields: fields})))
 	}
-	if key.Generated || key.Default || m.types[m.key] != nil {
-		mu["create"+m.Name] = field("create", required(gql.String), gql.FieldConfigArgument{"input": input("Create", create)})
+	canCreate := key.Generated || key.Default || m.types[m.key] != nil
+	if m.discovered {
+		for _, c := range m.columns {
+			if c.Required && !c.Default && !c.Generated && !c.Primary && c.Name != m.Tenant && !slices.Contains(m.Writable, c.Name) {
+				canCreate = false
+				break
+			}
+		}
 	}
-	mu["update"+m.Name] = field("update", required(gql.String), gql.FieldConfigArgument{"id": id, "input": input("Update", patch)})
+	if canCreate {
+		var args gql.FieldConfigArgument
+		if len(create) > 0 {
+			args = gql.FieldConfigArgument{"input": input("Create", create)}
+		}
+		mu["create"+m.Name] = field("create", required(gql.String), args)
+	}
+	if !hiddenKey && len(patch) > 0 {
+		mu["update"+m.Name] = field("update", required(gql.String), gql.FieldConfigArgument{"id": id, "input": input("Update", patch)})
+	}
 }
 func (my *Engine) resolve(p gql.ResolveParams, m *model, op string) (any, error) {
 	where, _ := p.Args["where"].(map[string]any)

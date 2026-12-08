@@ -27,7 +27,11 @@ type Runner interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
+type Join struct{ Column, Table string }
+
 type Resource struct {
+	// Joins declares local many-to-one relations without a physical foreign key.
+	Joins               map[string]Join
 	Name, Table, Tenant string
 	Fields, Writable    []string
 	Groups, Sums        []string
@@ -70,6 +74,7 @@ type Config struct {
 	// Refresh enables latest-state subscriptions when positive.
 	Refresh   time.Duration
 	Resources []Resource
+	Discovery *Discovery
 	Policy    Policy
 	// Optional error sink for database and integration errors, never sent to clients.
 	OnError func(context.Context, error)
@@ -94,11 +99,12 @@ type Engine struct {
 }
 type model struct {
 	Resource
-	key     string
-	columns map[string]catalog.Column
-	types   map[string]*gql.Scalar
-	object  *gql.Object
-	links   map[string]link
+	discovered bool
+	key        string
+	columns    map[string]catalog.Column
+	types      map[string]*gql.Scalar
+	object     *gql.Object
+	links      map[string]link
 }
 type execution struct {
 	runner Runner
@@ -118,19 +124,46 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
 	models := map[string]*model{}
 	tables := map[string]*model{}
-	for _, r := range c.Resources {
-		if !identifier.MatchString(r.Name) || !identifier.MatchString(r.Table) || len(r.Fields) == 0 {
+	auto := c.Resources == nil
+	resources, hidden, err := resourcesFor(ctx, db, dialect, c)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range resources {
+		cols, err := dialect.Columns(ctx, db, r.Table)
+		if err != nil {
+			return nil, err
+		}
+		if auto {
+			if !discoverable(r.Table, cols) {
+				if c.Discovery != nil && slices.ContainsFunc(c.Discovery.Overrides, func(o Resource) bool { return o.Table == r.Table }) {
+					return nil, fmt.Errorf("%s: discovery requires a supported single primary key and table name", r.Table)
+				}
+				continue
+			}
+			if err := infer(&r, cols, hidden[r.Table]); err != nil {
+				return nil, err
+			}
+		}
+		if !identifier.MatchString(r.Name) || !identifier.MatchString(r.Table) {
 			return nil, fmt.Errorf("invalid resource %q", r.Name)
 		}
 		if models[r.Name] != nil || tables[r.Table] != nil {
 			return nil, fmt.Errorf("duplicate resource %q", r.Name)
 		}
-		m, err := describe(ctx, db, dialect, r)
+		if len(r.Fields) == 0 {
+			return nil, fmt.Errorf("%s: no public fields", r.Table)
+		}
+		m, err := describe(cols, r)
 		if err != nil {
 			return nil, err
 		}
+		m.discovered = auto
 		models[r.Name] = m
 		tables[r.Table] = m
+	}
+	if auto && len(models) == 0 {
+		return nil, errors.New("no supported resources discovered")
 	}
 	for _, m := range models {
 		if err := m.link(ctx, db, dialect, tables); err != nil {
@@ -180,7 +213,6 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	if len(mutations) > 0 {
 		config.Mutation = gql.NewObject(gql.ObjectConfig{Name: "Mutation", Fields: mutations})
 	}
-	var err error
 	e.schema, err = gql.NewSchema(config)
 	if err != nil {
 		return nil, err
@@ -193,11 +225,8 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	}
 	return e, nil
 }
-func describe(ctx context.Context, db *sql.DB, d catalog.Dialect, r Resource) (*model, error) {
-	cols, err := d.Columns(ctx, db, r.Table)
-	if err != nil {
-		return nil, err
-	}
+func describe(cols []catalog.Column, r Resource) (*model, error) {
+	r.Joins = maps.Clone(r.Joins)
 	r.Fields = slices.Clone(r.Fields)
 	r.Writable = slices.Clone(r.Writable)
 	r.Loaders = maps.Clone(r.Loaders)
@@ -244,7 +273,7 @@ func describe(ctx context.Context, db *sql.DB, d catalog.Dialect, r Resource) (*
 		}
 	}
 	occupied := func(field string) bool {
-		return m.columns[field].Name != "" || r.Loaders[field].Load != nil || r.Relations[field] != ""
+		return m.columns[field].Name != "" || r.Loaders[field].Load != nil || r.Relations[field] != "" || r.Joins[field].Column != ""
 	}
 	for name, column := range r.References {
 		key := name + "Key"
@@ -262,9 +291,7 @@ func describe(ctx context.Context, db *sql.DB, d catalog.Dialect, r Resource) (*
 		}
 	}
 	for _, f := range m.Sums {
-		t := m.types[f]
-		c := m.columns[f]
-		if t == nil || (t != gql.Int && t != gql.Float && c.Type != "int8" && c.Type != "bigint" && !strings.HasPrefix(c.Type, "decimal") && !strings.HasPrefix(c.Type, "numeric")) {
+		if m.types[f] == nil || !numeric(m.columns[f]) {
 			return nil, fmt.Errorf("invalid measure %q", f)
 		}
 	}

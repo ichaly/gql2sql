@@ -249,10 +249,16 @@ func (my *Engine) write(p gql.ResolveParams, m *model, run execution, s *stateme
 	table := q(m.Table)
 	var query string
 	if op == "create" {
-		if len(names) == 0 {
-			return nil, errors.New("empty input")
-		}
 		query = "INSERT INTO " + table + " (" + strings.Join(names, ",") + ") VALUES (" + strings.Join(values, ",") + ")"
+		if len(names) == 0 {
+			if !m.discovered {
+				return nil, errors.New("empty input")
+			}
+			query = "INSERT INTO " + table + " DEFAULT VALUES"
+			if d, ok := my.dialect.(interface{ DefaultInsert(string) string }); ok {
+				query = d.DefaultInsert(m.Table)
+			}
+		}
 	} else {
 		s.match(m.key, "=", p.Args["id"])
 		s.restrict(grant.Match)

@@ -31,3 +31,11 @@ func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]ca
  FROM information_schema.key_column_usage WHERE table_schema=DATABASE() AND table_name=?
  AND referenced_table_schema=table_schema GROUP BY constraint_name,referenced_table_name HAVING count(*)=1`, table)
 }
+
+func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
+	return catalog.ReadTables(ctx, db, `SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name`)
+}
+
+func (my Dialect) DefaultInsert(table string) string {
+	return "INSERT INTO " + my.Quote(table) + " () VALUES ()"
+}

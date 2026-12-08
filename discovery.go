@@ -1,0 +1,148 @@
+package gql2sql
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"gitee.com/ichaly/gql2sql/catalog"
+	gql "github.com/graphql-go/graphql"
+	"github.com/jinzhu/inflection"
+)
+
+// Discovery applies exceptions to resources inferred from the live database.
+// Exclude accepts physical table names and table.column paths. Overrides use
+// physical table names; nil slices inherit the discovered defaults.
+type Discovery struct {
+	Exclude   []string
+	Overrides []Resource
+}
+
+func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) ([]Resource, map[string]map[string]bool, error) {
+	if c.Resources != nil {
+		if c.Discovery != nil {
+			return nil, nil, errors.New("choose discovery or explicit resources")
+		}
+		return c.Resources, nil, nil
+	}
+	reader, ok := d.(catalog.Tables)
+	if !ok {
+		return nil, nil, errors.New("dialect cannot list tables")
+	}
+	names, err := reader.Tables(ctx, db)
+	if err != nil {
+		return nil, nil, err
+	}
+	options := c.Discovery
+	if options == nil {
+		options = &Discovery{}
+	}
+	hidden := map[string]map[string]bool{}
+	for _, path := range options.Exclude {
+		table, field, hasField := strings.Cut(path, ".")
+		if !slices.Contains(names, table) || hasField && field == "" {
+			return nil, nil, fmt.Errorf("unknown exclusion %q", path)
+		}
+		if hidden[table] == nil {
+			hidden[table] = map[string]bool{}
+		}
+		hidden[table][field] = true
+	}
+	overrides := map[string]Resource{}
+	for _, r := range options.Overrides {
+		if !slices.Contains(names, r.Table) || hidden[r.Table][""] || overrides[r.Table].Table != "" {
+			return nil, nil, fmt.Errorf("invalid override %q", r.Table)
+		}
+		overrides[r.Table] = r
+	}
+	var resources []Resource
+	for _, table := range names {
+		if hidden[table][""] || strings.HasPrefix(table, "gql_clock_") {
+			continue
+		}
+		r := overrides[table]
+		r.Table = table
+		if r.Name == "" {
+			for _, word := range strings.Split(inflection.Singular(table), "_") {
+				if word != "" {
+					r.Name += strings.ToUpper(word[:1]) + word[1:]
+				}
+			}
+		}
+		resources = append(resources, r)
+	}
+	if len(resources) == 0 {
+		return nil, nil, errors.New("no discoverable tables")
+	}
+	return resources, hidden, nil
+}
+
+func discoverable(table string, columns []catalog.Column) bool {
+	keys := 0
+	for _, c := range columns {
+		if c.Primary {
+			if !identifier.MatchString(c.Name) || scalar(c.Type) == nil {
+				return false
+			}
+			keys++
+		}
+	}
+	return identifier.MatchString(table) && keys == 1
+}
+func numeric(c catalog.Column) bool {
+	t := scalar(c.Type)
+	return t == gql.Int || t == gql.Float || c.Type == "int8" || c.Type == "bigint" || strings.HasPrefix(c.Type, "decimal") || strings.HasPrefix(c.Type, "numeric")
+}
+func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
+	var fields, writes, sums []string
+	for field, col := range r.References {
+		if hidden[col] {
+			return fmt.Errorf("excluded column %s.%s used by reference %s", r.Table, col, field)
+		}
+	}
+	for f := range hidden {
+		if !slices.ContainsFunc(cols, func(c catalog.Column) bool { return c.Name == f }) {
+			return fmt.Errorf("unknown excluded column %s.%s", r.Table, f)
+		}
+	}
+	if r.Tenant == "" && slices.ContainsFunc(cols, func(c catalog.Column) bool { return c.Name == "tenant_id" }) {
+		r.Tenant = "tenant_id"
+	}
+	for _, c := range cols {
+		if hidden[c.Name] || c.Name == r.Tenant || r.Fields != nil && !slices.Contains(r.Fields, c.Name) {
+			continue
+		}
+		if !identifier.MatchString(c.Name) || scalar(c.Type) == nil && !c.Primary {
+			continue
+		}
+		fields = append(fields, c.Name)
+		if !c.Primary && !c.Generated {
+			writes = append(writes, c.Name)
+		}
+		if !c.Primary && numeric(c) {
+			sums = append(sums, c.Name)
+		}
+	}
+	if r.Fields == nil {
+		r.Fields = fields
+	}
+	for _, f := range r.Fields {
+		if hidden[f] {
+			return fmt.Errorf("%s.%s is excluded", r.Table, f)
+		}
+	}
+	if r.Writable == nil {
+		r.Writable = writes
+	}
+	if r.Groups == nil {
+		r.Groups = fields
+	}
+	if r.Sums == nil {
+		r.Sums = sums
+	}
+	r.Delete = true // Limit individual mutation roots with Operations.
+	return nil
+}

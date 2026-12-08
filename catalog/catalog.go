@@ -58,3 +58,25 @@ func ReadRelations(ctx context.Context, db *sql.DB, query, table string) ([]Rela
 	}
 	return out, rows.Err()
 }
+
+// Tables lists ordinary tables in the connection's current schema.
+type Tables interface {
+	Tables(context.Context, *sql.DB) ([]string, error)
+}
+
+func ReadTables(ctx context.Context, db *sql.DB, query string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}

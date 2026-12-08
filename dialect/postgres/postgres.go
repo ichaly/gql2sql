@@ -57,3 +57,7 @@ func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]ca
  WHERE f.contype='f' AND cardinality(f.conkey)=1 AND src.relnamespace=dst.relnamespace
  AND ns.nspname=current_schema() AND src.relname=$1`, table)
 }
+
+func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
+	return catalog.ReadTables(ctx, db, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') AND NOT c.relispartition ORDER BY c.relname`)
+}
