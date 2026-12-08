@@ -31,6 +31,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [PostgreSQL](docs/postgres.md) · [MySQL](docs/mysql.md) · [SQLite](docs/sqlite.md) | 各数据库的连接、发现范围、类型及触发器差异 |
 | [CRUD、分页与自省](docs/operations.md) | 根操作、输入与返回值、游标、按键批量取数 |
 | [统计](docs/stats.md) | 等值过滤、分组、计数、求和与空值 |
+| [关系配置管理接口](docs/admin.md) | 为前后端分离的管理端提供表与列清单、关系 JSON、版本检查和单实例热加载 |
 | [本地对象关联](docs/relations.md) · [中间表多对多](docs/many.md) | 有无外键的配置、双向字段、批量读取与分页 |
 | [身份与租户](docs/policy.md) · [Casbin](docs/auth.md) | 单租户、多租户、行列授权、各模块策略 |
 | [GORM 与事务](docs/transactions.md) | 共享连接和事务、回滚、ORM 行为边界 |

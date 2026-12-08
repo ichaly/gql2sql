@@ -78,7 +78,25 @@ func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statemen
 	if first < 0 || first > 200 {
 		return nil, errors.New("first must be between 0 and 200")
 	}
+	orderBy := q(m.key)
+	order, _ := p.Args["order"].(string)
+	offset, _ := p.Args["offset"].(int)
+	if offset < 0 {
+		return nil, errors.New("offset must be nonnegative")
+	}
+	if order != "" {
+		orderBy = q(order[1:])
+		if order[0] == '-' {
+			orderBy += " DESC"
+		}
+		if order[1:] != m.key {
+			orderBy += "," + q(m.key)
+		}
+	}
 	if after := p.Args["after"]; after != nil {
+		if offset != 0 || order != "" && order != "+"+m.key {
+			return nil, errors.New("after requires ascending primary key order without offset")
+		}
 		s.match(m.key, ">", after)
 	}
 	if len(projection) == 0 {
@@ -89,7 +107,10 @@ func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statemen
 	for i, f := range columns {
 		quoted[i] = q(f)
 	}
-	query := "SELECT " + strings.Join(quoted, ",") + table + s.where() + " ORDER BY " + q(m.key) + " LIMIT " + s.bind(first)
+	query := "SELECT " + strings.Join(quoted, ",") + table + s.where() + " ORDER BY " + orderBy + " LIMIT " + s.bind(first)
+	if offset > 0 {
+		query += " OFFSET " + s.bind(offset)
+	}
 	records, err := my.fetch(p.Context, run, m, grant, query, s.args, columns)
 	if err != nil {
 		return nil, err

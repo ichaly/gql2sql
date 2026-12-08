@@ -27,7 +27,10 @@ type Runner interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
-type Join struct{ Column, Table string }
+type Join struct {
+	Column string `json:"column"`
+	Table  string `json:"table"`
+}
 
 type Resource struct {
 	// Joins declares local many-to-one relations without a physical foreign key.
@@ -205,6 +208,17 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			field := *queries["list"+name]
 			field.Description = "Latest snapshot, refreshed at the configured interval. Intermediate states may be coalesced."
 			subscriptions["watch"+name] = &field
+		}
+	}
+	for _, m := range models {
+		for field, rel := range m.many {
+			if rel.set == "" {
+				continue
+			}
+			if mutations[rel.set] != nil {
+				return nil, fmt.Errorf("duplicate mutation %s", rel.set)
+			}
+			mutations[rel.set] = e.setField(m, field, rel)
 		}
 	}
 	for name, action := range c.Actions {

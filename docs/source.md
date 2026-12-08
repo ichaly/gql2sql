@@ -55,6 +55,8 @@ gql2sql/
 ├── go.mod、go.sum                  根模块依赖和校验和
 ├── engine.go                       引擎构建与 Go 调用入口
 ├── discovery.go、schema.go          发现资源、生成 GraphQL 操作
+├── filter.go、membership.go         搜索与排序参数、整组关联写入
+├── admin/                          管理端配置读取、校验、持久化与发布
 ├── operation.go、selection.go       文档检查、取出本次实际选择的字段
 ├── policy.go、sql.go、stats.go       检查授权、执行 CRUD 与统计
 ├── relation.go、many.go             本地对象关联与中间表集合

@@ -44,3 +44,6 @@ func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][
 	return catalog.ReadKeys(ctx, db, `SELECT index_name,coalesce(column_name,'') FROM information_schema.statistics
  WHERE table_schema=DATABASE() AND table_name=? AND non_unique=0 ORDER BY index_name,seq_in_index`, table)
 }
+
+// LockRows supplies the suffix for a transactional membership read.
+func (my Dialect) LockRows() string { return " FOR UPDATE" }

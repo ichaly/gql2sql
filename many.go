@@ -18,13 +18,22 @@ import (
 // Many connects the primary keys of two resources through a local table.
 // End.Column is in the junction table; End.Field is on End.Table.
 type Many struct {
-	Table, Tenant string
-	From, To      End
+	Table  string `json:"table"`
+	Tenant string `json:"tenant,omitempty"`
+	// Set names an opt-in mutation replacing memberships from the From end.
+	Set  string `json:"set,omitempty"`
+	From End    `json:"from"`
+	To   End    `json:"to"`
 }
-type End struct{ Table, Column, Field string }
+type End struct {
+	Table  string `json:"table"`
+	Column string `json:"column"`
+	Field  string `json:"field,omitempty"`
+}
 type collection struct {
 	pivot, target *model
 	from, to      string
+	set           string
 }
 
 func pivotModel(r Resource, cols []catalog.Column) *model {
@@ -60,6 +69,11 @@ func connectMany(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config, t
 				return err
 			}
 			p = pivotModel(Resource{Name: resourceName(r.Table), Table: r.Table}, cols)
+		}
+		if r.Set != "" {
+			if err := editableMany(ctx, db, d, p, r); err != nil {
+				return err
+			}
 		}
 		if err := bindMany(p, r, tables, hidden, names); err != nil {
 			return err
@@ -181,7 +195,7 @@ func bindMany(p *model, r Many, tables map[string]*model, hidden map[string]map[
 		return fmt.Errorf("ambiguous or invalid junction policy resource %q", p.Name)
 	}
 	names[p.Name] = p
-	attach := func(src, dst *model, from, to End) error {
+	attach := func(src, dst *model, from, to End, set string) error {
 		field := from.Field
 		if field == "" {
 			name := inflection.Plural(dst.Name)
@@ -194,13 +208,13 @@ func bindMany(p *model, r Many, tables map[string]*model, hidden map[string]map[
 		if src.many == nil {
 			src.many = map[string]collection{}
 		}
-		src.many[field] = collection{p, dst, from.Column, to.Column}
+		src.many[field] = collection{p, dst, from.Column, to.Column, set}
 		return nil
 	}
-	if err := attach(left, right, r.From, r.To); err != nil {
+	if err := attach(left, right, r.From, r.To, r.Set); err != nil {
 		return err
 	}
-	return attach(right, left, r.To, r.From)
+	return attach(right, left, r.To, r.From, "")
 }
 
 type page struct {

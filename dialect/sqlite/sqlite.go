@@ -37,3 +37,6 @@ func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][
 	return catalog.ReadKeys(ctx, db, `SELECT i.name,coalesce(c.name,'') FROM pragma_index_list(?, 'main') i JOIN pragma_index_xinfo(i.name,'main') c
  WHERE i."unique"=1 AND i.partial=0 AND c."key"=1 ORDER BY i.name,c.seqno`, table)
 }
+
+// LockRows supplies the suffix for a transactional membership read.
+func (my Dialect) LockRows() string { return "" }

@@ -31,6 +31,7 @@ func (my *Engine) register(m *model, q, mu gql.Fields) {
 	if len(m.Groups)+len(m.Sums) > 0 {
 		q["stats"+m.Name] = m.statsField(where, field)
 	}
+	m.queryArgs(q["list"+m.Name], q["count"+m.Name], q["stats"+m.Name])
 	if m.Delete {
 		mu["delete"+m.Name] = field("delete", required(gql.String), gql.FieldConfigArgument{"id": id})
 	}
@@ -91,12 +92,18 @@ func (my *Engine) resolve(p gql.ResolveParams, m *model, op string) (any, error)
 		reads = projected
 	}
 	filters, inputs := slices.Sorted(maps.Keys(where)), slices.Sorted(maps.Keys(input))
+	stmt := statement{dialect: my.dialect}
+	extra, err := stmt.search(p.Args)
+	if err != nil {
+		return nil, err
+	}
+	filters = append(filters, extra...)
 	ids, byID := p.Args["ids"].([]any)
 	if byID || p.Args["id"] != nil || p.Args["after"] != nil {
 		filters = append(filters, m.key)
-		slices.Sort(filters)
-		filters = slices.Compact(filters)
 	}
+	slices.Sort(filters)
+	filters = slices.Compact(filters)
 	var measures []string
 	if op == "stats" {
 		measures = m.measureFields(p.Args, selected)
@@ -110,7 +117,6 @@ func (my *Engine) resolve(p gql.ResolveParams, m *model, op string) (any, error)
 		return nil, errors.New("access denied")
 	}
 	run := p.Context.Value(executionKey{}).(execution)
-	stmt := statement{dialect: my.dialect}
 	if byID {
 		if len(ids) > 200 {
 			return nil, errors.New("at most 200 ids allowed")

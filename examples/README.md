@@ -17,6 +17,13 @@ go run ./examples/catalog -query '{ __type(name:"Product"){fields{name}} }'
 
 [商品样例源码](catalog/main.go) · [表发现](../docs/discovery.md) · [多对多](../docs/many.md)
 
+运行以下命令可验证价格筛选、名称搜索和标签编辑。每次执行会重建样例数据库。
+
+```sh
+go run ./examples/catalog -query '{listProduct(contains:{name:"笔"},min:{price:2},order:DESC_price){name price}}'
+go run ./examples/catalog -query 'mutation {setProductTags(id:"1",ids:[])}'
+```
+
 ## 两个实例的缓存失效
 
 ```sh

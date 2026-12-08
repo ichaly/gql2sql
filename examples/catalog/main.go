@@ -25,7 +25,7 @@ func authorize(ctx context.Context, a engine.Access) (engine.Grant, error) {
 		return engine.Grant{}, errors.New("missing session")
 	}
 	switch a.Action {
-	case "get", "list", "count", "stats", "create", "update", "delete":
+	case "setProductTags", "get", "list", "count", "stats", "create", "update", "delete":
 		return engine.Grant{Tenant: tenant}, nil
 	default:
 		return engine.Grant{}, errors.New("action denied")
@@ -57,9 +57,9 @@ func run(tenant, query string) error {
 		Policy:    authorize,
 		Discovery: &engine.Discovery{Exclude: []string{"products.cost_note"}},
 		Many: []engine.Many{{
-			Table: "product_tags",
-			From:  engine.End{Table: "products", Column: "product_id"},
-			To:    engine.End{Table: "tags", Column: "tag_id"},
+			Table: "product_tags", Set: "setProductTags",
+			From: engine.End{Table: "products", Column: "product_id"},
+			To:   engine.End{Table: "tags", Column: "tag_id"},
 		}},
 	})
 	if err != nil {

@@ -69,3 +69,6 @@ func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][
  WHERE ns.nspname=current_schema() AND t.relname=$1 AND i.indisunique AND i.indisvalid
  AND i.indpred IS NULL AND i.indexprs IS NULL AND k.pos<=i.indnkeyatts ORDER BY i.indexrelid,k.pos`, table)
 }
+
+// LockRows supplies the suffix for a transactional membership read.
+func (my Dialect) LockRows() string { return " FOR UPDATE" }
