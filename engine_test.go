@@ -163,6 +163,14 @@ func TestDialects(t *testing.T) {
 				t.Fatal(changed)
 			}
 
+			batch := success(t, e.Execute(ctx, `{listBrand(ids:["1","2","1"]){id name}}`, "", nil))["listBrand"].([]any)
+			if len(batch) != 1 || batch[0].(map[string]any)["name"] != "visible" {
+				t.Fatal(batch)
+			}
+			if empty := success(t, e.Execute(ctx, "{listBrand(ids:[]){id}}", "", nil))["listBrand"].([]any); len(empty) != 0 {
+				t.Fatal(empty)
+			}
+
 			stats := success(t, e.Execute(ctx, "{statsProduct(group:BY_name){group count sum_quantity}}", "", nil))
 			if groups := stats["statsProduct"].([]any); len(groups) != 2 || groups[0].(map[string]any)["sum_quantity"] != "0" {
 				t.Fatal(stats)

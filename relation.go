@@ -61,6 +61,11 @@ func (my *model) output() gql.Fields {
 		}
 		out[f] = &gql.Field{Type: t}
 	}
+	for name, column := range my.References {
+		out[name+"Key"] = &gql.Field{Type: gql.ID, Resolve: func(p gql.ResolveParams) (any, error) {
+			return p.Source.(map[string]any)[column], nil
+		}}
+	}
 	for f, l := range my.Loaders {
 		t := l.Type
 		if t == nil {
@@ -77,9 +82,14 @@ func (my *model) project(selected map[string][]*ast.Field) (map[string]bool, []s
 	cols := map[string]bool{}
 	var access []string
 	for f := range selected {
+		name, ref := strings.CutSuffix(f, "Key")
 		switch {
 		case my.types[f] != nil:
 			cols[f] = true
+		case ref && my.References[name] != "":
+			column := my.References[name]
+			cols[column] = true
+			access = append(access, name, column)
 		case my.links[f].target != nil:
 			cols[my.links[f].column] = true
 		case my.Loaders[f].Load != nil:
@@ -115,11 +125,7 @@ func (my *Engine) join(p gql.ResolveParams, run execution, rows []map[string]any
 		return nil
 	}
 	stmt := statement{dialect: my.dialect}
-	var params []string
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		params = append(params, stmt.bind(key))
-	}
-	stmt.conditions = []string{my.dialect.Quote(target.key) + " IN (" + strings.Join(params, ",") + ")"}
+	matchIDs(&stmt, target.key, slices.Sorted(maps.Keys(keys)))
 	p.Args = map[string]any{"first": len(keys)}
 	loaded, err := my.read(p, target, run, &stmt, "list", grant, nil, cols, selected)
 	if err != nil {

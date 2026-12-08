@@ -36,6 +36,17 @@ func (my *statement) match(col, op string, value any) {
 	}
 	my.conditions = append(my.conditions, expr)
 }
+func matchIDs[T any](stmt *statement, column string, ids []T) {
+	if len(ids) == 0 {
+		stmt.conditions = append(stmt.conditions, "1=0")
+		return
+	}
+	params := make([]string, len(ids))
+	for i, id := range ids {
+		params[i] = stmt.bind(id)
+	}
+	stmt.conditions = append(stmt.conditions, stmt.dialect.Quote(column)+" IN ("+strings.Join(params, ",")+")")
+}
 func (my *statement) where() string {
 	if len(my.conditions) == 0 {
 		return ""

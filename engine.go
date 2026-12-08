@@ -36,6 +36,8 @@ type Resource struct {
 	Loaders             map[string]Loader
 	// Relations maps a public field to the local column of a single-column foreign key.
 	Relations map[string]string
+	// References exposes <name>Key: ID for explicitly authorized remote associations.
+	References map[string]string
 }
 
 // Loader resolves a typed field for every distinct key in one page.
@@ -198,6 +200,7 @@ func describe(ctx context.Context, db *sql.DB, d catalog.Dialect, r Resource) (*
 	r.Writable = slices.Clone(r.Writable)
 	r.Loaders = maps.Clone(r.Loaders)
 	r.Relations = maps.Clone(r.Relations)
+	r.References = maps.Clone(r.References)
 	m := &model{Resource: r, columns: map[string]catalog.Column{}, types: map[string]*gql.Scalar{}}
 	for _, c := range cols {
 		m.columns[c.Name] = c
@@ -236,6 +239,17 @@ func describe(ctx context.Context, db *sql.DB, d catalog.Dialect, r Resource) (*
 	for name, l := range r.Loaders {
 		if !identifier.MatchString(name) || m.columns[name].Name != "" || m.types[l.Key] == nil || l.Load == nil {
 			return nil, fmt.Errorf("%s: invalid loader %q", r.Name, name)
+		}
+	}
+	occupied := func(field string) bool {
+		return m.columns[field].Name != "" || r.Loaders[field].Load != nil || r.Relations[field] != ""
+	}
+	for name, column := range r.References {
+		key := name + "Key"
+		typ := scalar(m.columns[column].Type)
+		if !identifier.MatchString(name) || !identifier.MatchString(column) || column == m.Tenant ||
+			(typ != gql.Int && typ != gql.String) || occupied(name) || occupied(key) || r.References[key] != "" {
+			return nil, fmt.Errorf("%s: invalid reference %q", r.Name, name)
 		}
 	}
 	m.Groups = slices.Clone(r.Groups)

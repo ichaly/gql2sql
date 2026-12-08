@@ -24,6 +24,9 @@ func (my *Engine) register(m *model, q, mu gql.Fields) {
 	id := arg(required(gql.ID))
 	q["get"+m.Name] = field("get", m.object, gql.FieldConfigArgument{"id": id})
 	q["list"+m.Name] = field("list", required(gql.NewList(required(m.object))), gql.FieldConfigArgument{"where": where, "after": arg(gql.ID), "first": {Type: gql.Int, DefaultValue: 50}})
+	if m.types[m.key] != nil {
+		q["list"+m.Name].Args["ids"] = arg(gql.NewList(required(gql.ID)))
+	}
 	q["count"+m.Name] = field("count", required(gql.String), gql.FieldConfigArgument{"where": where})
 	if len(m.Groups)+len(m.Sums) > 0 {
 		q["stats"+m.Name] = m.statsField(where, field)
@@ -61,6 +64,10 @@ func (my *Engine) resolve(p gql.ResolveParams, m *model, op string) (any, error)
 	selected := selectedFields(p.Info)
 	columns, access := m.project(selected)
 	filters, inputs := slices.Sorted(maps.Keys(where)), slices.Sorted(maps.Keys(input))
+	ids, byID := p.Args["ids"].([]any)
+	if byID {
+		filters = append(filters, m.key)
+	}
 	var measures []string
 	if op == "stats" {
 		measures = m.measureFields(p.Args, selected)
@@ -75,6 +82,12 @@ func (my *Engine) resolve(p gql.ResolveParams, m *model, op string) (any, error)
 	}
 	run := p.Context.Value(executionKey{}).(execution)
 	stmt := statement{dialect: my.dialect}
+	if byID {
+		if len(ids) > 200 {
+			return nil, errors.New("at most 200 ids allowed")
+		}
+		matchIDs(&stmt, m.key, ids)
+	}
 	if op == "stats" {
 		return my.stats(p, m, run, &stmt, grant, where, selected)
 	}
