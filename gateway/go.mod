@@ -3,8 +3,9 @@ module gitee.com/ichaly/gql2sql/gateway
 go 1.27.4
 
 require (
-	gitee.com/ichaly/gql2sql v0.0.0-20261208143917-3f54dde38486
+	gitee.com/ichaly/gql2sql v0.0.0-20261208145050-88e4bfe4a9da
 	github.com/99designs/gqlgen v0.17.15
+	github.com/casbin/casbin/v3 v3.11.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/mattn/go-sqlite3 v1.14.53
@@ -15,7 +16,10 @@ require (
 
 require (
 	github.com/agnivade/levenshtein v1.2.2 // indirect
+	github.com/bmatcuk/doublestar/v4 v4.6.1 // indirect
+	github.com/casbin/govaluate v1.3.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
+	github.com/google/uuid v1.6.0 // indirect
 	github.com/graph-gophers/dataloader v5.0.0+incompatible // indirect
 	github.com/graphql-go/graphql v0.8.1 // indirect
 	github.com/opentracing/opentracing-go v1.2.0 // indirect

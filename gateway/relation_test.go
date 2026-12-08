@@ -138,7 +138,7 @@ func setup(t testing.TB, multi bool) *fixture {
 	}}
 	return f
 }
-func request(t testing.TB, h http.Handler, user, doc string, vars map[string]any) string {
+func request(t testing.TB, h http.Handler, user any, doc string, vars map[string]any) string {
 	t.Helper()
 	b, _ := json.Marshal(map[string]any{"query": doc, "variables": vars})
 	req := httptest.NewRequest("POST", "/", bytes.NewReader(b))
