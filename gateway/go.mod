@@ -3,7 +3,7 @@ module gitee.com/ichaly/gql2sql/gateway
 go 1.27.4
 
 require (
-	gitee.com/ichaly/gql2sql v0.0.0-20261208150646-3d9e92a10f1f
+	gitee.com/ichaly/gql2sql v0.0.0-20261208152208-f1f9a684c613
 	github.com/99designs/gqlgen v0.17.15
 	github.com/casbin/casbin/v3 v3.11.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
