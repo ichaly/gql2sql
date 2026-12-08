@@ -68,7 +68,31 @@ return gql2sql.Grant{
 
 - `Resource.Loaders` 将计算字段关联到父记录的键。一次调用接收当前 Runner 和一批去重后的键；返回值按键分配，缺项为 null。默认输出 String，可声明 GraphQL 对象类型。加载器应在数据库查询或外部请求中执行相同的身份约束。
 - `Config.Actions` 登记带类型、参数和所属资源的业务 mutation。回调接收本次事务和已经计算的 Grant，业务代码负责状态机、行条件及第三方副作用。需要可靠投递的外部操作应使用应用事务 outbox。
-- 单实例直接挂载 Engine。可选的独立 [gateway 模块](gateway/) 使用 Nautilus 对固定 HTTPS 服务执行自省并合并查询和 mutation；重复根字段会阻止启动。宿主通过 HTTP Transport 签发下游凭据，下游独立鉴权。网关目前接受查询和 mutation 后端，订阅使用引擎直连入口。跨服务写入没有分布式事务。
+
+## 组合与跨模块鉴权
+
+单独提供服务时直接挂载 Engine。可选的 `gateway` 模块复用 Nautilus 发现各服务的 Schema，组合 Query 和 Mutation。重复根字段会阻止启动。订阅使用引擎直连入口，跨服务写入由各服务分别提交事务。
+
+例如在订单资源上登记 `References: map[string]string{"customer": "customer_id"}`。订单服务会生成可授权的 `customerKey: ID` 字段，底层列可以留在公开字段白名单之外。使用以下配置在组合入口生成可自省的 `Order.customer: Customer`：
+
+```go
+handler, err := gateway.Compose(ctx, gateway.Config{
+    Services: []gateway.Service{
+        {Name: "orders", Local: orders},
+        {Name: "crm", URL: crmURL},
+    },
+    Relations: map[string]string{"orders.Order.customer": "crm.Customer.id"},
+    Token: downstreamToken,
+})
+if err != nil { return err }
+mux.Handle("/graphql", authenticate(handler))
+```
+
+纯网关给每个服务填写 HTTPS 地址即可，无需数据库连接。服务的多个副本共用稳定地址。配置里的关系指向目标资源的公开单列主键，目标须开放 `list<Resource>(ids: [ID!], first: Int)`。网关启动时检查关系两端和批量查询能力。列表查询在当前请求内对同一关联投影的键去重，每 200 个键一批。这个版本支持具体对象上的多对一关系；一对多集合和跨服务聚合需由业务单独提供。
+
+本地引擎沿用已认证的请求 context。远端调用前，宿主可用 `Token(ctx, service, schema) (string, error)` 为具名目标取得凭据。启动自省使用 `schema=true` 的只读身份，业务请求使用当前用户的凭据。目标服务负责验证签名、签发者、受众和有效期，验证用户对当前租户的访问权，再调用 Engine。单租户可省略租户。已有凭据交换或服务身份中间件也可通过 `Transport` 接入。
+
+读取订单关系时，订单策略收到关系名、引用键字段和底层列名。只有通过策略的订单行会参与批量读取。客户服务对列表动作、目标字段、主键过滤和租户独立执行自己的策略。目标行不可见时关系为 `null`，字段拒绝或凭据失效时返回 GraphQL 错误。所有用户共享组合 Schema。网关最多缓存 256 个查询计划，每次请求都重新执行认证与权限检查。
 
 ## 缓存与订阅
 

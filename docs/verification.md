@@ -42,3 +42,9 @@ GQL2SQL_SOAK=90s GQL2SQL_P95_BUDGET=50ms ./scripts/test.sh
 ```
 
 50 ms 是本次本机验收使用的上限。真实部署可按自己的延迟目标设定。日常回归可省略持续压测时长。
+
+## 跨服务组合验证
+
+网关的 `TestHundredOrders` 在本地订单数据库读取 100 条订单，关联 40 个不同客户。通过 HTTPS 请求客户服务一次，两个 SQLite 数据库合计执行两条 SQL。测试在驱动层统计 SQL 调用。另有纯 HTTPS 的连续两次跨模块关联、单租户及多租户、来源和目标字段拒绝、租户行隔离、令牌过期和受众不匹配用例。
+
+在 gateway 目录执行 `go test -run '^$' -bench BenchmarkJoin -benchmem -count=3` 可复现耗时与分配测量。测试包含 100 条订单、40 个客户、回环 HTTPS、凭据签发和验证及完整 GraphQL 响应编码。Apple M1 Max 上三次均值为每次请求约 0.78–0.99 ms，约 0.78 MB 分配。该数字采用单客户端和本机 SQLite，只用于同配置回归对照。
