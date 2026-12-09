@@ -6,6 +6,7 @@ on:
     paths:
       - 'README.md'
       - 'docs/**'
+      - 'public/**'
       - 'examples/README.md'
       - '.vitepress/**'
       - '.npmrc'

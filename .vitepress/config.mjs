@@ -18,6 +18,7 @@ export default defineConfig({
   description: '从已有数据库生成 GraphQL schema 的 Go 引擎',
   lang: 'zh-CN',
   base: '/gql2sql/',
+  head: [['link', { rel: 'icon', type: 'image/png', href: '/gql2sql/gql2sql.png' }]],
   srcExclude: ['AGENTS.md'],
   rewrites: { 'README.md': 'index.md' },
   markdown: {
@@ -40,6 +41,7 @@ export default defineConfig({
     }
   },
   themeConfig: {
+    logo: { src: '/gql2sql.png', alt: '' },
     nav: [
       { text: '文档', link: '/' },
       { text: '示例', link: '/examples/README' },

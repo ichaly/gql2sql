@@ -60,3 +60,4 @@ go.work.sum
 /.vitepress/cache/
 /.vitepress/dist/
 !/.npmrc
+!/public/gql2sql.png
