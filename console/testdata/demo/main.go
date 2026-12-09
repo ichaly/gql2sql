@@ -54,5 +54,9 @@ func main() {
 			w.ServeHTTP(out, r.WithContext(context.WithValue(r.Context(), identity{}, r.Header.Get("X-Test-Actor"))))
 		})
 	}
-	log.Fatal(http.ListenAndServe("127.0.0.1:18473", mux))
+	port := os.Getenv("GQL2SQL_TEST_PORT")
+	if port == "" {
+		port = "18473"
+	}
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, mux))
 }

@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { load, history, snapshot, preview, mutate, moduleName } from './api'
-import type { Config, Lists, Resource, Table, State, Version } from './api'
+import type { Config, Resource, Table, State, Version } from './api'
+import ConsoleNav from './ConsoleNav.vue'
+import { zh_cn } from '@nuxt/ui/locale'
+import logo from './logo.webp'
 import Relations from './Relations.vue'
-import Settings from './Settings.vue'
+
 import { useRouter, useRoute } from 'vue-router'
+const Settings = defineAsyncComponent(() => import('./Settings.vue'))
+const ResourceRules = defineAsyncComponent(() => import('./ResourceRules.vue'))
 const router = useRouter(),
   route = useRoute()
 const pages: Record<string, string> = {
@@ -16,7 +21,6 @@ const tables = ref<Table[]>([]),
   state = ref<State>(),
   doc = ref<Config>({}),
   selected = ref(''),
-  search = ref(''),
   section = ref('资源配置'),
   tab = ref('字段'),
   drawer = ref(false)
@@ -34,22 +38,18 @@ const inspecting = ref<Version>()
 const dirty = computed(
   () => !!state.value && JSON.stringify(doc.value) !== JSON.stringify(JSON.parse(state.value.document)),
 )
-const visible = computed(() =>
-  tables.value.filter((t) => t.name.toLowerCase().includes(search.value.toLowerCase())),
-)
-const nav = [
-  { name: '资源配置', icon: 'i-fluent-table-24-regular' },
-  { name: '引擎设置', icon: 'i-fluent-settings-24-regular' },
-  { name: '版本历史', icon: 'i-fluent-history-24-regular' },
+const navigation = computed(() => ({
+  tables: tables.value,
+  selected: selected.value,
+  section: section.value,
+  exclude: doc.value.exclude ?? [],
+}))
+const fieldColumns = [
+  { accessorKey: 'name', header: '字段名' },
+  { accessorKey: 'type', header: '数据库类型' },
+  { id: 'status', header: '当前状态' },
+  { id: 'hidden', header: '隐藏' },
 ]
-const caps: Record<Lists, string> = {
-  fields: '公开字段',
-  writable: '可写字段',
-  groups: '可分组字段',
-  sums: '可求和字段',
-  operations: '开放操作',
-  loaders: '计算字段绑定',
-}
 async function run(work: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
@@ -163,234 +163,201 @@ onMounted(() =>
 )
 </script>
 <template>
-  <div class="shell">
-    <header>
-      <div class="brand"><span class="logo">g</span> gql2sql</div>
-      <span class="brand-caption">配置控制台</span><span class="module">{{ moduleName }}</span>
-    </header>
-    <div class="layout">
-      <aside :class="{ open: drawer }">
-        <nav>
-          <button
-            v-for="n in nav"
-            :key="n.name"
-            :class="{ active: section === n.name }"
-            @click="navigate(n.name)"
-          >
-            <i :class="n.icon" />{{ n.name }}
-          </button>
-        </nav>
-        <template v-if="section === '资源配置'"
-          ><div class="rail-title">
-            数据表 <span>{{ tables.length }}</span>
+  <UApp :locale="zh_cn" :toaster="null"
+    ><div class="shell">
+      <header>
+        <div class="brand"><img class="logo" :src="logo" alt="" /> gql2sql</div>
+        <span class="brand-caption">配置控制台</span
+        ><UBadge color="neutral" variant="subtle" class="module">{{ moduleName }}</UBadge>
+      </header>
+      <div class="layout">
+        <aside class="rail"><ConsoleNav v-bind="navigation" @pick="pick" @navigate="navigate" /></aside>
+        <USlideover v-model:open="drawer" side="left" title="导航与数据表" :ui="{ content: 'max-w-80' }">
+          <template #body><ConsoleNav v-bind="navigation" @pick="pick" @navigate="navigate" /></template>
+        </USlideover>
+        <main>
+          <div class="mobile-menu">
+            <UButton
+              variant="soft"
+              icon="i-fluent-navigation-24-regular"
+              label="导航与数据表"
+              @click="drawer = !drawer"
+            />
           </div>
-          <input class="search" aria-label="筛选数据表" placeholder="筛选数据表" v-model="search" />
-          <button
-            v-for="t in visible"
-            :key="t.name"
-            class="table-link"
-            :class="{ selected: selected === t.name }"
-            @click="pick(t.name)"
-          >
-            <i class="i-fluent-table-simple-24-regular" />{{ t.name
-            }}<small v-if="hidden(t.name)">隐藏</small>
-          </button></template
-        >
-      </aside>
-      <main>
-        <div class="mobile-menu"><q-btn flat label="导航与数据表" @click="drawer = !drawer" /></div>
-        <div class="heading">
-          <div>
-            <div class="crumb">{{ moduleName }} / {{ section }}</div>
-            <h1>{{ section === '资源配置' ? selected || '数据表' : section }}</h1>
-          </div>
-          <div class="status" v-if="state">
-            已加载 v{{ state.loadedRevision || '—' }} · 已发布 v{{ state.publishedRevision }}
-          </div>
-        </div>
-        <div v-if="error" role="alert" class="alert">
-          {{ error }} <button @click="run(reload)">重新载入</button>
-        </div>
-        <p class="notice" role="status" v-if="notice">{{ notice }}</p>
-        <template v-if="section === '资源配置' && current">
-          <div class="panel">
-            <div class="tabs">
-              <button
-                v-for="s in ['字段', '关系', '资源规则']"
-                :class="{ on: tab === s }"
-                @click="tab = s"
-              >
-                {{ s }}
-              </button>
+          <div class="heading">
+            <div>
+              <div class="crumb">{{ moduleName }} / {{ section }}</div>
+              <h1>{{ section === '资源配置' ? selected || '数据表' : section }}</h1>
             </div>
-            <template v-if="tab === '字段'"
-              ><div class="section-head">
-                <h2>字段可见性</h2>
-                <label class="check"
-                  ><input
-                    type="checkbox"
-                    :disabled="locked(selected)"
-                    :checked="hidden(selected) || locked(selected)"
-                    @change="toggle(selected)"
-                  />隐藏整表</label
+            <div class="status" v-if="state">
+              已加载 v{{ state.loadedRevision || '—' }} · 已发布 v{{ state.publishedRevision }}
+            </div>
+          </div>
+          <div v-if="error" role="alert" class="alert">
+            {{ error }} <button @click="run(reload)">重新载入</button>
+          </div>
+          <p class="notice" role="status" v-if="notice">{{ notice }}</p>
+          <template v-if="section === '资源配置' && current">
+            <div class="panel">
+              <div class="tabs">
+                <button
+                  v-for="s in ['字段', '关系', '资源规则']"
+                  :class="{ on: tab === s }"
+                  @click="tab = s"
                 >
+                  {{ s }}
+                </button>
               </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>字段名</th>
-                    <th>数据库类型</th>
-                    <th>当前状态</th>
-                    <th>隐藏</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="c in current.columns" :key="c.name">
-                    <td>
-                      <strong>{{ c.name }}</strong> <small v-if="c.primary">主键</small>
-                    </td>
-                    <td>{{ c.type }}</td>
-                    <td>
-                      <small>{{
-                        locked(selected + '.' + c.name)
+              <template v-if="tab === '字段'"
+                ><div class="section-head">
+                  <h2>字段可见性</h2>
+                  <label class="check"
+                    ><input
+                      type="checkbox"
+                      :disabled="locked(selected)"
+                      :checked="hidden(selected) || locked(selected)"
+                      @change="toggle(selected)"
+                    />隐藏整表</label
+                  >
+                </div>
+                <UTable class="fields" :data="current.columns" :columns="fieldColumns">
+                  <template #name-cell="{ row }"
+                    ><code>{{ row.original.name }}</code>
+                    <UBadge v-if="row.original.primary" variant="subtle" size="sm"
+                      >主键</UBadge
+                    ></template
+                  >
+                  <template #type-cell="{ row }"
+                    ><code class="muted">{{ row.original.type }}</code></template
+                  >
+                  <template #status-cell="{ row }"
+                    ><UBadge
+                      :color="effective?.fields?.includes(row.original.name) ? 'primary' : 'neutral'"
+                      variant="subtle"
+                      >{{
+                        locked(selected + '.' + row.original.name)
                           ? '宿主锁定'
-                          : effective?.fields?.includes(c.name)
+                          : effective?.fields?.includes(row.original.name)
                             ? '已公开'
                             : '未公开'
-                      }}</small>
-                    </td>
-                    <td>
-                      <input
-                        type="checkbox"
-                        :aria-label="'隐藏 ' + c.name"
-                        :checked="hidden(selected + '.' + c.name) || locked(selected + '.' + c.name)"
-                        :disabled="hidden(selected) || locked(selected + '.' + c.name)"
-                        @change="toggle(selected + '.' + c.name)"
-                      />
-                    </td>
-                  </tr>
-                </tbody></table
-            ></template>
-            <Relations
-              v-if="tab === '关系'"
-              :key="selected"
-              :config="doc"
-              :table="current"
-              :tables="tables"
-              :resource="resource"
-              @resource="patch"
-              @many="doc.many = $event"
-            />
-            <div class="form-grid" v-if="tab === '资源规则'">
-              <label
-                >资源名称<input
-                  :value="resource?.name"
-                  placeholder="自动命名"
-                  @change="patch({ name: ($event.target as HTMLInputElement).value })"
-              /></label>
-              <label
-                >租户列<select
-                  :value="resource?.tenant ?? ''"
-                  @change="patch({ tenant: ($event.target as HTMLSelectElement).value })"
-                >
-                  <option value="">跟随推断</option>
-                  <option v-for="c in current.columns">{{ c.name }}</option>
-                </select></label
-              >
-              <label v-for="(label, k) in caps" :key="k"
-                >{{ label
-                }}<select
-                  :value="Array.isArray(resource?.[k]) ? 'custom' : 'auto'"
-                  @change="
-                    patch({
-                      [k]: ($event.target as HTMLSelectElement).value === 'auto' ? undefined : [],
-                    })
-                  "
-                >
-                  <option value="auto">继承</option>
-                  <option value="custom">指定范围</option>
-                </select>
-                <q-select
-                  v-if="Array.isArray(resource?.[k])"
-                  outlined
-                  dense
-                  multiple
-                  use-chips
-                  use-input
-                  new-value-mode="add-unique"
-                  :model-value="resource?.[k]"
-                  :options="
-                    k === 'operations'
-                      ? ['get', 'list', 'count', 'stats', 'create', 'update', 'delete']
-                      : k === 'loaders'
-                        ? current.loaders
-                        : current.columns.map((c) => c.name)
-                  "
-                  @update:model-value="patch({ [k]: $event })"
-              /></label>
-            </div></div
-        ></template>
-        <Settings
-          v-if="section === '引擎设置' && state"
-          :doc="doc"
-          :tables="tables.map((t) => t.name)"
-          :bindings="state.bindings"
-          @patch="Object.assign(doc, $event)"
-          @replace="doc = $event"
-        />
-        <section v-if="section === '版本历史'" class="panel">
-          <h2>版本历史</h2>
-          <p v-if="!versions.length">尚无保存记录。</p>
-          <div class="entry" v-for="v in versions" :key="v.revision">
-            <span
-              ><b>v{{ v.revision }}</b> · {{ v.kind === 'publish' ? '发布' : '草稿' }}<br /><small
-                >{{ v.actor }} · {{ v.createdAt }}</small
-              ></span
-            ><button @click="inspect(v.revision)">查看配置</button
-            ><q-btn
-              v-if="v.kind === 'publish'"
-              flat
-              color="primary"
-              label="回滚到此版"
-              @click="review(v.revision)"
-            />
-          </div>
-          <q-btn v-if="!historyEnd" flat label="加载更多" @click="run(() => listHistory(true))" />
-        </section>
-        <footer v-if="state && section !== '版本历史'">
-          <span>{{ dirty ? '有未保存的修改' : '编辑版本 v' + state.revision }}</span
-          ><q-btn flat color="primary" label="保存草稿" :disable="busy || !dirty" @click="save" /><q-btn
-            unelevated
-            color="primary"
-            label="预览发布"
-            :disable="busy"
-            @click="review()"
+                      }}</UBadge
+                    ></template
+                  >
+                  <template #hidden-cell="{ row }"
+                    ><UCheckbox
+                      :aria-label="'隐藏 ' + row.original.name"
+                      :model-value="
+                        !!(
+                          hidden(selected + '.' + row.original.name) ||
+                          locked(selected + '.' + row.original.name)
+                        )
+                      "
+                      :disabled="!!(hidden(selected) || locked(selected + '.' + row.original.name))"
+                      @update:model-value="toggle(selected + '.' + row.original.name)"
+                  /></template>
+                </UTable>
+              </template>
+              <Relations
+                v-if="tab === '关系'"
+                :key="selected"
+                :config="doc"
+                :table="current"
+                :tables="tables"
+                :resource="resource"
+                @resource="patch"
+                @many="doc.many = $event"
+              />
+              <ResourceRules
+                v-if="tab === '资源规则'"
+                :current="current"
+                :resource="resource"
+                @patch="patch"
+              /></div
+          ></template>
+          <Settings
+            v-if="section === '引擎设置' && state"
+            :doc="doc"
+            :tables="tables.map((t) => t.name)"
+            :bindings="state.bindings"
+            @patch="Object.assign(doc, $event)"
+            @replace="doc = $event"
           />
-        </footer>
-      </main>
+          <section v-if="section === '版本历史'" class="panel">
+            <h2>版本历史</h2>
+            <p v-if="!versions.length">尚无保存记录。</p>
+            <div class="entry" v-for="v in versions" :key="v.revision">
+              <span
+                ><b>v{{ v.revision }}</b> · {{ v.kind === 'publish' ? '发布' : '草稿' }}<br /><small
+                  >{{ v.actor }} · {{ v.createdAt }}</small
+                ></span
+              ><button @click="inspect(v.revision)">查看配置</button
+              ><UButton
+                v-if="v.kind === 'publish'"
+                variant="ghost"
+                color="primary"
+                label="回滚到此版"
+                @click="review(v.revision)"
+              />
+            </div>
+            <UButton
+              v-if="!historyEnd"
+              variant="ghost"
+              label="加载更多"
+              @click="run(() => listHistory(true))"
+            />
+          </section>
+          <footer v-if="state && section !== '版本历史'">
+            <span>{{ dirty ? '有未保存的修改' : '编辑版本 v' + state.revision }}</span
+            ><UButton
+              variant="ghost"
+              color="primary"
+              label="保存草稿"
+              :disabled="busy || !dirty"
+              @click="save"
+            /><UButton
+              variant="solid"
+              color="primary"
+              label="预览发布"
+              :disabled="busy"
+              @click="review()"
+            />
+          </footer>
+        </main>
+      </div>
     </div>
-  </div>
-  <q-dialog :model-value="!!inspecting" @hide="inspecting = undefined"
-    ><q-card class="dialog"
-      ><h2>版本 v{{ inspecting?.revision }}</h2>
-      <pre>{{ JSON.stringify(JSON.parse(inspecting?.document ?? '{}'), null, 2) }}</pre>
-      <div class="actions"><q-btn flat label="关闭" v-close-popup /></div></q-card
-  ></q-dialog>
-  <q-dialog v-model="confirm"
-    ><q-card class="dialog"
-      ><h2>{{ restore ? '预览回滚' : '预览发布' }}</h2>
-      <template v-for="k in ['added', 'removed'] as const"
-        ><h3>{{ k === 'added' ? '新增字段' : '移除字段' }}</h3>
-        <div class="changes">{{ diff?.[k]?.join('，') || '无' }}</div></template
-      >
-      <p v-if="error" role="alert" class="alert">{{ error }}</p>
-      <div class="actions">
-        <q-btn flat label="取消" v-close-popup /><q-btn
-          unelevated
-          color="primary"
-          label="确认发布"
-          :loading="busy"
-          @click="publish"
-        /></div></q-card
-  ></q-dialog>
+    <UModal
+      :open="!!inspecting"
+      :title="'版本 v' + inspecting?.revision"
+      @update:open="$event || (inspecting = undefined)"
+    >
+      <template #body>
+        <pre class="snapshot">{{
+          JSON.stringify(JSON.parse(inspecting?.document ?? '{}'), null, 2)
+        }}</pre>
+      </template>
+      <template #footer
+        ><UButton class="ml-auto" variant="ghost" label="关闭" @click="inspecting = undefined"
+      /></template>
+    </UModal>
+    <UModal v-model:open="confirm" :title="restore ? '预览回滚' : '预览发布'">
+      <template #body>
+        <section v-for="k in ['added', 'removed'] as const" :key="k" class="diff-section">
+          <h3>{{ k === 'added' ? '新增字段' : '移除字段' }}</h3>
+          <ul v-if="diff?.[k]?.length" class="changes">
+            <li v-for="field in diff[k]" :key="field">{{ field }}</li>
+          </ul>
+          <p v-else>无</p>
+        </section>
+        <p v-if="error" role="alert" class="alert">{{ error }}</p>
+      </template>
+      <template #footer
+        ><div class="ml-auto flex gap-2">
+          <UButton variant="ghost" color="neutral" label="取消" @click="confirm = false" /><UButton
+            label="确认发布"
+            :loading="busy"
+            @click="publish"
+          /></div
+      ></template>
+    </UModal>
+  </UApp>
 </template>

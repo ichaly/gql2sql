@@ -95,3 +95,32 @@ test('无外键中间表支持双向查询及集合写入', async ({ page, reque
   expect((await run('mutation{setProductTags(id:"1",ids:[])}')).errors).toBeUndefined()
   expect((await run(read)).data.listProduct[0].tags).toEqual([])
 })
+
+test('子路径离线加载标志、图标和字段规则，支持多选及恢复继承', async ({ page, baseURL }) => {
+  const external: string[] = []
+  await page.route(/^https?:/, async (route) => {
+    const origin = new URL(route.request().url()).origin
+    if (origin === baseURL) return route.continue()
+    external.push(origin)
+    await route.abort()
+  })
+  await page.goto('/tools/gql/console/resources/products')
+  await expect(page.locator('.brand img')).toBeVisible()
+  expect(
+    await page.locator('.brand img').evaluate((img) => (img as HTMLImageElement).naturalWidth),
+  ).toBeGreaterThan(0)
+  await expect(page.locator('nav button svg').first()).toBeVisible()
+  await page.getByRole('button', { name: '资源规则' }).click()
+  const mode = page.getByLabel('可写字段模式')
+  await mode.selectOption('custom')
+  await page.getByLabel('可写字段选项').click()
+  await page
+    .getByRole('listbox', { name: '可写字段选项' })
+    .getByRole('option', { name: 'name', exact: true })
+    .click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByLabel('可写字段选项')).toContainText('name')
+  await mode.selectOption('auto')
+  await expect(page.getByLabel('可写字段选项')).toHaveCount(0)
+  expect(external).toEqual([])
+})

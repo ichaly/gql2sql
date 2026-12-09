@@ -82,13 +82,10 @@ function link() {
         </select></label
       >
       <label v-if="Array.isArray(doc.tables)"
-        >表清单<q-select
-          outlined
-          dense
-          use-chips
+        >表清单<USelectMenu
           multiple
           :model-value="doc.tables"
-          :options="tables"
+          :items="tables"
           @update:model-value="emit('patch', { tables: $event })"
       /></label>
       <label
@@ -123,13 +120,10 @@ function link() {
         </select></label
       >
       <label
-        >业务动作绑定<q-select
-          outlined
-          dense
+        >业务动作绑定<USelectMenu
           multiple
-          use-chips
           :model-value="doc.actions ?? []"
-          :options="bindings.actions ?? []"
+          :items="bindings.actions ?? []"
           @update:model-value="emit('patch', { actions: $event })"
       /></label>
     </div>
@@ -142,19 +136,18 @@ function link() {
     </div>
     <form @submit.prevent="addDocument">
       <textarea v-model="clientDoc" required placeholder="query { … }" aria-label="注册文档" />
-      <div class="actions"><q-btn outline color="primary" type="submit" label="添加文档" /></div>
+      <div class="actions">
+        <UButton variant="outline" color="primary" type="submit" label="添加文档" />
+      </div>
     </form>
   </section>
   <section class="panel secondary">
     <h2>网关组合</h2>
     <p v-if="!bindings.services?.length">宿主尚未注册下游服务。</p>
     <label v-else
-      >下游服务<q-select
-        outlined
-        dense
-        use-chips
+      >下游服务<USelectMenu
         multiple
-        :options="bindings.services"
+        :items="bindings.services"
         :model-value="gateway.services ?? []"
         @update:model-value="emit('patch', { gateway: { ...gateway, services: $event } })"
     /></label>
@@ -173,7 +166,9 @@ function link() {
     <form v-if="bindings.services?.length" class="form-grid" @submit.prevent="link">
       <label>来源字段<input required placeholder="orders.Order.customer" v-model="from" /></label
       ><label>目标主键<input required placeholder="crm.Customer.id" v-model="to" /></label>
-      <div class="actions"><q-btn outline type="submit" color="primary" label="添加跨模块关系" /></div>
+      <div class="actions">
+        <UButton variant="outline" type="submit" color="primary" label="添加跨模块关系" />
+      </div>
     </form>
   </section>
   <section class="panel secondary">
@@ -181,6 +176,6 @@ function link() {
     <p>导入内容进入本地编辑区，发布后生效。</p>
     <label>导入 JSON<input type="file" accept="application/json,.json" @change="importFile" /></label>
     <p v-if="importError" role="alert">{{ importError }}</p>
-    <div class="actions"><q-btn flat label="导出当前配置" @click="download" /></div>
+    <div class="actions"><UButton variant="ghost" label="导出当前配置" @click="download" /></div>
   </section>
 </template>

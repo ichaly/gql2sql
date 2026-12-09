@@ -138,6 +138,8 @@ function add() {
         </select></label
       >
     </template>
-    <div class="actions"><q-btn type="submit" outline color="primary" label="添加关系" /></div>
+    <div class="actions">
+      <UButton type="submit" variant="outline" color="primary" label="添加关系" />
+    </div>
   </form>
 </template>
