@@ -1,4 +1,11 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vitepress'
+
+const logoFile = readFileSync(new URL('../public/gql2sql.png', import.meta.url))
+const logoVersion = createHash('sha256').update(logoFile).digest('hex').slice(0, 12)
+const logoPath = `/gql2sql.png?v=${logoVersion}`
+const base = '/gql2sql/'
 
 const repository = 'https://github.com/ichaly/gql2sql'
 const sourceRoot = repository + '/blob/main/'
@@ -17,8 +24,8 @@ export default defineConfig({
   title: 'gql2sql',
   description: '从已有数据库生成 GraphQL schema 的 Go 引擎',
   lang: 'zh-CN',
-  base: '/gql2sql/',
-  head: [['link', { rel: 'icon', type: 'image/png', href: '/gql2sql/gql2sql.png' }]],
+  base,
+  head: [['link', { rel: 'icon', type: 'image/png', href: base.slice(0, -1) + logoPath }]],
   srcExclude: ['AGENTS.md'],
   rewrites: { 'README.md': 'index.md' },
   markdown: {
@@ -41,7 +48,7 @@ export default defineConfig({
     }
   },
   themeConfig: {
-    logo: { src: '/gql2sql.png', alt: '' },
+    logo: { src: logoPath, alt: '' },
     nav: [
       { text: '文档', link: '/' },
       { text: '示例', link: '/examples/README' },
