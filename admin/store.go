@@ -1,0 +1,230 @@
+package admin
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"time"
+
+	"gitee.com/ichaly/gql2sql/catalog"
+)
+
+const configTable = "__gql2sql_config"
+const configIndex = "__gql2sql_config_kind"
+
+type configDialect interface {
+	ConfigText() string
+	ConfigIndex(context.Context, *sql.DB) ([]string, error)
+}
+type versionStore struct {
+	file   string
+	db     *sql.DB
+	d      catalog.Dialect
+	module string
+}
+type Version struct {
+	Revision string  `json:"revision"`
+	Kind     string  `json:"kind"`
+	Document string  `json:"document"`
+	Source   *string `json:"sourceRevision"`
+	Actor    string  `json:"actor"`
+	Created  string  `json:"createdAt"`
+}
+
+func (my versionStore) migrate(ctx context.Context) error {
+	if my.file != "" {
+		_, err := my.fileVersions()
+		return err
+	}
+	d, ok := my.d.(configDialect)
+	if !ok {
+		return errors.New("unsupported configuration database")
+	}
+	cols, err := my.d.Columns(ctx, my.db, configTable)
+	if err != nil {
+		return err
+	}
+	if len(cols) == 0 {
+		_, createErr := my.db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+configTable+" (module VARCHAR(63) NOT NULL, revision BIGINT NOT NULL, kind VARCHAR(8) NOT NULL, format_version SMALLINT NOT NULL, document "+d.ConfigText()+" NOT NULL, source_revision BIGINT, actor VARCHAR(255) NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(module, revision))")
+		cols, err = my.d.Columns(ctx, my.db, configTable)
+		if err != nil || len(cols) == 0 {
+			return errors.Join(createErr, err, errors.New("configuration table unavailable"))
+		}
+	}
+	kinds := map[string][]string{"module": {"varchar", "varchar(63)"}, "revision": {"int8", "bigint"}, "kind": {"varchar", "varchar(8)"}, "format_version": {"int2", "smallint"}, "document": {"text", "mediumtext"}, "source_revision": {"int8", "bigint"}, "actor": {"varchar", "varchar(255)"}, "created_at": {"int8", "bigint"}}
+	for _, c := range cols {
+		if !slices.Contains(kinds[c.Name], c.Type) || c.Primary != (c.Name == "module" || c.Name == "revision") || c.Required != (c.Name != "source_revision") || c.Generated {
+			return fmt.Errorf("incompatible internal table %s", configTable)
+		}
+		delete(kinds, c.Name)
+	}
+	if len(kinds) != 0 {
+		return errors.New("incomplete configuration table")
+	}
+	want := []string{"module", "kind", "revision"}
+	idx, err := d.ConfigIndex(ctx, my.db)
+	if err != nil {
+		return err
+	}
+	if len(idx) == 0 {
+		_, createErr := my.db.ExecContext(ctx, "CREATE INDEX "+configIndex+" ON "+configTable+" (module,kind,revision)")
+		idx, err = d.ConfigIndex(ctx, my.db)
+		if err != nil || len(idx) == 0 {
+			return errors.Join(createErr, err, errors.New("configuration index unavailable"))
+		}
+	}
+	if !slices.Equal(idx, want) {
+		return errors.New("incompatible configuration index")
+	}
+	return nil
+}
+func (my versionStore) rows(ctx context.Context, kind string, before int64, limit int, withDocument bool) ([]Version, error) {
+	if my.file != "" {
+		versions, err := my.fileVersions()
+		if err != nil {
+			return nil, err
+		}
+		out := []Version{}
+		for i := len(versions) - 1; i >= 0 && len(out) < limit; i-- {
+			v := versions[i]
+			if (before == 0 || int64(i+1) < before) && (kind == "" || v.Kind == kind) {
+				if !withDocument {
+					v.Document = ""
+				}
+				out = append(out, v)
+			}
+		}
+		return out, nil
+	}
+	args := []any{my.module}
+	where := "module=" + my.d.Bind(1)
+	if kind != "" {
+		args = append(args, kind)
+		where += " AND kind=" + my.d.Bind(len(args))
+	}
+	if before > 0 {
+		args = append(args, before)
+		where += " AND revision<" + my.d.Bind(len(args))
+	}
+	args = append(args, limit)
+	column := "''"
+	if withDocument {
+		column = "document"
+	}
+	rows, err := my.db.QueryContext(ctx, "SELECT revision,kind,format_version,"+column+",source_revision,actor,created_at FROM "+configTable+" WHERE "+where+" ORDER BY revision DESC LIMIT "+my.d.Bind(len(args)), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Version{}
+	for rows.Next() {
+		var v Version
+		var format int
+		var micros int64
+		if err = rows.Scan(&v.Revision, &v.Kind, &format, &v.Document, &v.Source, &v.Actor, &micros); err != nil {
+			return nil, err
+		}
+		if format != 1 {
+			return nil, errors.New("unsupported configuration format")
+		}
+		v.Created = time.UnixMicro(micros).UTC().Format(time.RFC3339Nano)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+func (my versionStore) latest(ctx context.Context, kind string) (Version, error) {
+	vs, err := my.rows(ctx, kind, 0, 1, true)
+	if err != nil || len(vs) == 0 {
+		return Version{Revision: "0", Document: "{}"}, err
+	}
+	return vs[0], nil
+}
+
+type changed struct{ latest string }
+
+func (my changed) Error() string { return "configuration changed" }
+func (my changed) Extensions() map[string]interface{} {
+	return map[string]any{"code": "CONFIG_CONFLICT", "latestRevision": my.latest}
+}
+func (my versionStore) add(ctx context.Context, expected int64, kind, actor string, source any, doc json.RawMessage) (Version, error) {
+	now := time.Now().UTC()
+	v := Version{Revision: strconv.FormatInt(expected+1, 10), Kind: kind, Actor: actor, Created: now.Format(time.RFC3339Nano), Document: string(doc)}
+	if source != nil {
+		s := fmt.Sprint(source)
+		v.Source = &s
+	}
+	if my.file != "" {
+		vs, err := my.fileVersions()
+		if err != nil {
+			return Version{}, err
+		}
+		if int64(len(vs)) != expected {
+			return Version{}, changed{strconv.Itoa(len(vs))}
+		}
+		data, err := json.Marshal(fileHistory{1, my.module, append(vs, v)})
+		if err == nil {
+			err = persist(my.file, data)
+		}
+		return v, err
+	}
+	args := []any{my.module, expected + 1, kind, 1, string(doc), source, actor, now.UnixMicro()}
+	q := ""
+	for i := range args {
+		if i > 0 {
+			q += ","
+		}
+		q += my.d.Bind(i + 1)
+	}
+	// A single conditional insert performs the compare-and-swap. The primary key resolves racing inserts.
+	query := "INSERT INTO " + configTable + " (module,revision,kind,format_version,document,source_revision,actor,created_at) SELECT " + q + " FROM (SELECT COALESCE(MAX(revision),0) AS head FROM " + configTable + " WHERE module=" + my.d.Bind(9) + ") current_head WHERE head=" + my.d.Bind(10)
+	args = append(args, my.module, expected)
+	res, err := my.db.ExecContext(ctx, query, args...)
+	if err == nil {
+		var n int64
+		n, err = res.RowsAffected()
+		if err == nil && n == 1 {
+			return v, nil
+		}
+	}
+	if latest, e := my.latest(ctx, ""); e == nil && latest.Revision != fmt.Sprint(expected) {
+		return Version{}, changed{latest.Revision}
+	}
+	if err == nil {
+		err = errors.New("configuration version could not be appended")
+	}
+	return Version{}, err
+}
+
+type fileHistory struct {
+	Format   int       `json:"format"`
+	Module   string    `json:"module"`
+	Versions []Version `json:"versions"`
+}
+
+func (my versionStore) fileVersions() ([]Version, error) {
+	b, err := os.ReadFile(my.file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var h fileHistory
+	if err = json.Unmarshal(b, &h); err != nil {
+		return nil, err
+	}
+	if h.Format != 1 || h.Module != my.module {
+		return nil, errors.New("incompatible configuration history file")
+	}
+	for i, v := range h.Versions {
+		if v.Revision != strconv.Itoa(i+1) || (v.Kind != "draft" && v.Kind != "publish") {
+			return nil, errors.New("invalid configuration history")
+		}
+	}
+	return h.Versions, nil
+}

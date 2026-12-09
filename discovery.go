@@ -26,6 +26,11 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		if c.Discovery != nil {
 			return nil, nil, errors.New("choose discovery or explicit resources")
 		}
+		for _, r := range c.Resources {
+			if catalog.Internal(r.Table) {
+				return nil, nil, errors.New("reserved internal table")
+			}
+		}
 		return c.Resources, nil, nil
 	}
 	reader, ok := d.(catalog.Tables)
@@ -60,7 +65,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 	}
 	var resources []Resource
 	for _, table := range names {
-		if hidden[table][""] || strings.HasPrefix(table, "gql_clock_") {
+		if hidden[table][""] || catalog.Internal(table) {
 			continue
 		}
 		r := overrides[table]
@@ -70,7 +75,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		}
 		resources = append(resources, r)
 	}
-	if len(resources) == 0 {
+	if len(resources) == 0 && c.Management == nil {
 		return nil, nil, errors.New("no discoverable tables")
 	}
 	return resources, hidden, nil

@@ -10,13 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
+
 	"sync"
 	"sync/atomic"
 
@@ -31,43 +29,7 @@ type Relations struct {
 }
 
 func (my Relations) apply(base engine.Config) (engine.Config, error) {
-	resources := slices.Clone(base.Resources)
-	var discovery engine.Discovery
-	if resources == nil {
-		if base.Discovery != nil {
-			discovery = *base.Discovery
-		}
-		resources = slices.Clone(discovery.Overrides)
-	}
-	for table, joins := range my.Joins {
-		i := slices.IndexFunc(resources, func(r engine.Resource) bool { return r.Table == table })
-		if i < 0 {
-			if base.Resources != nil {
-				return base, fmt.Errorf("unknown resource table %q", table)
-			}
-			i = len(resources)
-			resources = append(resources, engine.Resource{Table: table})
-		}
-		fields := maps.Clone(resources[i].Joins)
-		if fields == nil {
-			fields = map[string]engine.Join{}
-		}
-		for name, j := range joins {
-			if _, exists := fields[name]; exists {
-				return base, fmt.Errorf("join already configured: %s.%s", table, name)
-			}
-			fields[name] = j
-		}
-		resources[i].Joins = fields
-	}
-	if base.Resources == nil {
-		discovery.Overrides = resources
-		base.Discovery = &discovery
-	} else {
-		base.Resources = resources
-	}
-	base.Many = append(slices.Clone(base.Many), my.Many...)
-	return base, nil
+	return ImportRelations(my).apply(base, Registry{})
 }
 
 type snapshot struct {
@@ -208,48 +170,53 @@ func persist(path string, data []byte) error {
 }
 
 func (my *Server) catalog(w http.ResponseWriter, r *http.Request) {
-	reader, ok := my.dialect.(catalog.Tables)
-	if !ok {
-		http.Error(w, "table discovery unavailable", 501)
-		return
-	}
-	tables, err := reader.Tables(r.Context(), my.db)
+	result, err := my.tables(r.Context())
 	if err != nil {
 		http.Error(w, "catalog unavailable", 500)
 		return
 	}
-	type tableInfo struct {
-		Columns     []catalog.Column   `json:"columns"`
-		ForeignKeys []catalog.Relation `json:"foreignKeys"`
-		UniqueKeys  [][]string         `json:"uniqueKeys"`
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+type tableInfo struct {
+	Columns     []catalog.Column   `json:"columns"`
+	ForeignKeys []catalog.Relation `json:"foreignKeys"`
+	UniqueKeys  [][]string         `json:"uniqueKeys"`
+}
+
+func (my *Server) tables(ctx context.Context) (map[string]tableInfo, error) {
+	reader, ok := my.dialect.(catalog.Tables)
+	if !ok {
+		return nil, errors.New("table discovery unavailable")
+	}
+	tables, err := reader.Tables(ctx, my.db)
+	if err != nil {
+		return nil, err
 	}
 	result := map[string]tableInfo{}
 	for _, table := range tables {
-		if strings.HasPrefix(table, "gql_clock_") {
+		if catalog.Internal(table) {
 			continue
 		}
-		cols, err := my.dialect.Columns(r.Context(), my.db, table)
+		cols, err := my.dialect.Columns(ctx, my.db, table)
 		if err != nil {
-			http.Error(w, "catalog unavailable", 500)
-			return
+			return nil, err
 		}
 		info := tableInfo{Columns: cols}
 		if refs, ok := my.dialect.(catalog.Relations); ok {
-			info.ForeignKeys, err = refs.Relations(r.Context(), my.db, table)
+			info.ForeignKeys, err = refs.Relations(ctx, my.db, table)
 			if err != nil {
-				http.Error(w, "catalog unavailable", 500)
-				return
+				return nil, err
 			}
 		}
 		if keys, ok := my.dialect.(catalog.UniqueKeys); ok {
-			info.UniqueKeys, err = keys.UniqueKeys(r.Context(), my.db, table)
+			info.UniqueKeys, err = keys.UniqueKeys(ctx, my.db, table)
 			if err != nil {
-				http.Error(w, "catalog unavailable", 500)
-				return
+				return nil, err
 			}
 		}
 		result[table] = info
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(result)
+	return result, nil
 }

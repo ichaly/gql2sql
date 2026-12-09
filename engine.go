@@ -73,7 +73,8 @@ type Grant struct {
 }
 type Policy func(context.Context, Access) (Grant, error)
 type Config struct {
-	Actions map[string]Action
+	Management *Management
+	Actions    map[string]Action
 	// Refresh enables latest-state subscriptions when positive.
 	Refresh   time.Duration
 	Resources []Resource
@@ -89,6 +90,8 @@ type Config struct {
 	Documents []string
 }
 type Engine struct {
+	resources []PublicResource
+	managed   bool
 	streams   chan struct{}
 	refresh   time.Duration
 	db        *sql.DB
@@ -169,7 +172,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		models[r.Name] = m
 		tables[r.Table] = m
 	}
-	if auto && len(models) == 0 {
+	if auto && len(models) == 0 && c.Management == nil {
 		return nil, errors.New("no supported resources discovered")
 	}
 	for _, m := range models {
@@ -226,6 +229,23 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			return nil, fmt.Errorf("invalid action %q", name)
 		}
 		mutations[name] = e.action(name, models[action.Resource], action)
+	}
+	if c.Management != nil {
+		for _, pair := range []struct{ roots, extra gql.Fields }{{queries, c.Management.Queries}, {mutations, c.Management.Mutations}} {
+			for name, field := range pair.extra {
+				if !ManagementField(name) || pair.roots[name] != nil {
+					return nil, fmt.Errorf("management field collision: %s", name)
+				}
+				pair.roots[name] = field
+			}
+		}
+		e.managed = true
+	}
+	if e.managed {
+		for _, m := range tables {
+			e.resources = append(e.resources, PublicResource{m.Table, m.Name, m.Tenant, slices.Clone(m.Fields), slices.Sorted(maps.Keys(m.object.Fields()))})
+		}
+		slices.SortFunc(e.resources, func(a, b PublicResource) int { return strings.Compare(a.Table, b.Table) })
 	}
 	config := gql.SchemaConfig{Query: gql.NewObject(gql.ObjectConfig{Name: "Query", Fields: queries})}
 	if len(subscriptions) > 0 {
@@ -368,7 +388,7 @@ func (my *Engine) ExecuteOn(ctx context.Context, tx Runner, doc, name string, va
 	return my.run(ctx, execution{tx, false}, doc, name, variables)
 }
 func (my *Engine) run(ctx context.Context, scope execution, doc, name string, variables map[string]any) *gql.Result {
-	if len(my.documents) > 0 && !my.documents[doc] {
+	if !my.managed && len(my.documents) > 0 && !my.documents[doc] {
 		return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: "unregistered document"}}}
 	}
 	parsed, errs := my.prepare(doc)
@@ -379,8 +399,19 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 	if err != nil || op.Operation == ast.OperationTypeSubscription {
 		return failure("expected a query or mutation")
 	}
+	control := false
+	if my.managed && (op.Operation == ast.OperationTypeMutation || len(my.documents) > 0) {
+		n, other := rootKinds(parsed, op)
+		control = n > 0 && other == 0
+		if n > 0 && op.Operation == ast.OperationTypeMutation && (other != 0 || n != 1 || !scope.pooled) {
+			return failure("configuration mutation must execute alone")
+		}
+		if !control && len(my.documents) > 0 && !my.documents[doc] {
+			return failure("unregistered document")
+		}
+	}
 	var tx *sql.Tx
-	if scope.pooled && op.Operation == ast.OperationTypeMutation {
+	if !control && scope.pooled && op.Operation == ast.OperationTypeMutation {
 		tx, err = my.db.BeginTx(ctx, nil)
 		if err != nil {
 			return failure(my.failed(ctx, err).Error())

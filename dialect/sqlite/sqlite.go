@@ -40,3 +40,8 @@ func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][
 
 // LockRows supplies the suffix for a transactional membership read.
 func (my Dialect) LockRows() string { return "" }
+
+func (my Dialect) ConfigText() string { return "TEXT" }
+func (my Dialect) ConfigIndex(ctx context.Context, db *sql.DB) ([]string, error) {
+	return catalog.ReadTables(ctx, db, `SELECT name FROM pragma_index_info('__gql2sql_config_kind') WHERE EXISTS(SELECT 1 FROM pragma_index_list('__gql2sql_config') WHERE name='__gql2sql_config_kind') ORDER BY seqno`)
+}

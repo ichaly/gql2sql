@@ -61,3 +61,15 @@ go.work.sum
 /.vitepress/dist/
 !/.npmrc
 !/public/gql2sql.png
+
+!/console/*.json
+!/console/*.ts
+!/console/index.html
+!/console/src/*.ts
+!/console/src/*.vue
+!/console/src/*.css
+!/console/tests/*.ts
+!/console/dist/**
+/console/node_modules/
+/console/test-results/
+/console/playwright-report/

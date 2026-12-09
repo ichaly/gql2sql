@@ -72,3 +72,8 @@ func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][
 
 // LockRows supplies the suffix for a transactional membership read.
 func (my Dialect) LockRows() string { return " FOR UPDATE" }
+
+func (my Dialect) ConfigText() string { return "TEXT" }
+func (my Dialect) ConfigIndex(ctx context.Context, db *sql.DB) ([]string, error) {
+	return catalog.ReadTables(ctx, db, `SELECT a.attname FROM pg_index i JOIN pg_class t ON i.indrelid=t.oid JOIN pg_class ix ON i.indexrelid=ix.oid JOIN pg_namespace ns ON t.relnamespace=ns.oid CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(n,pos) JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.n WHERE ns.nspname=current_schema() AND t.relname='__gql2sql_config' AND ix.relname='__gql2sql_config_kind' AND i.indisvalid AND i.indpred IS NULL ORDER BY k.pos`)
+}

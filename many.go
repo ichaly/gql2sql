@@ -55,7 +55,7 @@ func connectMany(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config, t
 	}
 
 	for _, r := range c.Many {
-		if !identifier.MatchString(r.Table) || hidden[r.Table][""] || configured[r.Table] {
+		if catalog.Internal(r.Table) || !identifier.MatchString(r.Table) || hidden[r.Table][""] || configured[r.Table] {
 			return fmt.Errorf("invalid or duplicate junction %s", r.Table)
 		}
 		configured[r.Table] = true

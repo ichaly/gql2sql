@@ -112,3 +112,15 @@ gql2sql/
 | 复现性能与回归验证 | [performance_test.go](../performance_test.go) 比较不同数据库的并发分页；[soak_test.go](../soak_test.go) 测量 PostgreSQL 持续 HTTP 负载。[test.sh](../scripts/test.sh) 准备临时数据库并验证两个模块，测量环境见[验证记录](verification.md)。 |
 
 [返回项目首页与功能文档](../README.md)
+
+## 配置控制台的调用路径
+
+| 入口 | 职责 |
+|---|---|
+| console/src | Vue 资源编辑、关系配置、版本历史和 GraphQL 客户端 |
+| [console/ui.go](../console/ui.go) | 嵌入生产资源并注入部署路径和模块名 |
+| [admin/schema.go](../admin/schema.go) | 管理 GraphQL 的输入、输出和根字段 |
+| [admin/workspace.go](../admin/workspace.go) | 鉴权、预览、发布、回滚和多实例刷新 |
+| [admin/document.go](../admin/document.go) | 将管理员声明与宿主配置合并为引擎 Config |
+| [admin/store.go](../admin/store.go) | 初始化配置存储、条件写入版本及分页读取 |
+| [gateway/workspace.go](../gateway/workspace.go) | 把宿主允许的服务接入可视化组合 |

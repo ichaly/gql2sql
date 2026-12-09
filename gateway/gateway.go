@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -26,9 +27,10 @@ type Service struct {
 }
 
 type Config struct {
-	Services  []Service
-	Relations map[string]string
-	Transport http.RoundTripper
+	management string
+	Services   []Service
+	Relations  map[string]string
+	Transport  http.RoundTripper
 	// Token obtains an audience-specific bearer token from the host. Schema is
 	// true only for startup introspection. Errors abort before a request is sent.
 	Token func(ctx context.Context, service string, schema bool) (string, error)
@@ -47,7 +49,11 @@ type local struct{ engine *engine.Engine }
 func (my local) Query(ctx context.Context, input *graphql.QueryInput, out any) error {
 	result := my.engine.Execute(ctx, input.Query, input.OperationName, input.Variables)
 	if len(result.Errors) > 0 {
-		return errors.New(result.Errors[0].Message)
+		errs := make(graphql.ErrorList, 0, len(result.Errors))
+		for _, e := range result.Errors {
+			errs = append(errs, &graphql.Error{Message: e.Message, Path: e.Path, Extensions: e.Extensions})
+		}
+		return errs
 	}
 	if data, ok := out.(*map[string]any); ok {
 		*data, _ = result.Data.(map[string]any)
@@ -101,6 +107,7 @@ func (my Service) queryer(c Config, client *http.Client, schema bool) (graphql.Q
 // Plans contain schema and route information only. Tokens, grants, variables
 // and returned rows are evaluated separately for each request.
 type plans struct {
+	managed bool
 	*lru.Cache[string, federation.QueryPlanList]
 }
 
@@ -110,6 +117,11 @@ func (my plans) Retrieve(ctx *federation.PlanningContext, _ *string, planner fed
 	}
 	if plan, ok := my.Get(ctx.Query); ok {
 		return plan, nil
+	}
+	if my.managed {
+		if err := engine.CheckManagementMutations(ctx.Query); err != nil {
+			return nil, err
+		}
 	}
 	plan, err := planner.Plan(ctx)
 	if err == nil {
@@ -141,9 +153,19 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 			delete(schema.Types, schema.Subscription.Name)
 			schema.Subscription = nil
 		}
+		if svc.Name != c.management {
+			for name := range schema.Types {
+				if strings.HasPrefix(name, "EngineAdmin") {
+					delete(schema.Types, name)
+				}
+			}
+		}
 		for _, root := range []*ast.Definition{schema.Query, schema.Mutation} {
 			if root == nil {
 				continue
+			}
+			if svc.Name != c.management {
+				root.Fields = slices.DeleteFunc(root.Fields, func(f *ast.FieldDefinition) bool { return engine.ManagementField(f.Name) })
 			}
 			for _, f := range root.Fields {
 				key := root.Name + "." + f.Name
@@ -174,11 +196,11 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		return joined{b, plan.Schema}
 	}
 	cache, _ := lru.New[string, federation.QueryPlanList](256)
-	g, err := federation.New(sources, federation.WithQueryerFactory(&factory), federation.WithQueryPlanCache(plans{cache}))
+	g, err := federation.New(sources, federation.WithQueryerFactory(&factory), federation.WithQueryPlanCache(plans{managed: c.management != "", Cache: cache}))
 	if err != nil {
 		return nil, err
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -187,5 +209,29 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		g.GraphQLHandler(w, r)
-	}), nil
+	})
+	if c.management == "" {
+		return handler, nil
+	}
+	coords := map[string]bool{}
+	for _, b := range services {
+		for n, t := range b.schema.Types {
+			if strings.HasPrefix(n, "__") || strings.HasPrefix(n, "EngineAdmin") {
+				continue
+			}
+			for _, f := range t.Fields {
+				if !engine.ManagementField(f.Name) && !strings.HasPrefix(f.Name, "__") {
+					coords[n+"."+f.Name] = true
+				}
+			}
+		}
+	}
+	return &composed{handler, slices.Sorted(maps.Keys(coords))}, nil
 }
+
+type composed struct {
+	http.Handler
+	coords []string
+}
+
+func (my *composed) Fields() []string { return slices.Clone(my.coords) }

@@ -62,3 +62,6 @@ func included(ds []*ast.Directive, vars map[string]any) bool {
 	}
 	return true
 }
+
+// Projects reports whether the requested object field is selected after resolving fragments and directives.
+func Projects(info gql.ResolveInfo, name string) bool { return len(selectedFields(info)[name]) != 0 }

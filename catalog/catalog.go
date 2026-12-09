@@ -107,3 +107,8 @@ func ReadKeys(ctx context.Context, db *sql.DB, query, table string) ([][]string,
 	}
 	return keys, rows.Err()
 }
+
+// Internal tables are never business resources.
+func Internal(table string) bool {
+	return strings.HasPrefix(strings.ToLower(table), "__gql2sql_") || strings.HasPrefix(table, "gql_clock_")
+}
