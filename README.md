@@ -2,7 +2,7 @@
 
 gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通业务表，建表并重新构建引擎后即可查询、修改、分页和统计。物理外键可自动生成关联；没有外键时，可以只配置业务关系。所有用户共享一份可自省的 schema，宿主在每次请求中决定操作、字段和行权限。
 
-**[接入引擎](docs/discovery.md)**　·　**[理解源码](docs/source.md)**　·　**[运行样例](examples/README.md)**
+**[在线文档](https://ichaly.github.io/gql2sql/)**　·　**[接入引擎](docs/discovery.md)**　·　**[理解源码](docs/source.md)**　·　**[运行样例](examples/README.md)**
 
 ## 快速开始
 
@@ -50,3 +50,14 @@ mux.Handle("/graphql", authenticate(engine))
 go test -race ./...
 (cd gateway && go test -race ./...)
 ```
+
+## 本地预览文档
+
+在仓库根目录使用 Node.js 22 和 npm 执行：
+
+```sh
+npm ci
+npm run docs:dev
+```
+
+运行 `npm run docs:build` 可生成静态站点，产物位于 `.vitepress/dist/`。

@@ -50,3 +50,13 @@ go.work.sum
 # 模块文档与文档配图
 !/docs/**/*.md
 !/docs/assets/**
+
+# VitePress 文档站
+!/package.json
+!/package-lock.json
+!/.vitepress/config.mjs
+!/.github/workflows/docs.yml
+/node_modules/
+/.vitepress/cache/
+/.vitepress/dist/
+!/.npmrc
