@@ -53,31 +53,24 @@ pnpm build
 pnpm test
 ```
 
+首次克隆后，在 `console/` 安装依赖并运行一次 `pnpm hooks:install` 启用提交前钩子。提交时自动用 Prettier 格式化已暂存的 Vue 源码，部分暂存文件中的其他修改保留在工作区。手动格式化全部 Vue 文件可运行 `pnpm format`。
+
 本地生成的 `console/dist` 由 Git 忽略。修改前端源码后，重新构建页面并编译 Go 程序。配置存储字段和管理操作见[存储与 GraphQL 接口](config-storage.md)。
 
 ## 使用控制台图标
 
-控制台图标统一使用 `console/src/style.css` 中的 `--console-icon-stroke`（1.5px）。构建插件为 Kubai 与自绘 SVG 添加公共样式类，描边在不同显示尺寸下保持相同宽度。
+Nuxt UI 内置控件沿用默认主题。业务组件使用同一个 `UIcon` 按名称显示图标：
 
-业务组件从 `console/src/icons.ts` 具名导入图标，直接使用对应的 Vue 组件，例如 `<PrimaryKey />`。可在 [Kubai Icons](https://icons.kubai.design/zh/) 查找图案。
+```vue
+<UIcon name="i-lucide-key" />
+<UIcon name="i-local-hidden-column" />
+<UButton icon="i-local-hidden-column" label="隐藏列" />
+```
 
-| 来源 | 构建时导入 | 使用约定 |
-| --- | --- | --- |
-| Kubai Line | `~icons/kubai/database` | 导航、表单和字段约束统一选自 `kubai-icons-static/svg-line`，颜色跟随文字。主键用钥匙，非空用星号，可为空用一对开放的方括号。 |
-| 项目自绘 | `~icons/custom/hidden-column` | 静态 SVG 放入 `console/src/icons/`，文件名使用小写短横线。 |
+构建时扫描 `src/` 下 Vue 和 TypeScript 源码中的完整 Lucide 名称，从本地 `@iconify-json/lucide` 提取所需图标。动态选择时把完整名称写在选项里。可以在 [Lucide 图库](https://lucide.dev/icons/) 查找图标。
 
-在 `console/src/icons.ts` 按用途导出组件，例如 `export { default as PrimaryKey } from '~icons/kubai/key'`。同一文件的 `themeIcons` 统一映射 Nuxt UI 主题槽位，`console/src/ui.ts` 在应用启动时注册一次。页面直接使用 Nuxt UI 组件即可。现用控件复用已导入的组件，其他槽位按首次使用异步加载；升级 Nuxt UI 后，缺少槽位映射会在类型检查时提示。
+自绘 SVG 放在 `console/src/icons/`，去掉 `.svg` 的文件名即 `i-local-` 后的名称。`console/src/icons/index.ts` 为这个集合注册本地加载器，首次显示时从本次构建的静态资源加载。新增 SVG 后重新构建即可，无需逐个注册。
 
-例如，要统一替换所有下拉箭头，将自绘 SVG 放在 `console/src/icons/chevron-down.svg`，然后在 `console/src/icons.ts` 中把 `DropdownIcon` 的导入改为 `import DropdownIcon from '~icons/custom/chevron-down'`。`themeIcons.chevronDown` 已指向它，单选和多选下拉框会同时生效。关闭按钮、选中标记分别对应 `close`、`check`。
+### 用项目 Skill 补画
 
-### 用 Kubai Skill 补画
-
-AI 接到单独绘制、补画或重绘控制台图标的任务时，必须按 `kubai-line` Skill 执行。该 Skill 可独立使用，也随 `kubai-icons` 提供。本机缺少时，获取官方仓库并检出项目采用的版本 `3dc0263c3b179b67c679c5617d9163064d28c8d7`，从 [styles/line/SKILL.md](https://github.com/kubai087/kubai-icons/blob/3dc0263c3b179b67c679c5617d9163064d28c8d7/styles/line/SKILL.md) 开始，按其说明读取绘制规则、运行配套工具。
-
-从 Kubai Line 图库选一个相近图标作为参照。下面的描述用于向 Skill 传达本项目的视觉要求。
-
-> 绘制「[业务含义]」的单色静态线性 SVG。使用 24×24 网格、常规 2px 圆角描边和 currentColor。请同 [参考图标] 在 16px 和 24px 下并排检查轮廓、视觉重量和居中，再导出 outline 版本。
-
-在 Skill 的线性创作目录中运行 `node check.mjs --only 图标名`，再用 `node export.mjs --only 图标名 --stroke 2 --variant outline --out 输出目录` 导出。将导出的 SVG 放入 `console/src/icons/`；在 `icons.ts` 中从 `~icons/custom/文件名` 导出，在实际使用的控件中检查尺寸和对齐。字段约束另外检查深浅状态和无障碍名称。业务构建只需要 pnpm 锁定的依赖和 SVG，绘制工具独立使用。
-
-上游静态图标包采用 MIT 许可，自绘工具适用独立的 Kubai Icons License。项目使用发布包保留其许可文件。若单独分发上游素材，随附相应版权和许可声明。见[上游许可说明](https://github.com/kubai087/kubai-icons/blob/3dc0263c3b179b67c679c5617d9163064d28c8d7/LICENSING.md)。
+从仓库根目录打开项目，可以直接请求「用 `$lucide-icons` 为控制台补画……」。Skill 随源码提供，入口是 `.agents/skills/lucide-icons/SKILL.md`。其他工具也可以直接读取这个文件。按其中的流程选择 Lucide 参照图标、绘制静态 SVG、运行校验，并在实际控件中核对大小、对齐与辨识度。

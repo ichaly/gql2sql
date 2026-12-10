@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Table, Resource, Many, Config } from './api'
+import type { Table, Resource, Many, Config } from '../api'
 const props = defineProps<{
   table: Table
   tables: Table[]
@@ -71,10 +71,14 @@ function add() {
   <h3>关系声明</h3>
   <template v-for="key in ['joins', 'relations', 'references'] as const" :key="key">
     <div v-for="(r, i) in resource?.[key]" :key="r.name" class="entry">
-      <span
-        ><b>{{ r.name }}</b> · {{ r.column }}
-        <template v-if="'table' in r">→ {{ r.table }}</template></span
-      ><UButton variant="ghost" @click="emit('resource', { [key]: resource?.[key]?.filter((_, j) => i !== j) })">
+      <span>
+        <b>{{ r.name }}</b>
+        · {{ r.column }}
+        <template v-if="'table' in r">→ {{ r.table }}</template>
+      </span>
+      <UButton
+        variant="ghost"
+        @click="emit('resource', { [key]: resource?.[key]?.filter((_, j) => i !== j) })">
         移除
       </UButton>
     </div>
@@ -82,47 +86,80 @@ function add() {
   <div
     v-for="r in many.filter((x) => x.from.table === table.name || x.to.table === table.name)"
     :key="r.table"
-    class="entry"
-  >
-    <span>{{ r.from.table }} ↔ {{ r.to.table }} · {{ r.table }}</span
-    ><UButton variant="ghost"
+    class="entry">
+    <span>{{ r.from.table }} ↔ {{ r.to.table }} · {{ r.table }}</span>
+    <UButton
+      variant="ghost"
       @click="
         emit(
           'many',
           many.filter((x) => x !== r),
         )
-      "
-    >
+      ">
       移除
     </UButton>
   </div>
   <form class="form-grid" @submit.prevent="add">
-    <label>关系类型
-      <USelect v-model="mode" aria-label="关系类型" :items="['对象关联', '多对多', '外键别名', '跨模块引用']" @update:model-value="column = ''" />
+    <label>
+      关系类型
+      <USelect
+        v-model="mode"
+        aria-label="关系类型"
+        :items="['对象关联', '多对多', '外键别名', '跨模块引用']"
+        @update:model-value="column = ''" />
     </label>
-    <label>公开字段名<UInput v-model="name" required pattern="[A-Za-z][A-Za-z0-9_]*" /></label>
-    <label v-if="mode === '多对多'">中间表
-      <USelect v-model="bridge" aria-label="中间表" placeholder="请选择" :items="names" required @update:model-value="column = dst = ''" />
+    <label>
+      公开字段名
+      <UInput v-model="name" required pattern="[A-Za-z][A-Za-z0-9_]*" />
     </label>
-    <label>{{ mode === '多对多' ? '中间表来源列' : '来源列' }}
-      <USelect v-model="column" :aria-label="mode === '多对多' ? '中间表来源列' : '来源列'" placeholder="请选择" :items="cols" required />
+    <label v-if="mode === '多对多'">
+      中间表
+      <USelect
+        v-model="bridge"
+        aria-label="中间表"
+        placeholder="请选择"
+        :items="names"
+        required
+        @update:model-value="column = dst = ''" />
     </label>
-    <label v-if="mode === '对象关联' || mode === '多对多'">目标表
+    <label>
+      {{ mode === '多对多' ? '中间表来源列' : '来源列' }}
+      <USelect
+        v-model="column"
+        :aria-label="mode === '多对多' ? '中间表来源列' : '来源列'"
+        placeholder="请选择"
+        :items="cols"
+        required />
+    </label>
+    <label v-if="mode === '对象关联' || mode === '多对多'">
+      目标表
       <USelect v-model="target" aria-label="目标表" placeholder="请选择" :items="names" required />
     </label>
     <template v-if="mode === '多对多'">
-      <label>中间表目标列
-        <USelect v-model="dst" aria-label="中间表目标列" placeholder="请选择" :items="cols.filter(c => c !== column)" required />
+      <label>
+        中间表目标列
+        <USelect
+          v-model="dst"
+          aria-label="中间表目标列"
+          placeholder="请选择"
+          :items="cols.filter((c) => c !== column)"
+          required />
       </label>
-      <label>反向字段名<UInput v-model="reverse" /></label>
-      <label>集合写入动作（可选）<UInput v-model="set" /></label>
-      <label>中间表租户列
+      <label>
+        反向字段名
+        <UInput v-model="reverse" />
+      </label>
+      <label>
+        集合写入动作（可选）
+        <UInput v-model="set" />
+      </label>
+      <label>
+        中间表租户列
         <USelect
           aria-label="中间表租户列"
           :model-value="tenant || 0"
-          :items="[{ label: '自动', value: 0 }, ...cols.map(c => ({ label: c, value: c }))]"
-          @update:model-value="tenant = typeof $event === 'string' ? $event : ''"
-        />
+          :items="[{ label: '自动', value: 0 }, ...cols.map((c) => ({ label: c, value: c }))]"
+          @update:model-value="tenant = typeof $event === 'string' ? $event : ''" />
       </label>
     </template>
     <div class="actions">

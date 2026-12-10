@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Lists, Resource, Table } from './api'
+import type { Lists, Resource, Table } from '../api'
 defineProps<{ current: Table; resource?: Resource }>()
 const emit = defineEmits<{ patch: [value: Partial<Resource>] }>()
 const caps: Record<Lists, string> = {
@@ -13,28 +13,34 @@ const caps: Record<Lists, string> = {
 </script>
 <template>
   <div class="form-grid">
-    <label
-      >资源名称<UInput
+    <label>
+      资源名称
+      <UInput
         :model-value="resource?.name"
         placeholder="自动命名"
-        @change="emit('patch', { name: ($event.target as HTMLInputElement).value })"
-    /></label>
-    <label>租户列
+        @change="emit('patch', { name: ($event.target as HTMLInputElement).value })" />
+    </label>
+    <label>
+      租户列
       <USelect
         aria-label="租户列"
         :model-value="resource?.tenant || 0"
-        :items="[{ label: '跟随推断', value: 0 }, ...current.columns.map(c => ({ label: c.name, value: c.name }))]"
-        @update:model-value="emit('patch', { tenant: typeof $event === 'string' ? $event : '' })"
-      />
+        :items="[
+          { label: '跟随推断', value: 0 },
+          ...current.columns.map((c) => ({ label: c.name, value: c.name })),
+        ]"
+        @update:model-value="emit('patch', { tenant: typeof $event === 'string' ? $event : '' })" />
     </label>
     <label v-for="(label, k) in caps" :key="k">
       {{ label }}
       <USelect
         :aria-label="label + '模式'"
         :model-value="Array.isArray(resource?.[k]) ? 'custom' : 'auto'"
-        :items="[{ label: '继承', value: 'auto' }, { label: '指定范围', value: 'custom' }]"
-        @update:model-value="emit('patch', { [k]: $event === 'auto' ? undefined : [] })"
-      />
+        :items="[
+          { label: '继承', value: 'auto' },
+          { label: '指定范围', value: 'custom' },
+        ]"
+        @update:model-value="emit('patch', { [k]: $event === 'auto' ? undefined : [] })" />
       <USelectMenu
         v-if="Array.isArray(resource?.[k])"
         :aria-label="label + '选项'"
@@ -47,7 +53,7 @@ const caps: Record<Lists, string> = {
               ? current.loaders
               : current.columns.map((c) => c.name)
         "
-        @update:model-value="emit('patch', { [k]: $event })"
-    /></label>
+        @update:model-value="emit('patch', { [k]: $event })" />
+    </label>
   </div>
 </template>

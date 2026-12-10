@@ -1,0 +1,4 @@
+interface:
+  display_name: "Lucide 图标补画"
+  short_description: "为配置控制台绘制、检查并接入与 Lucide 视觉一致的自定义图标"
+  default_prompt: "使用 $lucide-icons 为控制台补画一个字段约束图标。"

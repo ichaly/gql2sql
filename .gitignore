@@ -68,7 +68,7 @@ go.work.sum
 !/console/*.ts
 !/console/index.html
 !/console/src/*.ts
-!/console/src/*.vue
+!/console/src/**/*.vue
 !/console/src/*.css
 !/console/tests/*.ts
 /console/dist/
@@ -80,8 +80,15 @@ go.work.sum
 /console/components.d.ts
 /console/auto-imports.d.ts
 
+!/console/.githooks/pre-commit
 !/console/.npmrc
 !/console/pnpm-lock.yaml
 !/console/pnpm-workspace.yaml
 
 !/console/src/icons/*.svg
+!/console/src/icons/index.ts
+
+# 仓库内共享的图标绘制 Skill
+!/.agents/skills/lucide-icons/SKILL.md
+!/.agents/skills/lucide-icons/agents/openai.yaml
+!/.agents/skills/lucide-icons/scripts/check_svg.py

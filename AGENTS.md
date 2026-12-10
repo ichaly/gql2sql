@@ -8,6 +8,4 @@
 
 ## 控制台图标
 
-AI 新绘、补齐或重绘控制台图标时，必须使用 Kubai Icons Skill 的线性流程（`kubai-line`），即使只画一个图标也适用。已安装 `kubai-icons` 时，读取其中的 `styles/line/SKILL.md`；已单独安装 `kubai-line` 时，读取其 `SKILL.md`。本机缺少 Skill 时，从项目说明指定的上游版本获取线性 Skill 及配套工具，再开始绘制。
-
-只需选用已有图标时，从项目图标入口或 Kubai Line 图库复用。自绘图标按 Skill 自检并导出静态 SVG，从统一入口导出，在使用它的控件中检查实际效果。具体步骤见[控制台图标说明](docs/console.md#用-kubai-skill-补画)。
+Nuxt UI 内置控件使用默认主题图标。业务图标统一通过 `UIcon` 按名称引用，优先复用 Lucide。新绘或重绘图标时使用仓库内的 [lucide-icons Skill](.agents/skills/lucide-icons/SKILL.md)。将自绘 SVG 放入 `console/src/icons/`，使用 `<UIcon name="i-local-文件名" />`。具体接入方式见[控制台图标说明](docs/console.md#使用控制台图标)。

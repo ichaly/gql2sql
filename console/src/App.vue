@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import { NavigationIcon } from './icons'
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { load, history, snapshot, preview, mutate, moduleName } from './api'
 import type { Config, Resource, Table, State, Version } from './api'
-import FieldIcon from './FieldIcon.vue'
-import ConsoleNav from './ConsoleNav.vue'
+import FieldIcon from './components/FieldIcon.vue'
+import ConsoleNav from './components/ConsoleNav.vue'
 import { zh_cn } from '@nuxt/ui/locale'
 import logo from './logo.webp'
 
 import { useRouter, useRoute } from 'vue-router'
-const Relations = defineAsyncComponent(() => import('./Relations.vue'))
-const Settings = defineAsyncComponent(() => import('./Settings.vue'))
-const ResourceRules = defineAsyncComponent(() => import('./ResourceRules.vue'))
+const Relations = defineAsyncComponent(() => import('./components/Relations.vue'))
+const Settings = defineAsyncComponent(() => import('./components/Settings.vue'))
+const ResourceRules = defineAsyncComponent(() => import('./components/ResourceRules.vue'))
 const router = useRouter(),
   route = useRoute()
 const resourceTabs = [
@@ -43,7 +42,8 @@ const current = computed(() => tables.value.find((t) => t.name === selected.valu
   resource = computed(() => doc.value.resources?.find((r) => r.table === selected.value))
 const inspecting = ref<Version>()
 const dirty = computed(
-  () => !!state.value && JSON.stringify(doc.value) !== JSON.stringify(JSON.parse(state.value.document)),
+  () =>
+    !!state.value && JSON.stringify(doc.value) !== JSON.stringify(JSON.parse(state.value.document)),
 )
 const navigation = computed(() => ({
   tables: tables.value,
@@ -113,7 +113,10 @@ function locked(key: string) {
 
 function patch(value: Partial<Resource>) {
   const next = { ...resource.value, table: selected.value, ...value }
-  doc.value.resources = [...(doc.value.resources ?? []).filter((r) => r.table !== selected.value), next]
+  doc.value.resources = [
+    ...(doc.value.resources ?? []).filter((r) => r.table !== selected.value),
+    next,
+  ]
 }
 function hidden(key: string) {
   return doc.value.exclude?.includes(key) ?? false
@@ -123,7 +126,8 @@ function toggle(key: string) {
   doc.value.exclude = hidden(key) ? e.filter((x) => x !== key) : [...e, key]
 }
 async function listHistory(more = false) {
-  const page = (await history(more ? versions.value.at(-1)?.revision : undefined)).engineConfigHistory
+  const page = (await history(more ? versions.value.at(-1)?.revision : undefined))
+    .engineConfigHistory
   versions.value = more ? [...versions.value, ...page] : page
   historyEnd.value = page.length < 20
 }
@@ -150,8 +154,8 @@ async function publish() {
   await run(async () => {
     let rev = state.value!.revision
     if (!restore.value && (dirty.value || state.value!.kind !== 'draft'))
-      rev = (await mutate('saveEngineConfigDraft', rev, { document: doc.value })).saveEngineConfigDraft
-        .revision
+      rev = (await mutate('saveEngineConfigDraft', rev, { document: doc.value }))
+        .saveEngineConfigDraft.revision
     await mutate(restore.value ? 'restoreEngineConfig' : 'publishEngineConfig', rev, {
       sourceRevision: restore.value || rev,
     })
@@ -170,27 +174,36 @@ onMounted(() =>
 )
 </script>
 <template>
-  <UApp :locale="zh_cn" :toaster="null"
-    ><div class="shell">
+  <UApp :locale="zh_cn" :toaster="null">
+    <div class="shell">
       <header>
-        <div class="brand"><img class="logo" :src="logo" alt="" /> gql2sql</div>
-        <span class="brand-caption">配置控制台</span
-        ><UBadge color="neutral" variant="subtle" class="module">{{ moduleName }}</UBadge>
+        <div class="brand">
+          <img class="logo" :src="logo" alt="" />
+          gql2sql
+        </div>
+        <span class="brand-caption">配置控制台</span>
+        <UBadge color="neutral" variant="subtle" class="module">{{ moduleName }}</UBadge>
       </header>
       <div class="layout">
-        <aside class="rail"><ConsoleNav v-bind="navigation" @pick="pick" @navigate="navigate" /></aside>
-        <USlideover v-model:open="drawer" side="left" title="导航与数据表" :ui="{ content: 'max-w-80' }">
-          <template #body><ConsoleNav v-bind="navigation" @pick="pick" @navigate="navigate" /></template>
+        <aside class="rail">
+          <ConsoleNav v-bind="navigation" @pick="pick" @navigate="navigate" />
+        </aside>
+        <USlideover
+          v-model:open="drawer"
+          side="left"
+          title="导航与数据表"
+          :ui="{ content: 'max-w-80' }">
+          <template #body>
+            <ConsoleNav v-bind="navigation" @pick="pick" @navigate="navigate" />
+          </template>
         </USlideover>
         <main>
           <div class="mobile-menu">
             <UButton
               variant="soft"
               label="导航与数据表"
-              @click="drawer = !drawer"
-            >
-              <template #leading><NavigationIcon class="size-4" aria-hidden="true" /></template>
-            </UButton>
+              icon="i-lucide-menu"
+              @click="drawer = !drawer" />
           </div>
           <div class="heading">
             <div>
@@ -202,21 +215,26 @@ onMounted(() =>
             </div>
           </div>
           <div v-if="error" role="alert" class="alert">
-            {{ error }} <UButton variant="ghost" label="重新载入" @click="run(reload)" />
+            {{ error }}
+            <UButton variant="ghost" label="重新载入" @click="run(reload)" />
           </div>
           <p class="notice" role="status" v-if="notice">{{ notice }}</p>
           <template v-if="section === '资源配置' && current">
             <div class="panel">
-              <UTabs v-model="tab" variant="link" :items="resourceTabs" :ui="{ trigger: 'flex-none', content: 'pt-3' }">
+              <UTabs
+                v-model="tab"
+                variant="link"
+                :items="resourceTabs"
+                :ui="{ trigger: 'flex-none', content: 'pt-3' }">
                 <template #fields>
                   <div class="section-head">
                     <h2>字段可见性</h2>
-                    <USwitch size="sm"
+                    <USwitch
+                      size="sm"
                       label="隐藏整表"
                       :disabled="!!locked(selected)"
                       :model-value="!!(hidden(selected) || locked(selected))"
-                      @update:model-value="toggle(selected)"
-                    />
+                      @update:model-value="toggle(selected)" />
                   </div>
                   <UTable class="fields" :data="current.columns" :columns="fieldColumns">
                     <template #name-cell="{ row }">
@@ -225,24 +243,27 @@ onMounted(() =>
                         <code>{{ row.original.name }}</code>
                       </span>
                     </template>
-                    <template #type-cell="{ row }"
-                      ><code class="muted">{{ row.original.type }}</code></template
-                    >
-                    <template #status-cell="{ row }"
-                      ><UBadge
-                        :color="effective?.fields?.includes(row.original.name) ? 'primary' : 'neutral'"
-                        variant="subtle"
-                        >{{
+                    <template #type-cell="{ row }">
+                      <code class="muted">{{ row.original.type }}</code>
+                    </template>
+                    <template #status-cell="{ row }">
+                      <UBadge
+                        :color="
+                          effective?.fields?.includes(row.original.name) ? 'primary' : 'neutral'
+                        "
+                        variant="subtle">
+                        {{
                           locked(selected + '.' + row.original.name)
                             ? '宿主锁定'
                             : effective?.fields?.includes(row.original.name)
                               ? '已公开'
                               : '未公开'
-                        }}</UBadge
-                      ></template
-                    >
-                    <template #hidden-cell="{ row }"
-                      ><USwitch size="sm"
+                        }}
+                      </UBadge>
+                    </template>
+                    <template #hidden-cell="{ row }">
+                      <USwitch
+                        size="sm"
                         :aria-label="'隐藏 ' + row.original.name"
                         :model-value="
                           !!(
@@ -250,9 +271,11 @@ onMounted(() =>
                             locked(selected + '.' + row.original.name)
                           )
                         "
-                        :disabled="!!(hidden(selected) || locked(selected + '.' + row.original.name))"
-                        @update:model-value="toggle(selected + '.' + row.original.name)"
-                    /></template>
+                        :disabled="
+                          !!(hidden(selected) || locked(selected + '.' + row.original.name))
+                        "
+                        @update:model-value="toggle(selected + '.' + row.original.name)" />
+                    </template>
                   </UTable>
                 </template>
                 <template #relations>
@@ -263,15 +286,10 @@ onMounted(() =>
                     :tables="tables"
                     :resource="resource"
                     @resource="patch"
-                    @many="doc.many = $event"
-                  />
+                    @many="doc.many = $event" />
                 </template>
                 <template #rules>
-                  <ResourceRules
-                    :current="current"
-                    :resource="resource"
-                    @patch="patch"
-                  />
+                  <ResourceRules :current="current" :resource="resource" @patch="patch" />
                 </template>
               </UTabs>
             </div>
@@ -282,47 +300,45 @@ onMounted(() =>
             :tables="tables.map((t) => t.name)"
             :bindings="state.bindings"
             @patch="Object.assign(doc, $event)"
-            @replace="doc = $event"
-          />
+            @replace="doc = $event" />
           <section v-if="section === '版本历史'" class="panel">
             <h2>版本历史</h2>
             <p v-if="!versions.length">尚无保存记录。</p>
             <div class="entry" v-for="v in versions" :key="v.revision">
-              <span
-                ><b>v{{ v.revision }}</b> · {{ v.kind === 'publish' ? '发布' : '草稿' }}<br /><small
-                  >{{ v.actor }} · {{ v.createdAt }}</small
-                ></span
-              ><UButton variant="ghost" label="查看配置" @click="inspect(v.revision)" />
+              <span>
+                <b>v{{ v.revision }}</b>
+                · {{ v.kind === 'publish' ? '发布' : '草稿' }}
+                <br />
+                <small>{{ v.actor }} · {{ v.createdAt }}</small>
+              </span>
+              <UButton variant="ghost" label="查看配置" @click="inspect(v.revision)" />
               <UButton
                 v-if="v.kind === 'publish'"
                 variant="ghost"
                 color="primary"
                 label="回滚到此版"
-                @click="review(v.revision)"
-              />
+                @click="review(v.revision)" />
             </div>
             <UButton
               v-if="!historyEnd"
               variant="ghost"
               label="加载更多"
-              @click="run(() => listHistory(true))"
-            />
+              @click="run(() => listHistory(true))" />
           </section>
           <footer v-if="state && section !== '版本历史'">
-            <span>{{ dirty ? '有未保存的修改' : '编辑版本 v' + state.revision }}</span
-            ><UButton
+            <span>{{ dirty ? '有未保存的修改' : '编辑版本 v' + state.revision }}</span>
+            <UButton
               variant="ghost"
               color="primary"
               label="保存草稿"
               :disabled="busy || !dirty"
-              @click="save"
-            /><UButton
+              @click="save" />
+            <UButton
               variant="solid"
               color="primary"
               label="预览发布"
               :disabled="busy"
-              @click="review()"
-            />
+              @click="review()" />
           </footer>
         </main>
       </div>
@@ -330,16 +346,15 @@ onMounted(() =>
     <UModal
       :open="!!inspecting"
       :title="'版本 v' + inspecting?.revision"
-      @update:open="$event || (inspecting = undefined)"
-    >
+      @update:open="$event || (inspecting = undefined)">
       <template #body>
         <pre class="snapshot">{{
           JSON.stringify(JSON.parse(inspecting?.document ?? '{}'), null, 2)
         }}</pre>
       </template>
-      <template #footer
-        ><UButton class="ml-auto" variant="ghost" label="关闭" @click="inspecting = undefined"
-      /></template>
+      <template #footer>
+        <UButton class="ml-auto" variant="ghost" label="关闭" @click="inspecting = undefined" />
+      </template>
     </UModal>
     <UModal v-model:open="confirm" :title="restore ? '预览回滚' : '预览发布'">
       <template #body>
@@ -352,14 +367,12 @@ onMounted(() =>
         </section>
         <p v-if="error" role="alert" class="alert">{{ error }}</p>
       </template>
-      <template #footer
-        ><div class="ml-auto flex gap-2">
-          <UButton variant="ghost" color="neutral" label="取消" @click="confirm = false" /><UButton
-            label="确认发布"
-            :loading="busy"
-            @click="publish"
-          /></div
-      ></template>
+      <template #footer>
+        <div class="ml-auto flex gap-2">
+          <UButton variant="ghost" color="neutral" label="取消" @click="confirm = false" />
+          <UButton label="确认发布" :loading="busy" @click="publish" />
+        </div>
+      </template>
     </UModal>
   </UApp>
 </template>

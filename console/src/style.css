@@ -6,7 +6,6 @@
   color-scheme: light;
   --ui-primary: #007661;
   --ui-radius: 0.1875rem;
-  --console-icon-stroke: 1.5px;
 }
 body {
   margin: 0;
@@ -53,26 +52,6 @@ body {
   padding: 28px 16px;
   background: #fbfdfc;
   border-right: 1px solid #d8e3df;
-}
-.rail-icon {
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-}
-.console-icon :where(path, rect, circle, ellipse, line, polyline, polygon) {
-  stroke-width: var(--console-icon-stroke);
-  vector-effect: non-scaling-stroke;
-}
-.select-chevron,
-.select-check {
-  width: 16px;
-  height: 16px;
-}
-.select-chevron {
-  color: #526b62;
-}
-.select-check {
-  color: var(--ui-primary);
 }
 .nav-content button {
   width: 100%;
