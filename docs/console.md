@@ -4,6 +4,8 @@
 
 ## 挂载到已有应用
 
+在 gql2sql 源码根目录运行 `(cd console && pnpm install --frozen-lockfile && pnpm build)` 生成本地页面。宿主通过 Go workspace 或 `replace` 引用这份已构建的源码后，再编译宿主。
+
 导入 `gitee.com/ichaly/gql2sql/admin` 和 `gitee.com/ichaly/gql2sql/console`。下例中，`pool` 是宿主的标准连接池，`ctx` 随服务关闭而取消。GORM 可通过 `db.DB()` 取得连接池。
 
 ```go
@@ -45,10 +47,10 @@ mux.Handle(base+"console/", authenticate(ui))
 
 ```sh
 cd console
-npm ci
-npx playwright install chromium
-npm run build
-npm test
+pnpm install --frozen-lockfile
+pnpm exec playwright install chromium
+pnpm build
+pnpm test
 ```
 
-预构建页面位于 console/dist，修改前端源码后需重新构建，再编译嵌入页面的 Go 程序。配置存储字段和管理操作见[存储与 GraphQL 接口](config-storage.md)。
+本地生成的 `console/dist` 由 Git 忽略。修改前端源码后，重新构建页面并编译 Go 程序。配置存储字段和管理操作见[存储与 GraphQL 接口](config-storage.md)。

@@ -1,6 +1,7 @@
 #!/bin/sh
 # 三个数据库都使用临时存储。宿主机只绑定回环地址。
 set -eu
+(cd console && pnpm install --frozen-lockfile && pnpm build)
 pg=''
 mysql=''
 cleanup() {

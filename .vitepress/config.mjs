@@ -26,6 +26,7 @@ export default defineConfig({
   lang: 'zh-CN',
   base,
   head: [['link', { rel: 'icon', type: 'image/png', href: base.slice(0, -1) + logoPath }]],
+  vite: { optimizeDeps: { entries: [] } },
   srcExclude: ['AGENTS.md', 'console/**'],
   rewrites: { 'README.md': 'index.md' },
   markdown: {

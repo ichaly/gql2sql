@@ -52,14 +52,16 @@ go.work.sum
 !/docs/assets/**
 
 # VitePress 文档站
-!/package.json
-!/package-lock.json
+!/.vitepress/package.json
+!/.vitepress/.npmrc
+!/.vitepress/pnpm-lock.yaml
+!/.vitepress/pnpm-workspace.yaml
 !/.vitepress/config.mjs
 !/.github/workflows/docs.yml
 /node_modules/
+/.vitepress/node_modules/
 /.vitepress/cache/
 /.vitepress/dist/
-!/.npmrc
 !/public/gql2sql.png
 
 !/console/*.json
@@ -69,7 +71,7 @@ go.work.sum
 !/console/src/*.vue
 !/console/src/*.css
 !/console/tests/*.ts
-!/console/dist/**
+/console/dist/
 /console/node_modules/
 /console/test-results/
 /console/playwright-report/
@@ -77,3 +79,7 @@ go.work.sum
 !/console/src/logo.webp
 /console/components.d.ts
 /console/auto-imports.d.ts
+
+!/console/.npmrc
+!/console/pnpm-lock.yaml
+!/console/pnpm-workspace.yaml

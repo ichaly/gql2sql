@@ -46,20 +46,24 @@ mux.Handle("/graphql", authenticate(engine))
 
 ## 验证
 
-在仓库根目录执行 `./scripts/test.sh`。脚本使用 Docker 临时启动 PostgreSQL 和 MySQL，并运行 SQLite、网关、竞态检查、静态检查、构建和性能基准。只运行本地 Go 测试时，根模块与 gateway 子模块需要分别执行：
+在仓库根目录执行 `./scripts/test.sh`。脚本使用 Docker 临时启动 PostgreSQL 和 MySQL，并运行 SQLite、网关、竞态检查、静态检查、构建和性能基准。手动测试时，先在本地生成 Go 包要嵌入的控制台页面，再运行两个模块的测试：
 
 ```sh
+(cd console && pnpm install --frozen-lockfile && pnpm build)
 go test -race ./...
 (cd gateway && go test -race ./...)
 ```
 
 ## 本地预览文档
 
-在仓库根目录使用 Node.js 22 和 npm 执行：
+文档站（`.vitepress/`）和控制台（`console/`）分别维护 pnpm 锁文件。两个目录各自通过 `.npmrc` 将默认源和 `@types` 源指定为 npmmirror。
+
+使用 Node.js 22 和 pnpm 12.25.1，从仓库根目录执行：
 
 ```sh
-npm ci
-npm run docs:dev
+cd .vitepress
+pnpm install --frozen-lockfile
+pnpm docs:dev
 ```
 
-运行 `npm run docs:build` 可生成静态站点，产物位于 `.vitepress/dist/`。
+在 `.vitepress/` 下运行 `pnpm docs:build` 生成静态站点，运行 `pnpm docs:preview` 预览产物。

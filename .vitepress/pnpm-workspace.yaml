@@ -1,0 +1,6 @@
+packages:
+  - '.'
+allowBuilds:
+  esbuild: true
+# VitePress 从 Markdown 所在的站点根目录解析依赖。
+modulesDir: ../node_modules

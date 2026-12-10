@@ -1,6 +1,7 @@
 {
   "name": "gql2sql-console",
   "private": true,
+  "packageManager": "pnpm@12.25.1",
   "type": "module",
   "scripts": {
     "build": "vite build && vue-tsc --noEmit",
@@ -18,7 +19,7 @@
     "@playwright/test": "1.63.0",
     "@vitejs/plugin-vue": "^6.0.0",
     "typescript": "~5.9.0",
-    "vite": "^7.0.0",
+    "vite": "^8.4.2",
     "vue-tsc": "^3.0.0"
   }
 }
