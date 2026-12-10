@@ -141,3 +141,20 @@ func ReadComments(ctx context.Context, db *sql.DB, query string) (Comments, erro
 	}
 	return out, rows.Err()
 }
+
+// NestedSQL renders JSON projections for a local relation. JSONList receives a
+// paginated SELECT with columns _value (projected JSON row) and _key (sort key).
+type NestedSQL interface {
+	JSONScalar(column Column, expr string) string
+	JSONRow(values []string) string
+	JSONValue(expr string) string
+	JSONList(page string) string
+}
+
+// JSONDates handles drivers that normally convert a native date column to
+// time.Time. Probe returns an optional constant typed expression to scan on the
+// same connection; it recovers driver options such as parseTime and location.
+type JSONDates interface {
+	DateProbe(table string, column Column) string
+	DecodeDate(kind string, value any, probe any) any
+}

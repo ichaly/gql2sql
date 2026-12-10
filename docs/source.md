@@ -10,7 +10,7 @@
 go run ./examples/catalog -query '{ listProduct(first: 2) { name category { name } tags { name } } }'
 ```
 
-![启动时从表生成 schema；请求时先鉴权、读取商品页，再分别批量加载分类和标签。](assets/query.png)
+![启动时从表生成 schema；请求时检查各层权限，将商品页、分类和标签编译为一条 SQL。](assets/query.png)
 
 [查看可编辑的 SVG 图源](assets/query.svg)
 
@@ -34,15 +34,15 @@ go run ./examples/catalog -query '{ listProduct(first: 2) { name category { name
 
 ### 在读取前应用权限
 
-`resolve` 把动作、投影、过滤等信息交给 `authorize`。宿主策略返回 Grant，引擎把当前租户并入行条件。`read` 将条件与分页参数绑定到 SQL，再由 `fetch` 取基础行。样例未配置 Revision，这里直接访问 SQLite。
+`resolve` 把动作、投影、过滤等信息交给 `authorize`。宿主策略返回 Grant，引擎把当前租户并入行条件。`read` 将条件与分页参数绑定到 SQL，为关联编译保留根表分页范围。
 
 [policy.go](../policy.go) · [sql.go](../sql.go)
 
-### 批量回填关联
+### 递归编译关联
 
-`expand` 把整页商品交给 `join` 加载分类，交给 `loadMany` 通过中间表加载标签。每种关联按一批父记录处理，关联读取也要检查对应资源的策略。GraphQL 最终只返回请求的字段。
+`readNested` 把商品页放入根 CTE。`nestedQuery.edges` 为分类生成相关子查询，为标签编译中间表成员条件、逐父分页和有序 JSON 聚合；每个目标资源和中间表都先经过授权。数据库一次返回整页及关联，`projection.complete` 用字段投影还原 GraphQL 的对象与集合，并执行宿主计算字段。
 
-[sql.go](../sql.go) · [relation.go](../relation.go) · [many.go](../many.go)
+[nested.go](../nested.go) · [relation.go](../relation.go) · [many.go](../many.go)
 
 想验证是否出现 N+1，可以运行 `go test -run '^(TestSQLCountBound|TestManyQueryCount)$' -v .`。这两个用例直接统计访问数据库的次数，分别覆盖多对一和多对多。
 
@@ -59,6 +59,7 @@ gql2sql/
 ├── admin/                          管理端配置读取、校验、持久化与发布
 ├── operation.go、selection.go       文档检查、取出本次实际选择的字段
 ├── policy.go、sql.go、stats.go       检查授权、执行 CRUD 与统计
+├── nested.go                       单库嵌套 SQL 编译与解码
 ├── relation.go、many.go             本地对象关联与中间表集合
 ├── action.go                       自定义业务 mutation
 ├── http.go、subscription.go         HTTP 接入与快照订阅
@@ -95,11 +96,11 @@ gql2sql/
 | 为什么某个字段或操作没出现在自省里？ | [discovery.go](../discovery.go) · [schema.go](../schema.go) · [engine.go](../engine.go) | `infer` 决定字段范围，`register` 根据主键、默认值和可写列生成读写操作，`New` 再应用 Operations 白名单。 |
 | 别名、片段、条件指令与请求大小由谁处理？ | [operation.go](../operation.go) · [selection.go](../selection.go) | `operation` 按名称选操作，`checkTokens`、`budget` 限制复杂度。`selectedFields` 展开片段并考虑 include/skip，为按需读取列提供依据。 |
 | 新增、更新、删除与统计走哪条路径？ | [schema.go](../schema.go) · [sql.go](../sql.go) · [stats.go](../stats.go) | `resolve` 按操作分派。`write` 执行参数化写入；`read` 处理列表及计数；`statsField` 定义统计的 GraphQL 形状，`stats` 生成分组与求和 SQL。 |
-| 自定义字段和业务动作如何扩展？ | [engine.go](../engine.go) · [sql.go](../sql.go) · [action.go](../action.go) | 计算字段从 `Loader` 读到 `expand`，看一批键如何一次传给业务函数。写操作从 `Action` 读到 `Engine.action`，看授权后的 Grant 和事务 Runner 如何交给业务回调。 |
+| 自定义字段和业务动作如何扩展？ | [engine.go](../engine.go) · [sql.go](../sql.go) · [action.go](../action.go) | 计算字段从 `Loader` 读到 `loadFields`，看一批键如何一次传给业务函数。写操作从 `Action` 读到 `Engine.action`，看授权后的 Grant 和事务 Runner 如何交给业务回调。 |
 | 数据权限与 Casbin 如何衔接？ | [policy.go](../policy.go) · [auth.go](../auth/auth.go) · [model.conf](../auth/model.conf) | 引擎通过 `authorize` 调宿主策略并校验行条件。`auth.Config.Policy` 把当前模块、身份和字段用途转换为 Casbin 检查。内置模型定义域、角色和规则匹配方式。 |
 | 外部写入后为何能读到新值？ | [sql.go](../sql.go) · [change.go](../change/change.go) · [triggers.go](../internal/journal/triggers.go) | 从读端 `fetch` 看缓存命中条件，再看 `Clock.Revision` 如何取得已提交版本。`Clock.Migration` 生成版本表和触发器 DDL；MySQL、SQLite 复用 `journal.Rows`，PostgreSQL 在自己的方言内生成触发器。 |
 | 网络请求与订阅从哪里进入？ | [http.go](../http.go) · [subscription.go](../subscription.go) | `ServeHTTP` 解码 JSON 后调用 Execute，SSE 请求转到 `serveStream`。`Subscribe` 执行快照查询，比较结果、发送变化并在 context 取消时释放资源。 |
-| 单库关系与跨服务关系如何区分？ | [relation.go](../relation.go) · [many.go](../many.go) · [gateway.go](../gateway/gateway.go) · [网关 relation.go](../gateway/relation.go) | 根包的 `join`、`loadMany` 操作本地数据库。网关的 `Compose` 读取服务 schema 并生成组合入口；网关 `connect` 校验跨模块关系声明，`join.fill` 收集引用键、从目标服务批量取数并回填。 |
+| 单库关系与跨服务关系如何区分？ | [relation.go](../relation.go) · [many.go](../many.go) · [gateway.go](../gateway/gateway.go) · [网关 relation.go](../gateway/relation.go) | 根包的 [nested.go](../nested.go) 递归编译同库关联。网关的 `Compose` 读取服务 schema 并生成组合入口；网关 `connect` 校验跨模块关系声明，`join.fill` 收集引用键、从目标服务批量取数并回填。 |
 
 ## 用样例和测试对照行为
 

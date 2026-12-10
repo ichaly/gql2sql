@@ -34,7 +34,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [可视化配置控制台](docs/console.md) | Go 挂载、桌面与移动端配置、预览发布、版本恢复、浏览器测试及 [AI 图标补画约定](docs/console.md#用项目-skill-补画) |
 | [配置存储与 GraphQL 管理接口](docs/config-storage.md) | 单表版本历史、草稿发布、自动迁移和管理操作契约 |
 | [关系配置管理接口](docs/admin.md) | 为前后端分离的管理端提供表与列清单、关系 JSON、版本检查和单实例热加载 |
-| [本地对象关联](docs/relations.md) · [中间表多对多](docs/many.md) | 有无外键的配置、双向字段、批量读取与分页 |
+| [本地对象关联](docs/relations.md) · [中间表多对多](docs/many.md) | 有无外键的配置、双向字段、单条 SQL 嵌套读取与分页 |
 | [身份与租户](docs/policy.md) · [Casbin](docs/auth.md) | 单租户、多租户、行列授权、各模块策略 |
 | [GORM 与事务](docs/transactions.md) | 共享连接和事务、回滚、ORM 行为边界 |
 | [自定义扩展](docs/extensions.md) | 批量计算字段、业务 mutation、事务内使用授权条件 |

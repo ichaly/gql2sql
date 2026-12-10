@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
@@ -150,46 +148,4 @@ func (my *model) project(selected map[string][]*ast.Field) (map[string]bool, []s
 		access = append(access, f)
 	}
 	return cols, access
-}
-
-// A page of parents causes one parameterized IN query per relation projection.
-func (my *Engine) join(p gql.ResolveParams, run execution, rows []map[string]any, field string, l link) error {
-	target := l.target
-	selected := selectedFields(p.Info)
-	cols, fields := target.project(selected)
-	cols[target.key] = true
-	slices.Sort(fields)
-	fields = slices.Compact(fields)
-	grant, err := my.authorize(p.Context, target, Access{Action: "list", Fields: fields, Reads: fields})
-	if err != nil {
-		return errors.New("access denied")
-	}
-	keys := map[string]bool{}
-	for _, row := range rows {
-		if value := row[l.column]; value != nil {
-			keys[fmt.Sprint(value)] = true
-		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	stmt := statement{dialect: my.dialect}
-	matchIDs(&stmt, target.key, slices.Sorted(maps.Keys(keys)))
-	p.Args = map[string]any{"first": len(keys)}
-	loaded, err := my.read(p, target, run, &stmt, "list", grant, nil, cols, selected)
-	if err != nil {
-		return err
-	}
-	index := map[string]map[string]any{}
-	for _, record := range loaded.([]map[string]any) {
-		index[fmt.Sprint(record[target.key])] = record
-	}
-	for _, row := range rows {
-		if v := row[l.column]; v != nil {
-			if record, ok := index[fmt.Sprint(v)]; ok {
-				row[field] = record
-			}
-		}
-	}
-	return nil
 }

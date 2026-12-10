@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/internal/journal"
@@ -58,4 +59,48 @@ func (my Dialect) Comments(ctx context.Context, db *sql.DB) (catalog.Comments, e
  WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_comment<>''
  UNION ALL SELECT table_name, column_name, column_comment FROM information_schema.columns
  WHERE table_schema=DATABASE() AND column_comment<>''`)
+}
+
+// MySQL JSON encodes temporal values differently from the text protocol and
+// can strip the declared scale from DECIMAL. Preserve their textual forms.
+func (my Dialect) JSONScalar(column catalog.Column, expr string) string {
+	switch column.Type {
+	case "date", "time", "datetime", "timestamp", "decimal", "numeric":
+		return "CAST(" + expr + " AS CHAR)"
+	}
+	return expr
+}
+func (my Dialect) JSONRow(values []string) string {
+	return "JSON_ARRAY(" + strings.Join(values, ",") + ")"
+}
+func (my Dialect) JSONValue(expr string) string { return "CAST(" + expr + " AS JSON)" }
+func (my Dialect) JSONList(page string) string {
+	// Plain JSON_ARRAYAGG does not guarantee element order.
+	return "COALESCE((SELECT JSON_ARRAYAGG(CAST(_value AS JSON)) OVER (ORDER BY _key ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM (" + page + ") _page LIMIT 1),JSON_ARRAY())"
+}
+
+func (my Dialect) DateProbe(string, catalog.Column) string {
+	return "CAST('2001-01-01 00:00:00' AS DATETIME)"
+}
+func (my Dialect) DecodeDate(kind string, v, probe any) any {
+	s, ok := v.(string)
+	t, parseTime := probe.(time.Time)
+	if !ok || !parseTime {
+		return v
+	}
+	layout := "2006-01-02 15:04:05"
+	switch kind {
+	case "date":
+		layout = "2006-01-02"
+	case "datetime", "timestamp":
+	default:
+		return v
+	}
+	if parsed, err := time.ParseInLocation(layout, s, t.Location()); err == nil {
+		return parsed.Format(time.RFC3339Nano)
+	}
+	if strings.HasPrefix(s, "0000-00-00") {
+		return time.Time{}.Format(time.RFC3339Nano)
+	}
+	return v
 }

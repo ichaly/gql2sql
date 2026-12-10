@@ -3,8 +3,6 @@ package gql2sql
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -234,8 +232,15 @@ func collectionPage(args map[string]any) page {
 	}
 	return p
 }
-func pages(info gql.ResolveInfo) map[page][]*ast.Field {
-	groups := map[page][]*ast.Field{}
+
+type pageSelection struct {
+	paging page
+	fields []*ast.Field
+}
+
+func pages(info gql.ResolveInfo) []pageSelection {
+	var groups []pageSelection
+	positions := map[page]int{}
 	for _, f := range info.FieldASTs {
 		args := map[string]any{}
 		for _, a := range f.Arguments {
@@ -248,7 +253,13 @@ func pages(info gql.ResolveInfo) map[page][]*ast.Field {
 			}
 		}
 		p := collectionPage(args)
-		groups[p] = append(groups[p], f)
+		i, exists := positions[p]
+		if !exists {
+			i = len(groups)
+			positions[p] = i
+			groups = append(groups, pageSelection{paging: p})
+		}
+		groups[i].fields = append(groups[i].fields, f)
 	}
 	return groups
 }
@@ -263,79 +274,4 @@ func (my collection) field(name string) *gql.Field {
 		}
 		return rows, nil
 	}}
-}
-
-func (my *Engine) loadMany(p gql.ResolveParams, run execution, parents []map[string]any, src *model, field string, c collection) error {
-	keys := map[string]bool{}
-	for _, r := range parents {
-		keys[fmt.Sprint(r[src.key])] = true
-		r["\x00"+field] = children{}
-	}
-	fields := []string{c.from, c.to}
-	g, err := my.authorize(p.Context, c.pivot, Access{Action: "list", Fields: fields, Reads: fields, Filters: []string{c.from}})
-	if err != nil {
-		return err
-	}
-	for paging, nodes := range pages(p.Info) {
-		if paging.first < 0 || paging.first > 200 {
-			return errors.New("first must be between 0 and 200")
-		}
-		p.Info.FieldASTs = nodes
-		selected := selectedFields(p.Info)
-		target := c.target
-		cols, access := target.project(selected)
-		cols[target.key] = true
-		// The target key is used to filter and order the authorized membership page.
-		a := Access{Action: "list", Reads: access, Filters: []string{target.key}, Fields: append(slices.Clone(access), target.key)}
-		grant, err := my.authorize(p.Context, target, a)
-		if err != nil {
-			return err
-		}
-		if paging.first == 0 {
-			continue
-		}
-		s := statement{dialect: my.dialect}
-		q := my.dialect.Quote
-		// Use the stored source key for grouping: a case-insensitive FK may
-		// match a differently cased primary key.
-		matchIDs(&s, src.key, slices.Sorted(maps.Keys(keys)))
-		parentsSQL := "SELECT " + q(src.key) + " FROM " + q(src.Table) + s.where()
-		s.conditions = nil
-		s.restrict(g.Match)
-		bridgeSQL := "SELECT " + q(c.from) + "," + q(c.to) + " FROM " + q(c.pivot.Table) + s.where()
-		pairs := "SELECT p." + q(src.key) + " AS _src,b." + q(c.to) + " AS _dst FROM (" + parentsSQL + ") p JOIN (" + bridgeSQL + ") b ON p." + q(src.key) + "=b." + q(c.from)
-		s.conditions = nil
-		s.restrict(grant.Match)
-		if paging.hasAfter {
-			s.match(target.key, ">", paging.after)
-		}
-		columns := slices.Sorted(maps.Keys(cols))
-		quoted := make([]string, len(columns))
-		for i, col := range columns {
-			quoted[i] = q(col)
-		}
-		targets := "SELECT " + strings.Join(quoted, ",") + " FROM " + q(target.Table) + s.where()
-		members := "SELECT DISTINCT j._src,t.* FROM (" + pairs + ") j JOIN (" + targets + ") t ON t." + q(target.key) + "=j._dst"
-		ranked := "SELECT m.*,ROW_NUMBER() OVER(PARTITION BY _src ORDER BY " + q(target.key) + ") AS _rank FROM (" + members + ") m"
-		query := "SELECT _src," + strings.Join(quoted, ",") + " FROM (" + ranked + ") ranked WHERE _rank<=" + s.bind(paging.first) + " ORDER BY _src,_rank"
-		rows, err := readRows(p.Context, run.runner, query, s.args, append([]string{"_src"}, columns...))
-		if err != nil {
-			return my.failed(p.Context, err)
-		}
-		index := map[string][]map[string]any{}
-		for chunk := range slices.Chunk(rows, 200) {
-			expanded, err := my.expand(p, target, run, chunk, selected)
-			if err != nil {
-				return err
-			}
-			for _, r := range expanded {
-				k := fmt.Sprint(r["_src"])
-				index[k] = append(index[k], r)
-			}
-		}
-		for _, r := range parents {
-			r["\x00"+field].(children)[paging] = index[fmt.Sprint(r[src.key])]
-		}
-	}
-	return nil
 }

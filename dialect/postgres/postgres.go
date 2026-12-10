@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"strconv"
 	"strings"
+	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
 )
@@ -86,4 +87,39 @@ func (my Dialect) Comments(ctx context.Context, db *sql.DB) (catalog.Comments, e
  LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=d.objsubid
  WHERE d.classoid='pg_catalog.pg_class'::regclass AND n.nspname=current_schema()
  AND c.relkind IN ('r','p') AND (d.objsubid=0 OR (a.attnum>0 AND NOT a.attisdropped))`)
+}
+
+func (my Dialect) JSONScalar(column catalog.Column, expr string) string {
+	switch column.Type {
+	case "date", "timestamp":
+		return "(" + expr + "::timestamp AT TIME ZONE 'UTC')"
+	}
+	return expr
+}
+func (my Dialect) JSONRow(values []string) string {
+	for i, value := range values {
+		values[i] = "to_json(" + value + ")"
+	}
+	return "array_to_json(ARRAY[" + strings.Join(values, ",") + "])"
+}
+func (my Dialect) JSONValue(expr string) string { return expr }
+func (my Dialect) JSONList(page string) string {
+	return "(SELECT COALESCE(json_agg(_value ORDER BY _key),'[]') FROM (" + page + ") _page)"
+}
+
+func (my Dialect) DateProbe(string, catalog.Column) string { return "" }
+func (my Dialect) DecodeDate(kind string, v, probe any) any {
+	if kind == "date" || kind == "timestamp" || kind == "timestamptz" {
+		if text, ok := v.(string); ok {
+			if t, err := time.Parse(time.RFC3339Nano, text); err == nil {
+				if kind == "timestamptz" {
+					t = t.In(time.Local)
+				} else {
+					t = t.UTC()
+				}
+				return t.Format(time.RFC3339Nano)
+			}
+		}
+	}
+	return v
 }

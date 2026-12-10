@@ -104,7 +104,7 @@ func TestSQLCountBound(t *testing.T) {
 	for _, n := range []int{1, 50, 100} {
 		counter := &counting{Runner: db}
 		success(t, e.ExecuteOn(ctx, counter, `query($n:Int!){listProduct(first:$n){name maker{name}}}`, "", map[string]any{"n": n}))
-		if counter.queries.Load() != 2 {
+		if counter.queries.Load() != 1 {
 			t.Fatalf("%d rows needed %d SQL queries", n, counter.queries.Load())
 		}
 	}
@@ -362,4 +362,59 @@ func TestParallelBuildAndIntrospection(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestNestedTransactionAndRevision(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, "CREATE TABLE brands(id INTEGER PRIMARY KEY,name TEXT)")
+	exec(t, db, "CREATE TABLE products(id INTEGER PRIMARY KEY,brand_id INTEGER REFERENCES brands(id))")
+	exec(t, db, "INSERT INTO brands VALUES(1,'initial')")
+	exec(t, db, "INSERT INTO products VALUES(1,1),(2,1)")
+	cfg := engine.Config{Policy: policy, Revision: func(context.Context, engine.Runner, string, string) (string, error) { return "fixed-root", nil }}
+	loads := 0
+	cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "brands", Loaders: map[string]engine.Loader{
+		"label": {Key: "id", Load: func(ctx context.Context, r engine.Runner, keys []string) (map[string]any, error) {
+			loads++
+			if len(keys) != 1 || keys[0] != "1" {
+				t.Fatalf("unexpected loader keys %v", keys)
+			}
+			return map[string]any{"1": "loaded"}, nil
+		}},
+	}}}}
+	e := setup(t, db, sqlite.Dialect{}, &cfg)
+	ctx := context.WithValue(t.Context(), identity{}, "A")
+	const query = "{listProduct{brand{name label}}}"
+	check := func(result *gql.Result, want string) {
+		t.Helper()
+		rows := success(t, result)["listProduct"].([]any)
+		if len(rows) != 2 {
+			t.Fatalf("rows=%v", rows)
+		}
+		for _, r := range rows {
+			brand := r.(map[string]any)["brand"].(map[string]any)
+			if brand["name"] != want || brand["label"] != "loaded" {
+				t.Fatal(brand)
+			}
+		}
+	}
+	check(e.Execute(ctx, query, "", nil), "initial")
+	exec(t, db, "UPDATE brands SET name='committed'")
+	check(e.Execute(ctx, query, "", nil), "committed")
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE brands SET name='pending'"); err != nil {
+		t.Fatal(err)
+	}
+	counter := &counting{Runner: tx}
+	check(e.ExecuteOn(ctx, counter, query, "", nil), "pending")
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	check(e.Execute(ctx, query, "", nil), "committed")
+	if loads != 4 || counter.queries.Load() != 1 {
+		t.Fatalf("loader calls=%d transaction queries=%d", loads, counter.queries.Load())
+	}
 }

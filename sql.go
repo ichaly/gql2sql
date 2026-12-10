@@ -102,6 +102,17 @@ func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statemen
 	if len(projection) == 0 {
 		projection[m.key] = true
 	}
+	nested := false
+	for f := range selected {
+		if m.links[f].target != nil || m.many[f].target != nil {
+			nested = true
+			projection[m.key] = true
+			if order != "" {
+				projection[order[1:]] = true
+			}
+			break
+		}
+	}
 	columns := slices.Sorted(maps.Keys(projection))
 	quoted := make([]string, len(columns))
 	for i, f := range columns {
@@ -111,41 +122,30 @@ func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statemen
 	if offset > 0 {
 		query += " OFFSET " + s.bind(offset)
 	}
+	if nested {
+		return my.readNested(p, m, run, s, query, orderBy, columns, selected)
+	}
 	records, err := my.fetch(p.Context, run, m, grant, query, s.args, columns)
 	if err != nil {
 		return nil, err
 	}
-	return my.expand(p, m, run, records, selected)
-}
-func (my *Engine) expand(p gql.ResolveParams, m *model, run execution, records []map[string]any, selected map[string][]*ast.Field) ([]map[string]any, error) {
-	// Attach fields to private copies, preserving immutable cached rows.
-	copied := false
-	for f, nodes := range selected {
-		loader, custom := m.Loaders[f]
-		rel, related := m.links[f]
-		many, collection := m.many[f]
-		if len(records) == 0 || (!custom && !related && !collection) {
+	for f := range selected {
+		if m.Loaders[f].Load == nil {
 			continue
 		}
-		if !copied {
-			records = slices.Clone(records)
-			for i, row := range records {
-				records[i] = maps.Clone(row)
-			}
-			copied = true
+		records = slices.Clone(records)
+		for i, r := range records {
+			records[i] = maps.Clone(r)
 		}
-		if related || collection {
-			child := p
-			child.Info.FieldASTs = nodes
-			var err error
-			if collection {
-				err = my.loadMany(child, run, records, m, f, many)
-			} else {
-				err = my.join(child, run, records, f, rel)
-			}
-			if err != nil {
-				return nil, err
-			}
+		break
+	}
+	return records, my.loadFields(p, m, run, records, selected)
+}
+
+func (my *Engine) loadFields(p gql.ResolveParams, m *model, run execution, records []map[string]any, selected map[string][]*ast.Field) error {
+	for f := range selected {
+		loader, custom := m.Loaders[f]
+		if !custom || len(records) == 0 {
 			continue
 		}
 		keys := map[string]bool{}
@@ -156,7 +156,7 @@ func (my *Engine) expand(p gql.ResolveParams, m *model, run execution, records [
 		}
 		values, err := loader.Load(p.Context, run.runner, slices.Sorted(maps.Keys(keys)))
 		if err != nil {
-			return nil, my.failed(p.Context, err)
+			return my.failed(p.Context, err)
 		}
 		for _, row := range records {
 			if v := row[loader.Key]; v != nil {
@@ -169,11 +169,10 @@ func (my *Engine) expand(p gql.ResolveParams, m *model, run execution, records [
 			}
 		}
 	}
-	return records, nil
+	return nil
 }
 
-// fetch shares raw projections only; relations and external fields are completed
-// after a cache hit, using their own current permissions and dependencies.
+// Only single-resource projections are cached against their resource revision.
 func (my *Engine) fetch(ctx context.Context, run execution, m *model, grant Grant, query string, args []any, columns []string) ([]map[string]any, error) {
 	var key [sha256.Size]byte
 	cache := false
@@ -221,7 +220,7 @@ func cacheable(rows []map[string]any) bool {
 	}
 	return true
 }
-func readRows(ctx context.Context, db Runner, query string, args []any, columns []string) ([]map[string]any, error) {
+func readRows(ctx context.Context, db Runner, query string, args []any, columns []string, extraDest ...any) ([]map[string]any, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -233,6 +232,7 @@ func readRows(ctx context.Context, db Runner, query string, args []any, columns 
 	for i := range values {
 		dest[i] = &values[i]
 	}
+	dest = append(dest, extraDest...)
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err

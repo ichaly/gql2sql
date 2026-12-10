@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -56,12 +57,18 @@ func TestMany(t *testing.T) {
 			counter := &counting{Runner: db}
 			data := success(t, e.ExecuteOn(t.Context(), counter, `query Page($n:Int!){listMember{badges(first:$n){label}}}`, "Page", map[string]any{"n": 1}))
 			rows := data["listMember"].([]any)
-			if fmt.Sprint(rows) != "[map[badges:[map[label:one]]] map[badges:[map[label:two]]] map[badges:[]]]" || counter.queries.Load() != 2 {
+			if fmt.Sprint(rows) != "[map[badges:[map[label:one]]] map[badges:[map[label:two]]] map[badges:[]]]" || counter.queries.Load() != 1 {
 				t.Fatalf("SQL=%d rows=%v", counter.queries.Load(), rows)
 			}
-			data = success(t, e.Execute(t.Context(), `{getMember(id:1){a:badges(first:1){label} b:badges(after:1){id members{id}}}}`, "", nil))
-			if fmt.Sprint(data["getMember"]) != "map[a:[map[label:one]] b:[map[id:2 members:[map[id:1] map[id:2]]]]]" {
+			counter.queries.Store(0)
+			data = success(t, e.ExecuteOn(t.Context(), counter, `{getMember(id:1){a:badges(first:1){label} b:badges(after:1){id members{id}}}}`, "", nil))
+			if fmt.Sprint(data["getMember"]) != "map[a:[map[label:one]] b:[map[id:2 members:[map[id:1] map[id:2]]]]]" || counter.queries.Load() != 1 {
 				t.Fatal(data)
+			}
+			counter.queries.Store(0)
+			data = success(t, e.ExecuteOn(t.Context(), counter, `{listMember(order:DESC_id, first:1, offset:1){badges(first:1){members(first:1){badges(first:1){label}}}}}`, "", nil))
+			if fmt.Sprint(data["listMember"]) != "[map[badges:[map[members:[map[badges:[map[label:one]]]]]]]]" || counter.queries.Load() != 1 {
+				t.Fatalf("nested collections: SQL=%d data=%v", counter.queries.Load(), data)
 			}
 			for _, deny = range []string{"Member", "MemberBadge", "Badge"} {
 				if len(e.Execute(t.Context(), "{listMember{badges{id}}}", "", nil).Errors) == 0 {
@@ -83,7 +90,7 @@ func TestMany(t *testing.T) {
 			manual := setup(t, db, d.dialect, &cfg)
 			counter.queries.Store(0)
 			data = success(t, manual.ExecuteOn(t.Context(), counter, "{getMember(id:1){badges{id}}}", "", nil))
-			if fmt.Sprint(data["getMember"]) != "map[badges:[map[id:1]]]" || counter.queries.Load() != 2 {
+			if fmt.Sprint(data["getMember"]) != "map[badges:[map[id:1]]]" || counter.queries.Load() != 1 {
 				t.Fatal(data, counter.queries.Load())
 			}
 			cfg.Many = nil
@@ -132,7 +139,7 @@ func TestManyQueryCount(t *testing.T) {
 	for _, n := range []int{1, 50, 100} {
 		c.queries.Store(0)
 		data := success(t, e.ExecuteOn(ctx, c, `query($n:Int!){listUser(first:$n){roles{id}}}`, "", map[string]any{"n": n}))
-		if len(data["listUser"].([]any)) != n || c.queries.Load() != 2 {
+		if len(data["listUser"].([]any)) != n || c.queries.Load() != 1 {
 			t.Fatal(n, c.queries.Load())
 		}
 	}
@@ -155,5 +162,54 @@ func TestPartialUniqueDoesNotDeclareMembership(t *testing.T) {
 	cfg := engine.Config{Policy: policy}
 	if r := setup(t, db, sqlite.Dialect{}, &cfg).Execute(ctx, "{listUser{roles{id}}}", "", nil); len(r.Errors) == 0 {
 		t.Fatal("partial unique index exposed a collection")
+	}
+}
+
+// Compare the nested wire representation with the same driver's direct scalar
+// reads, including values which cannot round-trip through a float64.
+func TestNestedScalarProjection(t *testing.T) {
+	for _, d := range []struct {
+		driver, env, options string
+		dialect              catalog.Dialect
+	}{
+		{"sqlite3", "", "", sqlite.Dialect{}},
+		{"sqlite3", "", "_loc=America%2FNew_York", sqlite.Dialect{}},
+		{"mysql", "GQL2SQL_TEST_MYSQL", "", mysql.Dialect{}},
+		{"mysql", "GQL2SQL_TEST_MYSQL", "parseTime=true&loc=America%2FNew_York", mysql.Dialect{}},
+		{"pgx", "GQL2SQL_TEST_POSTGRES", "", postgres.Dialect{}},
+	} {
+		t.Run(d.driver, func(t *testing.T) {
+			dsn := os.Getenv(d.env)
+			if d.env != "" && dsn == "" {
+				t.Skip(d.env)
+			}
+			if d.env == "" {
+				dsn = ":memory:"
+			}
+			if d.options != "" {
+				sep := "?"
+				if strings.Contains(dsn, "?") {
+					sep = "&"
+				}
+				dsn += sep + d.options
+			}
+			db := database(t, d.driver, dsn)
+			db.SetMaxOpenConns(1)
+			exec(t, db, "CREATE TABLE samples(id BIGINT PRIMARY KEY, quantity SMALLINT, amount DECIMAL(20,4), active BOOLEAN, day DATE, moment TIMESTAMP, label VARCHAR(20))")
+			t.Cleanup(func() { exec(t, db, "DROP TABLE samples") })
+			exec(t, db, "CREATE TABLE entries(id INTEGER PRIMARY KEY,sample_id BIGINT, FOREIGN KEY(sample_id) REFERENCES samples(id))")
+			t.Cleanup(func() { exec(t, db, "DROP TABLE entries") })
+			exec(t, db, "INSERT INTO samples VALUES(9007199254740993,7,100.1200,TRUE,'2020-02-03','2020-02-03 04:05:06',NULL)")
+			exec(t, db, "INSERT INTO entries VALUES(1,9007199254740993),(2,NULL)")
+			ctx := context.WithValue(t.Context(), identity{}, "A")
+			e := setup(t, db, d.dialect, &engine.Config{Policy: policy})
+			const fields = "id quantity amount active day moment label"
+			want := success(t, e.Execute(ctx, "{listSample{"+fields+"}}", "", nil))["listSample"].([]any)[0]
+			counter := &counting{Runner: db}
+			got := success(t, e.ExecuteOn(ctx, counter, "{listEntry{sample{"+fields+"}}}", "", nil))["listEntry"].([]any)
+			if !reflect.DeepEqual(want, got[0].(map[string]any)["sample"]) || got[1].(map[string]any)["sample"] != nil || counter.queries.Load() != 1 {
+				t.Fatalf("direct=%v nested=%v queries=%d", want, got, counter.queries.Load())
+			}
+		})
 	}
 }

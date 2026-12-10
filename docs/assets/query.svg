@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="850" height="448" viewBox="0 0 850 448" role="img" aria-labelledby="title desc">
   <title id="title">一页商品的查询流程</title>
-  <desc id="desc">启动时发现表并生成共享 schema。请求时先选择字段并鉴权，再读取商品页，分别批量加载分类和标签。</desc>
+  <desc id="desc">启动时发现表并生成共享 schema。请求时先选择字段并鉴权，再将商品页、分类和标签编译为一条 SQL。</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
       <path d="M1 1 L7 4 L1 7" fill="none" stroke="#526579" stroke-width="1.4"/>
@@ -44,12 +44,12 @@
     <text class="detail" x="124" y="316">含关联需要的键</text>
     <text class="label" x="324" y="290">检查权限</text>
     <text class="detail" x="324" y="316">字段、租户、行</text>
-    <text class="label" x="506" y="290">读取商品页</text>
+    <text class="label" x="506" y="290">编译商品页</text>
     <text class="detail" x="506" y="316">条件与分页</text>
-    <text class="label" x="718" y="256">批量读取分类</text>
-    <text class="detail" x="718" y="278">按本页分类键查询</text>
-    <text class="label" x="718" y="342">批量读取标签</text>
-    <text class="detail" x="718" y="364">联查中间表与标签表</text>
+    <text class="label" x="718" y="256">编译分类投影</text>
+    <text class="detail" x="718" y="278">按商品外键关联</text>
+    <text class="label" x="718" y="342">编译标签集合</text>
+    <text class="detail" x="718" y="364">逐父分页并聚合</text>
   </g>
-  <text class="detail" x="32" y="410">两种关联各自鉴权，按整页商品批量读取，再按键回填到每件商品。</text>
+  <text class="detail" x="32" y="410">整页商品与两种关联在同一条参数化 SQL 中读取。</text>
 </svg>

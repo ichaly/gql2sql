@@ -11,6 +11,7 @@ go test -run "^TestSQLiteIntegerPrecision$" -v .
 | 接口 | 返回信息 | 引擎用途 |
 |---|---|---|
 | `catalog.Dialect` | 列名、标准化类型、是否必填、有默认值、主键、生成列，以及标识符引用和绑定参数语法 | 构建资源、输入类型、生成 SQL |
+| `catalog.NestedSQL` | 行和集合的 JSON 编码、顺序聚合 | 自定义方言通过此接口支持同库嵌套投影；可用 `catalog.JSONDates` 适配驱动时间转换 |
 | `catalog.Tables` | 当前命名空间中的普通表 | 自动发现入口 |
 | `catalog.Relations` | 单列外键的来源列、目标表和目标列 | 生成对象关联 |
 | `catalog.UniqueKeys` | 无条件唯一索引的完整列集合 | 判断中间表的一对关联列是否唯一 |
