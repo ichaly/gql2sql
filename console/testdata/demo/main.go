@@ -29,7 +29,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
-	_, err = db.Exec("CREATE TABLE categories(id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE products(id INTEGER PRIMARY KEY,name TEXT,cost_price SMALLINT,category_id INTEGER);CREATE TABLE tags(id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE product_tags(product_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(product_id,tag_id)); INSERT INTO tags VALUES(1,'新品'); INSERT INTO product_tags VALUES(1,1); INSERT INTO categories VALUES(1,'文具'); INSERT INTO products VALUES(1,'铅笔',3,1)")
+	_, err = db.Exec("CREATE TABLE categories(id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE products(id INTEGER PRIMARY KEY,name TEXT,cost_price SMALLINT,category_id INTEGER,stock INTEGER NOT NULL DEFAULT 0);CREATE TABLE tags(id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE product_tags(product_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(product_id,tag_id)); INSERT INTO tags VALUES(1,'新品'); INSERT INTO product_tags VALUES(1,1); INSERT INTO categories VALUES(1,'文具'); INSERT INTO products(id,name,cost_price,category_id) VALUES(1,'铅笔',3,1)")
 	if err != nil {
 		log.Fatal(err)
 	}

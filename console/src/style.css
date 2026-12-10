@@ -44,14 +44,21 @@ body {
   font-family: ui-monospace, monospace;
 }
 .layout {
-  display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  display: flex;
   min-height: calc(100dvh - 68px);
 }
 .rail {
+  display: flex;
   padding: 28px 16px;
   background: #fbfdfc;
   border-right: 1px solid #d8e3df;
+}
+.rail-handle {
+  display: block;
+}
+.rail-handle:hover,
+.rail[data-dragging="true"] + .rail-handle {
+  box-shadow: 0 0 0 1px var(--ui-primary);
 }
 .nav-content button {
   width: 100%;
@@ -217,7 +224,8 @@ footer > span {
   .layout {
     display: block;
   }
-  .rail {
+  .rail,
+  .rail-handle {
     display: none;
   }
   .mobile-menu {

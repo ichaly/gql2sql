@@ -184,10 +184,21 @@ onMounted(() =>
         <span class="brand-caption">配置控制台</span>
         <UBadge color="neutral" variant="subtle" class="module">{{ moduleName }}</UBadge>
       </header>
-      <div class="layout">
-        <aside class="rail">
+      <UDashboardGroup
+        class="layout static inset-auto overflow-visible"
+        unit="px"
+        storage="local"
+        storage-key="gql2sql-console">
+        <UDashboardSidebar
+          id="tables"
+          class="rail min-h-0 max-w-[50%]"
+          :default-size="240"
+          :min-size="180"
+          :max-size="720"
+          resizable
+          :ui="{ body: 'p-0', handle: 'rail-handle' }">
           <ConsoleNav v-bind="navigation" @pick="pick" @navigate="navigate" />
-        </aside>
+        </UDashboardSidebar>
         <USlideover
           v-model:open="drawer"
           side="left"
@@ -341,7 +352,7 @@ onMounted(() =>
               @click="review()" />
           </footer>
         </main>
-      </div>
+      </UDashboardGroup>
     </div>
     <UModal
       :open="!!inspecting"

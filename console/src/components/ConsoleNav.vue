@@ -52,14 +52,15 @@ const nav = [
         variant="ghost"
         v-for="t in visible"
         :key="t.name"
+        :title="t.name"
         class="table-link"
-        icon="i-lucide-table"
+        icon="i-lucide-sheet"
         :ui="{ leadingIcon: 'size-6' }"
         :active="selected === t.name"
         active-color="primary"
         active-variant="soft"
         @click="emit('pick', t.name)">
-        {{ t.name }}
+        <span class="truncate">{{ t.name }}</span>
         <small v-if="exclude.includes(t.name)">隐藏</small>
       </UButton>
     </template>
