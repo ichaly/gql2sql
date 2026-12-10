@@ -118,9 +118,9 @@ test('子路径离线加载标志、图标和字段规则，支持多选及恢�
     await route.abort()
   })
   await page.goto('/tools/gql/console/resources/products')
-  await expect(page.locator('.brand img')).toBeVisible()
+  await expect(page.getByRole('img', { name: 'GQL2SQL' })).toBeVisible()
   expect(
-    await page.locator('.brand img').evaluate((img) => (img as HTMLImageElement).naturalWidth),
+    await page.getByRole('img', { name: 'GQL2SQL' }).evaluate((img) => (img as HTMLImageElement).naturalWidth),
   ).toBeGreaterThan(0)
   await expect(page.locator('nav button svg').first()).toBeVisible()
   await page.getByRole('tab', { name: '规则', exact: true }).click()

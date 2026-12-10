@@ -76,7 +76,7 @@ go.work.sum
 /console/test-results/
 /console/playwright-report/
 
-!/console/src/logo.webp
+!/console/src/logo.svg
 /console/components.d.ts
 /console/auto-imports.d.ts
 

@@ -5,7 +5,7 @@ import type { Config, Resource, Table, State, Version } from './api'
 import FieldIcon from './components/FieldIcon.vue'
 import ConsoleNav from './components/ConsoleNav.vue'
 import { zh_cn } from '@nuxt/ui/locale'
-import logo from './logo.webp'
+import logo from './logo.svg?no-inline'
 
 import { useRouter, useRoute } from 'vue-router'
 const Relations = defineAsyncComponent(() => import('./components/Relations.vue'))
@@ -178,8 +178,7 @@ onMounted(() =>
     <div class="shell">
       <header>
         <div class="brand">
-          <img class="logo" :src="logo" alt="" />
-          gql2sql
+          <img class="brand-icon" :src="logo" alt="GQL2SQL" />
         </div>
         <span class="brand-caption">配置控制台</span>
         <UBadge color="neutral" variant="subtle" class="module">{{ moduleName }}</UBadge>
