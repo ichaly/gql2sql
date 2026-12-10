@@ -187,7 +187,7 @@ importers:
     dependencies:
       '@nuxt/ui':
         specifier: ^4.13.1
-        version: 4.13.1(9badbbef61b7df838e7b7ad3c3ad6d79)
+        version: 4.13.1(521ed35b0e4c2de7370e143e4e917ce7)
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5
@@ -198,24 +198,27 @@ importers:
         specifier: ^4.6.5
         version: 4.6.5(vue@3.5.47(typescript@5.9.3))
     devDependencies:
-      '@iconify-json/fluent':
-        specifier: ^1.2.0
-        version: 1.2.62
-      '@iconify-json/lucide':
-        specifier: ^1.2.165
-        version: 1.2.165
       '@playwright/test':
         specifier: 1.63.0
         version: 1.63.0
+      '@types/node':
+        specifier: ^22.20.7
+        version: 22.20.7
       '@vitejs/plugin-vue':
         specifier: ^6.0.0
-        version: 6.1.1(vite@8.4.2(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
+        version: 6.1.1(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
+      kubai-icons-static:
+        specifier: 0.23.1
+        version: 0.23.1
       typescript:
         specifier: ~5.9.0
         version: 5.9.3
+      unplugin-icons:
+        specifier: ^24.0.0
+        version: 24.0.0(@vue/compiler-sfc@3.5.47)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       vite:
         specifier: ^8.4.2
-        version: 8.4.2(jiti@2.7.0)
+        version: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
       vue-tsc:
         specifier: ^3.0.0
         version: 3.4.1(typescript@5.9.3)
@@ -225,6 +228,9 @@ packages:
   '@alloc/quick-lru@5.3.0':
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
     engines: {node: '>=10'}
+
+  '@antfu/install-pkg@1.1.0':
+    resolution: {integrity: sha512-MGQsmw10ZyI+EJo45CdSER4zEb+p31LpDAFp2Z3gkSd1yqVZGi0Ebx++YTEMonJy4oChEMLsxZ64j8FH6sSqtQ==}
 
   '@antfu/install-pkg@2.1.0':
     resolution: {integrity: sha512-sdg9NxU3zR4Mnawfbc/x6GB5Wf17WYud5qOuEuxXjaKpYpMkISSJEjItGebXJ2bQ4DIcly4NYH23mtkGJjvKUw==}
@@ -263,12 +269,6 @@ packages:
     resolution: {integrity: sha512-043dyEKD9TDSfz080YH2vobubgg+NIo/9Fw4RAl7sEMpD8Am1DNrrSTl/GpMBjyGHoD/FbJY2QLawY+HSQsEIA==}
     peerDependencies:
       vue: '>=3.3.0'
-
-  '@iconify-json/fluent@1.2.62':
-    resolution: {integrity: sha512-KCwk3D5pjLPjOWRkCKCndVNHqMVzgpBPQppumZu3vnrFKJ3eg1AVsWmNmF1w4zC7HzC1CMAByr/8Fzs5CYIoRA==}
-
-  '@iconify-json/lucide@1.2.165':
-    resolution: {integrity: sha512-S0nKm59gQlAkDFmda2PTUMWJG+QytmeEUULwhlGKTCxdm4Q8S9/bnNN9GF26GR253h/u5RUEWaYkR0WclW3AcA==}
 
   '@iconify/collections@1.0.775':
     resolution: {integrity: sha512-DGYnEMsnvW4/rjp5MvBrOpDML0Y6YwcRGaa7jTbE0DbK1E5611Oftxe3t9XOb5K5JwZ1zhD8kWhKQ7PJ6Ua+ow==}
@@ -887,6 +887,9 @@ packages:
   '@types/estree@1.0.11':
     resolution: {integrity: sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==}
 
+  '@types/node@22.20.7':
+    resolution: {integrity: sha512-F/Mcc4pD3YwXQCG50hb8BjB5RmrOere6hge7n2XHf0V8tpkZOVEjwYv9Ql7n0MpMn8Bv7+q12P9w6UHsBm0Sfw==}
+
   '@types/web-bluetooth@0.0.20':
     resolution: {integrity: sha512-g9gZnnXVq7gM7v3tJCWV/qw7w+KeOlSHAhgF9RytFyifW6AF61hdT2ucrYhPq9hLs5JIryeupHV3qGk95dH9ow==}
 
@@ -1329,6 +1332,9 @@ packages:
   knitwork@1.3.0:
     resolution: {integrity: sha512-4LqMNoONzR43B1W0ek0fhXMsDNW/zxa1NdFAVMY+k28pgZLovR4G3PB5MrpTxCy1QaZCqNoiaKPr5w5qZHfSNw==}
 
+  kubai-icons-static@0.23.1:
+    resolution: {integrity: sha512-PSvklRbEny+JZnxa5tiecvicSexyhTXf2rqlmITW2sph+B0c6OFPNeOowjKbyF4eYCNKAog/LZoJdhJeiPsy5g==}
+
   lib0@0.2.120:
     resolution: {integrity: sha512-/a2eRImR8sZbmMVKe2we1/KukDQkuPyPf8yol6epvCu2PH6hurjcRI3mdGFFAi0uGoRJGyns99JquZgxwW1tQg==}
     engines: {node: '>=16'}
@@ -1721,6 +1727,9 @@ packages:
       unplugin:
         optional: true
 
+  undici-types@6.21.0:
+    resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
+
   undici@8.14.1:
     resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
@@ -1758,6 +1767,26 @@ packages:
       '@nuxt/kit':
         optional: true
       '@vueuse/core':
+        optional: true
+
+  unplugin-icons@24.0.0:
+    resolution: {integrity: sha512-wV6c7I0PtiIP8KIU7Z1Ukyc2uzgY9ind3RXNu7j63L9qTWDn7CzLnW9FD57DKbfGpWKQv3qyV2PCtBG8Y5Llcg==}
+    peerDependencies:
+      '@svgr/core': '>=7.0.0'
+      '@svgx/core': ^1.0.1
+      '@vue/compiler-sfc': ^3.0.2
+      '@vue/compiler-vapor': ^3.6.0-rc.5
+      svelte: ^3.0.0 || ^4.0.0 || ^5.0.0
+    peerDependenciesMeta:
+      '@svgr/core':
+        optional: true
+      '@svgx/core':
+        optional: true
+      '@vue/compiler-sfc':
+        optional: true
+      '@vue/compiler-vapor':
+        optional: true
+      svelte:
         optional: true
 
   unplugin-utils@0.3.2:
@@ -2001,6 +2030,11 @@ snapshots:
 
   '@alloc/quick-lru@5.3.0': {}
 
+  '@antfu/install-pkg@1.1.0':
+    dependencies:
+      package-manager-detector: 1.10.0
+      tinyexec: 1.5.1
+
   '@antfu/install-pkg@2.1.0':
     dependencies:
       package-manager-detector: 1.10.0
@@ -2039,14 +2073,6 @@ snapshots:
       '@floating-ui/dom': 1.8.0
       '@floating-ui/utils': 0.2.12
       vue: 3.5.47(typescript@5.9.3)
-
-  '@iconify-json/fluent@1.2.62':
-    dependencies:
-      '@iconify/types': 2.0.0
-
-  '@iconify-json/lucide@1.2.165':
-    dependencies:
-      '@iconify/types': 2.0.0
 
   '@iconify/collections@1.0.775':
     dependencies:
@@ -2092,22 +2118,22 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@nuxt/devtools-kit@4.3.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))))(vite@8.4.2(jiti@2.7.0))':
+  '@nuxt/devtools-kit@4.3.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))))(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))':
     dependencies:
-      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
       nostics: 1.4.0
       tinyexec: 1.5.1
-      vite: 8.4.2(jiti@2.7.0)
+      vite: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
 
-  '@nuxt/fonts@1.2.2(@babel/parser@7.29.18)(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(lightningcss@1.33.0)(magic-string@1.4.5)(mlly@1.8.2)(postcss@8.5.34)(rolldown@1.4.0)(srvx@1.0.8)(vite@8.4.2(jiti@2.7.0))':
+  '@nuxt/fonts@1.2.2(@babel/parser@7.29.18)(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(lightningcss@1.33.0)(magic-string@1.4.5)(mlly@1.8.2)(postcss@8.5.34)(rolldown@1.4.0)(srvx@1.0.8)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))':
     dependencies:
-      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
       defu: 6.1.7
       devframe: 1.4.0(srvx@1.0.8)
       exsolve: 1.2.0
-      fontless: 1.4.0(devframe@1.4.0(srvx@1.0.8))(jiti@2.7.0)(lightningcss@1.33.0)(postcss@8.5.34)(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      fontless: 1.4.0(devframe@1.4.0(srvx@1.0.8))(jiti@2.7.0)(lightningcss@1.33.0)(postcss@8.5.34)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       h3: 1.15.11
-      magic-regexp: 0.11.3(@babel/parser@7.29.18)(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      magic-regexp: 0.11.3(@babel/parser@7.29.18)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       nypm: 0.6.12
       ofetch: 1.5.1
       pathe: 2.0.3
@@ -2115,7 +2141,7 @@ snapshots:
       tinyglobby: 0.2.17
       ufo: 1.6.4
       unifont: 1.0.3
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       unstorage: 1.17.6
     optionalDependencies:
       lightningcss: 1.33.0
@@ -2164,14 +2190,14 @@ snapshots:
       - vite
       - webpack
 
-  '@nuxt/icon@2.6.5(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))(vite@8.4.2(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))':
+  '@nuxt/icon@2.6.5(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))':
     dependencies:
       '@iconify/collections': 1.0.775
       '@iconify/types': 2.0.0
       '@iconify/utils': 3.1.8
       '@iconify/vue': 5.0.6(vue@3.5.47(typescript@5.9.3))
-      '@nuxt/devtools-kit': 4.3.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))))(vite@8.4.2(jiti@2.7.0))
-      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      '@nuxt/devtools-kit': 4.3.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))))(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
       consola: 3.4.2
       fnv1a-64: 0.1.2
       local-pkg: 2.0.0
@@ -2196,7 +2222,7 @@ snapshots:
       - vite
       - vue
 
-  '@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))':
+  '@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))':
     dependencies:
       consola: 3.4.2
       defu: 6.1.7
@@ -2215,7 +2241,7 @@ snapshots:
       std-env: 4.3.0
       tinyexec: 1.5.1
       tinyglobby: 0.2.17
-      unctx: 3.0.1(magic-string@1.4.5)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      unctx: 3.0.1(magic-string@1.4.5)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
       unrouting: 0.3.3
       verkit: 0.5.0
     optionalDependencies:
@@ -2237,20 +2263,20 @@ snapshots:
       pkg-types: 2.4.0
       std-env: 4.3.0
 
-  '@nuxt/ui@4.13.1(9badbbef61b7df838e7b7ad3c3ad6d79)':
+  '@nuxt/ui@4.13.1(521ed35b0e4c2de7370e143e4e917ce7)':
     dependencies:
       '@floating-ui/dom': 1.8.0
       '@iconify/vue': 5.0.6(vue@3.5.47(typescript@5.9.3))
       '@internationalized/date': 3.12.4
       '@internationalized/number': 3.6.10
-      '@nuxt/fonts': 1.2.2(@babel/parser@7.29.18)(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(lightningcss@1.33.0)(magic-string@1.4.5)(mlly@1.8.2)(postcss@8.5.34)(rolldown@1.4.0)(srvx@1.0.8)(vite@8.4.2(jiti@2.7.0))
-      '@nuxt/icon': 2.6.5(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))(vite@8.4.2(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
-      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      '@nuxt/fonts': 1.2.2(@babel/parser@7.29.18)(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(lightningcss@1.33.0)(magic-string@1.4.5)(mlly@1.8.2)(postcss@8.5.34)(rolldown@1.4.0)(srvx@1.0.8)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      '@nuxt/icon': 2.6.5(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
+      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
       '@nuxt/schema': 4.7.1
-      '@nuxtjs/color-mode': 4.2.0(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      '@nuxtjs/color-mode': 4.2.0(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
       '@standard-schema/spec': 1.1.0
       '@tailwindcss/postcss': 4.3.5
-      '@tailwindcss/vite': 4.3.5(vite@8.4.2(jiti@2.7.0))
+      '@tailwindcss/vite': 4.3.5(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       '@tanstack/vue-table': 8.21.3(vue@3.5.47(typescript@5.9.3))
       '@tanstack/vue-virtual': 3.13.58(vue@3.5.47(typescript@5.9.3))
       '@tiptap/core': 3.35.2(@tiptap/pm@3.35.2)
@@ -2270,7 +2296,7 @@ snapshots:
       '@tiptap/starter-kit': 3.35.2
       '@tiptap/suggestion': 3.35.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2)
       '@tiptap/vue-3': 3.35.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2)(vue@3.5.47(typescript@5.9.3))
-      '@unhead/vue': 3.5.5(@oxc-project/types@0.161.0)(lightningcss@1.33.0)(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
+      '@unhead/vue': 3.5.5(@oxc-project/types@0.161.0)(lightningcss@1.33.0)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
       '@vueuse/core': 14.4.0(vue@3.5.47(typescript@5.9.3))
       '@vueuse/integrations': 14.4.0(fuse.js@7.5.0)(vue@3.5.47(typescript@5.9.3))
       '@vueuse/shared': 14.4.0(vue@3.5.47(typescript@5.9.3))
@@ -2300,9 +2326,9 @@ snapshots:
       tinyglobby: 0.2.17
       typescript: 5.9.3
       ufo: 1.6.4
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
-      unplugin-auto-import: 21.1.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))))(@vueuse/core@14.4.0(vue@3.5.47(typescript@5.9.3)))(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
-      unplugin-vue-components: 32.1.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))))(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      unplugin-auto-import: 21.1.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))))(@vueuse/core@14.4.0(vue@3.5.47(typescript@5.9.3)))(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      unplugin-vue-components: 32.1.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))))(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
       vaul-vue: 0.4.1(reka-ui@2.11.0(vue@3.5.47(typescript@5.9.3)))(vue@3.5.47(typescript@5.9.3))
       vue-component-type-helpers: 3.4.1
     optionalDependencies:
@@ -2372,9 +2398,9 @@ snapshots:
       - vue
       - webpack
 
-  '@nuxtjs/color-mode@4.2.0(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))':
+  '@nuxtjs/color-mode@4.2.0(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))':
     dependencies:
-      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
       defu: 6.1.7
       exsolve: 1.2.0
       pathe: 2.0.3
@@ -2523,12 +2549,12 @@ snapshots:
       postcss: 8.5.34
       tailwindcss: 4.3.5
 
-  '@tailwindcss/vite@4.3.5(vite@8.4.2(jiti@2.7.0))':
+  '@tailwindcss/vite@4.3.5(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))':
     dependencies:
       '@tailwindcss/node': 4.3.5
       '@tailwindcss/oxide': 4.3.5
       tailwindcss: 4.3.5
-      vite: 8.4.2(jiti@2.7.0)
+      vite: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
 
   '@tanstack/table-core@8.21.3': {}
 
@@ -2774,20 +2800,24 @@ snapshots:
 
   '@types/estree@1.0.11': {}
 
+  '@types/node@22.20.7':
+    dependencies:
+      undici-types: 6.21.0
+
   '@types/web-bluetooth@0.0.20': {}
 
   '@types/web-bluetooth@0.0.21': {}
 
-  '@unhead/bundler@3.5.5(@oxc-project/types@0.161.0)(lightningcss@1.33.0)(rolldown@1.4.0)(unhead@3.5.5(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))(vite@8.4.2(jiti@2.7.0))':
+  '@unhead/bundler@3.5.5(@oxc-project/types@0.161.0)(lightningcss@1.33.0)(rolldown@1.4.0)(unhead@3.5.5(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))':
     dependencies:
       magic-string: 1.4.5
       oxc-walker: 1.1.1(@oxc-project/types@0.161.0)(rolldown@1.4.0)
-      unhead: 3.5.5(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      unhead: 3.5.5(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
     optionalDependencies:
       lightningcss: 1.33.0
       rolldown: 1.4.0
-      vite: 8.4.2(jiti@2.7.0)
+      vite: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
     transitivePeerDependencies:
       - '@farmfe/core'
       - '@oxc-project/types'
@@ -2797,14 +2827,14 @@ snapshots:
       - rollup
       - unloader
 
-  '@unhead/vue@3.5.5(@oxc-project/types@0.161.0)(lightningcss@1.33.0)(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))':
+  '@unhead/vue@3.5.5(@oxc-project/types@0.161.0)(lightningcss@1.33.0)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))':
     dependencies:
-      '@unhead/bundler': 3.5.5(@oxc-project/types@0.161.0)(lightningcss@1.33.0)(rolldown@1.4.0)(unhead@3.5.5(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))(vite@8.4.2(jiti@2.7.0))
-      unhead: 3.5.5(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      '@unhead/bundler': 3.5.5(@oxc-project/types@0.161.0)(lightningcss@1.33.0)(rolldown@1.4.0)(unhead@3.5.5(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      unhead: 3.5.5(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       vue: 3.5.47(typescript@5.9.3)
     optionalDependencies:
-      vite: 8.4.2(jiti@2.7.0)
+      vite: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
     transitivePeerDependencies:
       - '@farmfe/core'
       - '@oxc-project/types'
@@ -2820,10 +2850,10 @@ snapshots:
       - rollup
       - unloader
 
-  '@vitejs/plugin-vue@6.1.1(vite@8.4.2(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))':
+  '@vitejs/plugin-vue@6.1.1(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))':
     dependencies:
       '@rolldown/pluginutils': 1.1.1
-      vite: 8.4.2(jiti@2.7.0)
+      vite: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
       vue: 3.5.47(typescript@5.9.3)
 
   '@volar/language-core@2.4.33':
@@ -3078,13 +3108,13 @@ snapshots:
 
   fnv1a-64@0.1.2: {}
 
-  fontaine@1.1.0(postcss@8.5.34)(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)):
+  fontaine@1.1.0(postcss@8.5.34)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)):
     dependencies:
       '@capsizecss/unpack': 4.0.1
       css-tree: 3.2.1
       fontkitten: 1.0.3
       magic-string: 1.4.5
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
     optionalDependencies:
       postcss: 8.5.34
     transitivePeerDependencies:
@@ -3103,19 +3133,19 @@ snapshots:
     dependencies:
       tiny-inflate: 1.0.3
 
-  fontless@1.4.0(devframe@1.4.0(srvx@1.0.8))(jiti@2.7.0)(lightningcss@1.33.0)(postcss@8.5.34)(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)):
+  fontless@1.4.0(devframe@1.4.0(srvx@1.0.8))(jiti@2.7.0)(lightningcss@1.33.0)(postcss@8.5.34)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)):
     dependencies:
       css-tree: 3.2.1
       defu: 6.1.7
       exsolve: 1.2.0
-      fontaine: 1.1.0(postcss@8.5.34)(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      fontaine: 1.1.0(postcss@8.5.34)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       magic-string: 1.4.5
       unifont: 1.0.3
     optionalDependencies:
       devframe: 1.4.0(srvx@1.0.8)
       jiti: 2.7.0
       lightningcss: 1.33.0
-      vite: 8.4.2(jiti@2.7.0)
+      vite: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
     transitivePeerDependencies:
       - '@farmfe/core'
       - '@rsbuild/core'
@@ -3178,6 +3208,8 @@ snapshots:
   klona@2.0.6: {}
 
   knitwork@1.3.0: {}
+
+  kubai-icons-static@0.23.1: {}
 
   lib0@0.2.120:
     dependencies:
@@ -3248,12 +3280,12 @@ snapshots:
 
   lru-cache@11.5.4: {}
 
-  magic-regexp@0.11.3(@babel/parser@7.29.18)(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)):
+  magic-regexp@0.11.3(@babel/parser@7.29.18)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)):
     dependencies:
       magic-string: 1.4.5
       regexp-tree: 0.1.27
       type-level-regexp: 0.1.17
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
     optionalDependencies:
       '@babel/parser': 7.29.18
     transitivePeerDependencies:
@@ -3553,20 +3585,22 @@ snapshots:
 
   uncrypto@0.1.3: {}
 
-  unctx@3.0.1(magic-string@1.4.5)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))):
+  unctx@3.0.1(magic-string@1.4.5)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))):
     optionalDependencies:
       magic-string: 1.4.5
       rolldown: 1.4.0
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+
+  undici-types@6.21.0: {}
 
   undici@8.14.1: {}
 
-  unhead@3.5.5(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)):
+  unhead@3.5.5(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)):
     dependencies:
       hookable: 6.1.2
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
     optionalDependencies:
-      vite: 8.4.2(jiti@2.7.0)
+      vite: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
     transitivePeerDependencies:
       - '@farmfe/core'
       - '@rsbuild/core'
@@ -3585,7 +3619,7 @@ snapshots:
       std-env: 4.3.0
       undici: 8.14.1
 
-  unimport@6.5.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)):
+  unimport@6.5.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)):
     dependencies:
       acorn: 8.19.0
       escape-string-regexp: 5.0.0
@@ -3599,7 +3633,7 @@ snapshots:
       scule: 1.3.0
       strip-literal: 4.0.0
       tinyglobby: 0.2.17
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       unplugin-utils: 0.3.2
     optionalDependencies:
       rolldown: 1.4.0
@@ -3614,16 +3648,16 @@ snapshots:
       - vite
       - webpack
 
-  unplugin-auto-import@21.1.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))))(@vueuse/core@14.4.0(vue@3.5.47(typescript@5.9.3)))(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)):
+  unplugin-auto-import@21.1.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))))(@vueuse/core@14.4.0(vue@3.5.47(typescript@5.9.3)))(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)):
     dependencies:
       local-pkg: 1.2.1
       magic-string: 1.4.5
       picomatch: 4.0.7
-      unimport: 6.5.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
+      unimport: 6.5.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
       unplugin-utils: 0.3.2
     optionalDependencies:
-      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
       '@vueuse/core': 14.4.0(vue@3.5.47(typescript@5.9.3))
     transitivePeerDependencies:
       - '@farmfe/core'
@@ -3638,25 +3672,15 @@ snapshots:
       - vite
       - webpack
 
-  unplugin-utils@0.3.2:
+  unplugin-icons@24.0.0(@vue/compiler-sfc@3.5.47)(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)):
     dependencies:
-      pathe: 2.0.3
-      picomatch: 4.0.7
-
-  unplugin-vue-components@32.1.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))))(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3)):
-    dependencies:
-      chokidar: 5.0.0
+      '@antfu/install-pkg': 1.1.0
+      '@iconify/utils': 3.1.8
       local-pkg: 1.2.1
-      magic-string: 0.30.21
-      mlly: 1.8.2
       obug: 2.2.1
-      picomatch: 4.0.7
-      tinyglobby: 0.2.17
-      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0))
-      unplugin-utils: 0.3.2
-      vue: 3.5.47(typescript@5.9.3)
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
     optionalDependencies:
-      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)))
+      '@vue/compiler-sfc': 3.5.47
     transitivePeerDependencies:
       - '@farmfe/core'
       - '@rsbuild/core'
@@ -3669,7 +3693,38 @@ snapshots:
       - vite
       - webpack
 
-  unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(jiti@2.7.0)):
+  unplugin-utils@0.3.2:
+    dependencies:
+      pathe: 2.0.3
+      picomatch: 4.0.7
+
+  unplugin-vue-components@32.1.0(@nuxt/kit@4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))))(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3)):
+    dependencies:
+      chokidar: 5.0.0
+      local-pkg: 1.2.1
+      magic-string: 0.30.21
+      mlly: 1.8.2
+      obug: 2.2.1
+      picomatch: 4.0.7
+      tinyglobby: 0.2.17
+      unplugin: 3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0))
+      unplugin-utils: 0.3.2
+      vue: 3.5.47(typescript@5.9.3)
+    optionalDependencies:
+      '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)))
+    transitivePeerDependencies:
+      - '@farmfe/core'
+      - '@rsbuild/core'
+      - '@rspack/core'
+      - bun-types-no-globals
+      - esbuild
+      - rolldown
+      - rollup
+      - unloader
+      - vite
+      - webpack
+
+  unplugin@3.7.0(rolldown@1.4.0)(vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0)):
     dependencies:
       '@jridgewell/remapping': 2.3.5
       '@rolldown/pluginutils': 1.1.1
@@ -3677,7 +3732,7 @@ snapshots:
       webpack-virtual-modules: 0.6.2
     optionalDependencies:
       rolldown: 1.4.0
-      vite: 8.4.2(jiti@2.7.0)
+      vite: 8.4.2(@types/node@22.20.7)(jiti@2.7.0)
 
   unrouting@0.3.3:
     dependencies:
@@ -3705,7 +3760,7 @@ snapshots:
 
   verkit@0.5.0: {}
 
-  vite@8.4.2(jiti@2.7.0):
+  vite@8.4.2(@types/node@22.20.7)(jiti@2.7.0):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -3713,6 +3768,7 @@ snapshots:
       rolldown: 1.4.0
       tinyglobby: 0.2.17
     optionalDependencies:
+      '@types/node': 22.20.7
       fsevents: 2.3.3
       jiti: 2.7.0
       napi-windows-process-start-time: 0.1.0

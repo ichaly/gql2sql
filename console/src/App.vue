@@ -1,17 +1,24 @@
 <script setup lang="ts">
+import { NavigationIcon } from './icons'
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { load, history, snapshot, preview, mutate, moduleName } from './api'
 import type { Config, Resource, Table, State, Version } from './api'
+import FieldIcon from './FieldIcon.vue'
 import ConsoleNav from './ConsoleNav.vue'
 import { zh_cn } from '@nuxt/ui/locale'
 import logo from './logo.webp'
-import Relations from './Relations.vue'
 
 import { useRouter, useRoute } from 'vue-router'
+const Relations = defineAsyncComponent(() => import('./Relations.vue'))
 const Settings = defineAsyncComponent(() => import('./Settings.vue'))
 const ResourceRules = defineAsyncComponent(() => import('./ResourceRules.vue'))
 const router = useRouter(),
   route = useRoute()
+const resourceTabs = [
+  { label: '字段', value: '字段', slot: 'fields' },
+  { label: '关系', value: '关系', slot: 'relations' },
+  { label: '规则', value: '规则', slot: 'rules' },
+]
 const pages: Record<string, string> = {
   resources: '资源配置',
   settings: '引擎设置',
@@ -48,7 +55,7 @@ const fieldColumns = [
   { accessorKey: 'name', header: '字段名' },
   { accessorKey: 'type', header: '数据库类型' },
   { id: 'status', header: '当前状态' },
-  { id: 'hidden', header: '隐藏' },
+  { id: 'hidden', header: '隐藏', meta: { class: { th: 'w-16 px-3', td: 'px-3' } } },
 ]
 async function run(work: () => Promise<void>) {
   if (busy.value) return
@@ -179,10 +186,11 @@ onMounted(() =>
           <div class="mobile-menu">
             <UButton
               variant="soft"
-              icon="i-fluent-navigation-24-regular"
               label="导航与数据表"
               @click="drawer = !drawer"
-            />
+            >
+              <template #leading><NavigationIcon class="size-4" aria-hidden="true" /></template>
+            </UButton>
           </div>
           <div class="heading">
             <div>
@@ -194,86 +202,80 @@ onMounted(() =>
             </div>
           </div>
           <div v-if="error" role="alert" class="alert">
-            {{ error }} <button @click="run(reload)">重新载入</button>
+            {{ error }} <UButton variant="ghost" label="重新载入" @click="run(reload)" />
           </div>
           <p class="notice" role="status" v-if="notice">{{ notice }}</p>
           <template v-if="section === '资源配置' && current">
             <div class="panel">
-              <div class="tabs">
-                <button
-                  v-for="s in ['字段', '关系', '资源规则']"
-                  :class="{ on: tab === s }"
-                  @click="tab = s"
-                >
-                  {{ s }}
-                </button>
-              </div>
-              <template v-if="tab === '字段'"
-                ><div class="section-head">
-                  <h2>字段可见性</h2>
-                  <label class="check"
-                    ><input
-                      type="checkbox"
-                      :disabled="locked(selected)"
-                      :checked="hidden(selected) || locked(selected)"
-                      @change="toggle(selected)"
-                    />隐藏整表</label
-                  >
-                </div>
-                <UTable class="fields" :data="current.columns" :columns="fieldColumns">
-                  <template #name-cell="{ row }"
-                    ><code>{{ row.original.name }}</code>
-                    <UBadge v-if="row.original.primary" variant="subtle" size="sm"
-                      >主键</UBadge
-                    ></template
-                  >
-                  <template #type-cell="{ row }"
-                    ><code class="muted">{{ row.original.type }}</code></template
-                  >
-                  <template #status-cell="{ row }"
-                    ><UBadge
-                      :color="effective?.fields?.includes(row.original.name) ? 'primary' : 'neutral'"
-                      variant="subtle"
-                      >{{
-                        locked(selected + '.' + row.original.name)
-                          ? '宿主锁定'
-                          : effective?.fields?.includes(row.original.name)
-                            ? '已公开'
-                            : '未公开'
-                      }}</UBadge
-                    ></template
-                  >
-                  <template #hidden-cell="{ row }"
-                    ><UCheckbox
-                      :aria-label="'隐藏 ' + row.original.name"
-                      :model-value="
-                        !!(
-                          hidden(selected + '.' + row.original.name) ||
+              <UTabs v-model="tab" variant="link" :items="resourceTabs" :ui="{ trigger: 'flex-none', content: 'pt-3' }">
+                <template #fields>
+                  <div class="section-head">
+                    <h2>字段可见性</h2>
+                    <USwitch size="sm"
+                      label="隐藏整表"
+                      :disabled="!!locked(selected)"
+                      :model-value="!!(hidden(selected) || locked(selected))"
+                      @update:model-value="toggle(selected)"
+                    />
+                  </div>
+                  <UTable class="fields" :data="current.columns" :columns="fieldColumns">
+                    <template #name-cell="{ row }">
+                      <span class="inline-flex items-center gap-2">
+                        <FieldIcon :column="row.original" />
+                        <code>{{ row.original.name }}</code>
+                      </span>
+                    </template>
+                    <template #type-cell="{ row }"
+                      ><code class="muted">{{ row.original.type }}</code></template
+                    >
+                    <template #status-cell="{ row }"
+                      ><UBadge
+                        :color="effective?.fields?.includes(row.original.name) ? 'primary' : 'neutral'"
+                        variant="subtle"
+                        >{{
                           locked(selected + '.' + row.original.name)
-                        )
-                      "
-                      :disabled="!!(hidden(selected) || locked(selected + '.' + row.original.name))"
-                      @update:model-value="toggle(selected + '.' + row.original.name)"
-                  /></template>
-                </UTable>
-              </template>
-              <Relations
-                v-if="tab === '关系'"
-                :key="selected"
-                :config="doc"
-                :table="current"
-                :tables="tables"
-                :resource="resource"
-                @resource="patch"
-                @many="doc.many = $event"
-              />
-              <ResourceRules
-                v-if="tab === '资源规则'"
-                :current="current"
-                :resource="resource"
-                @patch="patch"
-              /></div
-          ></template>
+                            ? '宿主锁定'
+                            : effective?.fields?.includes(row.original.name)
+                              ? '已公开'
+                              : '未公开'
+                        }}</UBadge
+                      ></template
+                    >
+                    <template #hidden-cell="{ row }"
+                      ><USwitch size="sm"
+                        :aria-label="'隐藏 ' + row.original.name"
+                        :model-value="
+                          !!(
+                            hidden(selected + '.' + row.original.name) ||
+                            locked(selected + '.' + row.original.name)
+                          )
+                        "
+                        :disabled="!!(hidden(selected) || locked(selected + '.' + row.original.name))"
+                        @update:model-value="toggle(selected + '.' + row.original.name)"
+                    /></template>
+                  </UTable>
+                </template>
+                <template #relations>
+                  <Relations
+                    :key="selected"
+                    :config="doc"
+                    :table="current"
+                    :tables="tables"
+                    :resource="resource"
+                    @resource="patch"
+                    @many="doc.many = $event"
+                  />
+                </template>
+                <template #rules>
+                  <ResourceRules
+                    :current="current"
+                    :resource="resource"
+                    @patch="patch"
+                  />
+                </template>
+              </UTabs>
+            </div>
+          </template>
           <Settings
             v-if="section === '引擎设置' && state"
             :doc="doc"
@@ -290,8 +292,8 @@ onMounted(() =>
                 ><b>v{{ v.revision }}</b> · {{ v.kind === 'publish' ? '发布' : '草稿' }}<br /><small
                   >{{ v.actor }} · {{ v.createdAt }}</small
                 ></span
-              ><button @click="inspect(v.revision)">查看配置</button
-              ><UButton
+              ><UButton variant="ghost" label="查看配置" @click="inspect(v.revision)" />
+              <UButton
                 v-if="v.kind === 'publish'"
                 variant="ghost"
                 color="primary"

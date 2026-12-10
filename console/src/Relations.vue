@@ -74,9 +74,9 @@ function add() {
       <span
         ><b>{{ r.name }}</b> · {{ r.column }}
         <template v-if="'table' in r">→ {{ r.table }}</template></span
-      ><button @click="emit('resource', { [key]: resource?.[key]?.filter((_, j) => i !== j) })">
+      ><UButton variant="ghost" @click="emit('resource', { [key]: resource?.[key]?.filter((_, j) => i !== j) })">
         移除
-      </button>
+      </UButton>
     </div>
   </template>
   <div
@@ -85,7 +85,7 @@ function add() {
     class="entry"
   >
     <span>{{ r.from.table }} ↔ {{ r.to.table }} · {{ r.table }}</span
-    ><button
+    ><UButton variant="ghost"
       @click="
         emit(
           'many',
@@ -94,49 +94,36 @@ function add() {
       "
     >
       移除
-    </button>
+    </UButton>
   </div>
   <form class="form-grid" @submit.prevent="add">
-    <label
-      >关系类型<select v-model="mode" @change="column = ''">
-        <option v-for="s in ['对象关联', '多对多', '外键别名', '跨模块引用']">{{ s }}</option>
-      </select></label
-    >
-    <label>公开字段名<input v-model="name" required pattern="[A-Za-z][A-Za-z0-9_]*" /></label>
-    <label v-if="mode === '多对多'"
-      >中间表<select v-model="bridge" required @change="column = dst = ''">
-        <option value="">请选择</option>
-        <option v-for="n in names">{{ n }}</option>
-      </select></label
-    >
-    <label
-      >{{ mode === '多对多' ? '中间表来源列' : '来源列'
-      }}<select v-model="column" required>
-        <option value="">请选择</option>
-        <option v-for="c in cols">{{ c }}</option>
-      </select></label
-    >
-    <label v-if="mode === '对象关联' || mode === '多对多'"
-      >目标表<select v-model="target" required>
-        <option value="">请选择</option>
-        <option v-for="n in names">{{ n }}</option>
-      </select></label
-    >
+    <label>关系类型
+      <USelect v-model="mode" aria-label="关系类型" :items="['对象关联', '多对多', '外键别名', '跨模块引用']" @update:model-value="column = ''" />
+    </label>
+    <label>公开字段名<UInput v-model="name" required pattern="[A-Za-z][A-Za-z0-9_]*" /></label>
+    <label v-if="mode === '多对多'">中间表
+      <USelect v-model="bridge" aria-label="中间表" placeholder="请选择" :items="names" required @update:model-value="column = dst = ''" />
+    </label>
+    <label>{{ mode === '多对多' ? '中间表来源列' : '来源列' }}
+      <USelect v-model="column" :aria-label="mode === '多对多' ? '中间表来源列' : '来源列'" placeholder="请选择" :items="cols" required />
+    </label>
+    <label v-if="mode === '对象关联' || mode === '多对多'">目标表
+      <USelect v-model="target" aria-label="目标表" placeholder="请选择" :items="names" required />
+    </label>
     <template v-if="mode === '多对多'">
-      <label
-        >中间表目标列<select v-model="dst" required>
-          <option value="">请选择</option>
-          <option v-for="c in cols.filter((c) => c !== column)">{{ c }}</option>
-        </select></label
-      >
-      <label>反向字段名<input v-model="reverse" /></label
-      ><label>集合写入动作（可选）<input v-model="set" /></label
-      ><label
-        >中间表租户列<select v-model="tenant">
-          <option value="">自动</option>
-          <option v-for="c in cols">{{ c }}</option>
-        </select></label
-      >
+      <label>中间表目标列
+        <USelect v-model="dst" aria-label="中间表目标列" placeholder="请选择" :items="cols.filter(c => c !== column)" required />
+      </label>
+      <label>反向字段名<UInput v-model="reverse" /></label>
+      <label>集合写入动作（可选）<UInput v-model="set" /></label>
+      <label>中间表租户列
+        <USelect
+          aria-label="中间表租户列"
+          :model-value="tenant || 0"
+          :items="[{ label: '自动', value: 0 }, ...cols.map(c => ({ label: c, value: c }))]"
+          @update:model-value="tenant = typeof $event === 'string' ? $event : ''"
+        />
+      </label>
     </template>
     <div class="actions">
       <UButton type="submit" variant="outline" color="primary" label="添加关系" />

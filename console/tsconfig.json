@@ -11,10 +11,12 @@
     "strict": true,
     "skipLibCheck": true,
     "types": [
-      "vite/client"
+      "vite/client",
+      "unplugin-icons/types/vue"
     ]
   },
   "include": [
+    "vite.config.ts",
     "src/**/*",
     "components.d.ts"
   ]

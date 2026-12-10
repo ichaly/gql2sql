@@ -83,3 +83,5 @@ go.work.sum
 !/console/.npmrc
 !/console/pnpm-lock.yaml
 !/console/pnpm-workspace.yaml
+
+!/console/src/icons/*.svg

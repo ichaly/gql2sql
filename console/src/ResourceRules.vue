@@ -14,34 +14,27 @@ const caps: Record<Lists, string> = {
 <template>
   <div class="form-grid">
     <label
-      >资源名称<input
-        :value="resource?.name"
+      >资源名称<UInput
+        :model-value="resource?.name"
         placeholder="自动命名"
         @change="emit('patch', { name: ($event.target as HTMLInputElement).value })"
     /></label>
-    <label
-      >租户列<select
-        :value="resource?.tenant ?? ''"
-        @change="emit('patch', { tenant: ($event.target as HTMLSelectElement).value })"
-      >
-        <option value="">跟随推断</option>
-        <option v-for="c in current.columns">{{ c.name }}</option>
-      </select></label
-    >
-    <label v-for="(label, k) in caps" :key="k"
-      >{{ label
-      }}<select
+    <label>租户列
+      <USelect
+        aria-label="租户列"
+        :model-value="resource?.tenant || 0"
+        :items="[{ label: '跟随推断', value: 0 }, ...current.columns.map(c => ({ label: c.name, value: c.name }))]"
+        @update:model-value="emit('patch', { tenant: typeof $event === 'string' ? $event : '' })"
+      />
+    </label>
+    <label v-for="(label, k) in caps" :key="k">
+      {{ label }}
+      <USelect
         :aria-label="label + '模式'"
-        :value="Array.isArray(resource?.[k]) ? 'custom' : 'auto'"
-        @change="
-          emit('patch', {
-            [k]: ($event.target as HTMLSelectElement).value === 'auto' ? undefined : [],
-          })
-        "
-      >
-        <option value="auto">继承</option>
-        <option value="custom">指定范围</option>
-      </select>
+        :model-value="Array.isArray(resource?.[k]) ? 'custom' : 'auto'"
+        :items="[{ label: '继承', value: 'auto' }, { label: '指定范围', value: 'custom' }]"
+        @update:model-value="emit('patch', { [k]: $event === 'auto' ? undefined : [] })"
+      />
       <USelectMenu
         v-if="Array.isArray(resource?.[k])"
         :aria-label="label + '选项'"

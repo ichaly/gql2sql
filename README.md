@@ -31,7 +31,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [PostgreSQL](docs/postgres.md) · [MySQL](docs/mysql.md) · [SQLite](docs/sqlite.md) | 各数据库的连接、发现范围、类型及触发器差异 |
 | [CRUD、分页与自省](docs/operations.md) | 根操作、输入与返回值、游标、按键批量取数 |
 | [统计](docs/stats.md) | 等值过滤、分组、计数、求和与空值 |
-| [可视化配置控制台](docs/console.md) | Go 挂载、桌面与移动端配置、预览发布、版本恢复和浏览器测试 |
+| [可视化配置控制台](docs/console.md) | Go 挂载、桌面与移动端配置、预览发布、版本恢复、浏览器测试及 [AI 图标补画约定](docs/console.md#用-kubai-skill-补画) |
 | [配置存储与 GraphQL 管理接口](docs/config-storage.md) | 单表版本历史、草稿发布、自动迁移和管理操作契约 |
 | [关系配置管理接口](docs/admin.md) | 为前后端分离的管理端提供表与列清单、关系 JSON、版本检查和单实例热加载 |
 | [本地对象关联](docs/relations.md) · [中间表多对多](docs/many.md) | 有无外键的配置、双向字段、批量读取与分页 |

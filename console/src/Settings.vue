@@ -8,10 +8,8 @@ const from = ref(''),
   to = ref(''),
   clientDoc = ref('')
 const importError = ref('')
-async function importFile(event: Event) {
-  const el = event.target as HTMLInputElement
+async function importFile(f: File | null | undefined) {
   try {
-    const f = el.files?.[0]
     if (!f) return
     if (f.size > 1048576) throw new Error('配置文件超过 1 MiB')
     const value = JSON.parse(await f.text())
@@ -36,8 +34,6 @@ async function importFile(event: Event) {
     importError.value = ''
   } catch (e) {
     importError.value = (e as Error).message
-  } finally {
-    el.value = ''
   }
 }
 function addDocument() {
@@ -68,19 +64,14 @@ function link() {
   <section class="panel">
     <h2>模块配置</h2>
     <div class="form-grid">
-      <label
-        >表发现模式<select
-          :value="Array.isArray(doc.tables) ? 'select' : 'auto'"
-          @change="
-            emit('patch', {
-              tables: ($event.target as HTMLSelectElement).value === 'auto' ? undefined : [],
-            })
-          "
-        >
-          <option value="auto">自动发现</option>
-          <option value="select">指定表清单</option>
-        </select></label
-      >
+      <label>表发现模式
+        <USelect
+          aria-label="表发现模式"
+          :model-value="Array.isArray(doc.tables) ? 'select' : 'auto'"
+          :items="[{ label: '自动发现', value: 'auto' }, { label: '指定表清单', value: 'select' }]"
+          @update:model-value="emit('patch', { tables: $event === 'auto' ? undefined : [] })"
+        />
+      </label>
       <label v-if="Array.isArray(doc.tables)"
         >表清单<USelectMenu
           multiple
@@ -89,10 +80,10 @@ function link() {
           @update:model-value="emit('patch', { tables: $event })"
       /></label>
       <label
-        >订阅刷新间隔（毫秒）<input
+        >订阅刷新间隔（毫秒）<UInput
           type="number"
           min="0"
-          :value="doc.refreshMs"
+          :model-value="doc.refreshMs"
           placeholder="继承"
           @change="
             emit('patch', {
@@ -110,15 +101,15 @@ function link() {
           ['errorSink', '错误接收器', 'errors'],
         ] as const"
         :key="b[0]"
-        >{{ b[1]
-        }}<select
-          :value="doc[b[0]] ?? ''"
-          @change="emit('patch', { [b[0]]: ($event.target as HTMLSelectElement).value })"
-        >
-          <option value="">继承</option>
-          <option v-for="v in bindings[b[2]]">{{ v }}</option>
-        </select></label
       >
+        {{ b[1] }}
+        <USelect
+          :aria-label="b[1]"
+          :model-value="doc[b[0]] || 0"
+          :items="[{ label: '继承', value: 0 }, ...(bindings[b[2]] ?? []).map(v => ({ label: v, value: v }))]"
+          @update:model-value="emit('patch', { [b[0]]: typeof $event === 'string' ? $event : '' })"
+        />
+      </label>
       <label
         >业务动作绑定<USelectMenu
           multiple
@@ -130,12 +121,12 @@ function link() {
     <h3>注册的 GraphQL 文档</h3>
     <div class="entry" v-for="(d, i) in doc.documents">
       <code>{{ d }}</code
-      ><button @click="emit('patch', { documents: doc.documents?.filter((_, j) => i !== j) })">
+      ><UButton variant="ghost" @click="emit('patch', { documents: doc.documents?.filter((_, j) => i !== j) })">
         移除
-      </button>
+      </UButton>
     </div>
     <form @submit.prevent="addDocument">
-      <textarea v-model="clientDoc" required placeholder="query { … }" aria-label="注册文档" />
+      <UTextarea class="w-full font-mono" :rows="3" v-model="clientDoc" required placeholder="query { … }" aria-label="注册文档" />
       <div class="actions">
         <UButton variant="outline" color="primary" type="submit" label="添加文档" />
       </div>
@@ -153,7 +144,7 @@ function link() {
     /></label>
     <div class="entry" v-for="(r, i) in gateway.relations">
       <span>{{ r.from }} → {{ r.to }}</span
-      ><button
+      ><UButton variant="ghost"
         @click="
           emit('patch', {
             gateway: { ...gateway, relations: gateway.relations?.filter((_, j) => j !== i) },
@@ -161,11 +152,11 @@ function link() {
         "
       >
         移除
-      </button>
+      </UButton>
     </div>
     <form v-if="bindings.services?.length" class="form-grid" @submit.prevent="link">
-      <label>来源字段<input required placeholder="orders.Order.customer" v-model="from" /></label
-      ><label>目标主键<input required placeholder="crm.Customer.id" v-model="to" /></label>
+      <label>来源字段<UInput required placeholder="orders.Order.customer" v-model="from" /></label
+      ><label>目标主键<UInput required placeholder="crm.Customer.id" v-model="to" /></label>
       <div class="actions">
         <UButton variant="outline" type="submit" color="primary" label="添加跨模块关系" />
       </div>
@@ -174,7 +165,11 @@ function link() {
   <section class="panel secondary">
     <h2>配置文件</h2>
     <p>导入内容进入本地编辑区，发布后生效。</p>
-    <label>导入 JSON<input type="file" accept="application/json,.json" @change="importFile" /></label>
+    <UFileUpload accept="application/json,.json" aria-label="导入 JSON" reset @update:model-value="importFile">
+      <template #default="{ open }">
+        <UButton variant="outline" label="导入 JSON" @click="open()" />
+      </template>
+    </UFileUpload>
     <p v-if="importError" role="alert">{{ importError }}</p>
     <div class="actions"><UButton variant="ghost" label="导出当前配置" @click="download" /></div>
   </section>

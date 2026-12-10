@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { TableIcon, SettingsIcon, HistoryIcon, SearchIcon, TableSimpleIcon } from './icons'
 import { computed, ref } from 'vue'
 import type { Table } from './api'
 const props = defineProps<{ tables: Table[]; selected: string; section: string; exclude: string[] }>()
@@ -8,22 +9,23 @@ const visible = computed(() =>
   props.tables.filter((t) => t.name.toLowerCase().includes(search.value.toLowerCase())),
 )
 const nav = [
-  { name: '资源配置', icon: 'i-fluent-table-24-regular' },
-  { name: '引擎设置', icon: 'i-fluent-settings-24-regular' },
-  { name: '版本历史', icon: 'i-fluent-history-24-regular' },
+  { name: '资源配置', icon: TableIcon },
+  { name: '引擎设置', icon: SettingsIcon },
+  { name: '版本历史', icon: HistoryIcon },
 ]
 </script>
 <template>
   <div class="nav-content">
     <nav>
-      <button
+      <UButton color="neutral" variant="ghost"
         v-for="n in nav"
         :key="n.name"
-        :class="{ active: section === n.name }"
+        :active="section === n.name"
+        active-color="primary" active-variant="soft"
         @click="emit('navigate', n.name)"
       >
-        <UIcon :name="n.icon" />{{ n.name }}
-      </button>
+        <component :is="n.icon" class="rail-icon" aria-hidden="true" />{{ n.name }}
+      </UButton>
     </nav>
     <template v-if="section === '资源配置'"
       ><div class="rail-title">
@@ -31,21 +33,24 @@ const nav = [
       </div>
       <UInput
         class="search"
-        icon="i-fluent-search-24-regular"
+        :ui="{ leading: 'ps-3', base: 'ps-11' }"
         aria-label="筛选数据表"
         placeholder="筛选数据表"
         v-model="search"
-      />
-      <button
+      >
+        <template #leading><SearchIcon class="rail-icon" aria-hidden="true" /></template>
+      </UInput>
+      <UButton color="neutral" variant="ghost"
         v-for="t in visible"
         :key="t.name"
         class="table-link"
-        :class="{ selected: selected === t.name }"
+        :active="selected === t.name"
+        active-color="primary" active-variant="soft"
         @click="emit('pick', t.name)"
       >
-        <UIcon name="i-fluent-table-simple-24-regular" />{{ t.name
+        <TableSimpleIcon class="rail-icon" aria-hidden="true" />{{ t.name
         }}<small v-if="exclude.includes(t.name)">隐藏</small>
-      </button></template
+      </UButton></template
     >
   </div>
 </template>

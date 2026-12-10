@@ -5,3 +5,9 @@
 每次实现后回看变更，检查是否重复了 schema、权限、SQL 或缓存规则；优先复用已经验证的公共逻辑，避免为了行数压缩增加分支或抽象层。涉及查询形状的变更检查 SQL 次数，涉及缓存、权限和事务的变更补相应回归用例。
 
 提交前运行根模块和 gateway 的测试、竞态检查、vet、build 以及 git diff --check。数据库语义变化运行 scripts/test.sh，经临时数据库验证三库行为。性能变更与现有基准对照。
+
+## 控制台图标
+
+AI 新绘、补齐或重绘控制台图标时，必须使用 Kubai Icons Skill 的线性流程（`kubai-line`），即使只画一个图标也适用。已安装 `kubai-icons` 时，读取其中的 `styles/line/SKILL.md`；已单独安装 `kubai-line` 时，读取其 `SKILL.md`。本机缺少 Skill 时，从项目说明指定的上游版本获取线性 Skill 及配套工具，再开始绘制。
+
+只需选用已有图标时，从项目图标入口或 Kubai Line 图库复用。自绘图标按 Skill 自检并导出静态 SVG，从统一入口导出，在使用它的控件中检查实际效果。具体步骤见[控制台图标说明](docs/console.md#用-kubai-skill-补画)。

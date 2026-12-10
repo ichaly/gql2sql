@@ -1,4 +1,9 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
+async function select(page: Page, label: string, option: string) {
+  await page.getByRole('combobox', { name: label, exact: true }).click()
+  await page.getByRole('option', { name: option, exact: true }).click()
+}
+
 test('桌面端保存草稿、发布和回滚；业务查询显示生效结果', async ({ page, request }) => {
   const schema = async () =>
     (
@@ -10,7 +15,12 @@ test('桌面端保存草稿、发布和回滚；业务查询显示生效结果',
     ).data.__type.fields.map((f: { name: string }) => f.name)
   await page.goto('/tools/gql/console/resources')
   await page.getByRole('button', { name: 'products', exact: true }).click()
-  await page.getByLabel('隐藏 cost_price').check()
+  const hideTable = page.getByRole('switch', { name: '隐藏整表' })
+  const hideCost = page.getByRole('switch', { name: '隐藏 cost_price' })
+  await hideTable.check()
+  await expect(hideCost).toBeDisabled()
+  await hideTable.uncheck()
+  await hideCost.check()
   await page.getByRole('button', { name: '保存草稿' }).click()
   await expect(page.getByRole('status')).toContainText('草稿已保存')
   expect(await schema()).toContain('cost_price')
@@ -19,10 +29,10 @@ test('桌面端保存草稿、发布和回滚；业务查询显示生效结果',
   await page.getByRole('button', { name: '确认发布' }).click()
   await expect(page.getByRole('status')).toContainText('配置已发布')
   expect(await schema()).not.toContain('cost_price')
-  await page.getByRole('button', { name: '关系', exact: true }).click()
+  await page.getByRole('tab', { name: '关系', exact: true }).click()
   await page.getByLabel('公开字段名').fill('category')
-  await page.getByLabel('来源列').selectOption('category_id')
-  await page.getByLabel('目标表').selectOption('categories')
+  await select(page, '来源列', 'category_id')
+  await select(page, '目标表', 'categories')
   await page.getByRole('button', { name: '添加关系' }).click()
   await page.getByRole('button', { name: '预览发布' }).click()
   await page.getByRole('button', { name: '确认发布' }).click()
@@ -72,13 +82,13 @@ test('手机编辑、版本冲突、无效配置不发布', async ({ page, reque
 
 test('无外键中间表支持双向查询及集合写入', async ({ page, request }) => {
   await page.goto('/console/resources/products')
-  await page.getByRole('button', { name: '关系', exact: true }).click()
-  await page.getByLabel('关系类型').selectOption('多对多')
+  await page.getByRole('tab', { name: '关系', exact: true }).click()
+  await select(page, '关系类型', '多对多')
   await page.getByLabel('公开字段名').fill('tags')
-  await page.getByRole('combobox', { name: '中间表', exact: true }).selectOption('product_tags')
-  await page.getByLabel('中间表来源列').selectOption('product_id')
-  await page.getByLabel('中间表目标列').selectOption('tag_id')
-  await page.getByRole('combobox', { name: '目标表', exact: true }).selectOption('tags')
+  await select(page, '中间表', 'product_tags')
+  await select(page, '中间表来源列', 'product_id')
+  await select(page, '中间表目标列', 'tag_id')
+  await select(page, '目标表', 'tags')
   await page.getByLabel('反向字段名').fill('products')
   await page.getByLabel('集合写入动作（可选）').fill('setProductTags')
   await page.getByRole('button', { name: '添加关系' }).click()
@@ -110,9 +120,10 @@ test('子路径离线加载标志、图标和字段规则，支持多选及恢�
     await page.locator('.brand img').evaluate((img) => (img as HTMLImageElement).naturalWidth),
   ).toBeGreaterThan(0)
   await expect(page.locator('nav button svg').first()).toBeVisible()
-  await page.getByRole('button', { name: '资源规则' }).click()
-  const mode = page.getByLabel('可写字段模式')
-  await mode.selectOption('custom')
+  await page.getByRole('tab', { name: '规则', exact: true }).click()
+  await select(page, '可写字段模式', '指定范围')
+  await expect(page.getByLabel('可写字段模式')).toHaveCSS('height', '38px')
+  await expect(page.getByLabel('可写字段选项')).toHaveCSS('height', '38px')
   await page.getByLabel('可写字段选项').click()
   await page
     .getByRole('listbox', { name: '可写字段选项' })
@@ -120,7 +131,7 @@ test('子路径离线加载标志、图标和字段规则，支持多选及恢�
     .click()
   await page.keyboard.press('Escape')
   await expect(page.getByLabel('可写字段选项')).toContainText('name')
-  await mode.selectOption('auto')
+  await select(page, '可写字段模式', '继承')
   await expect(page.getByLabel('可写字段选项')).toHaveCount(0)
   expect(external).toEqual([])
 })
