@@ -284,6 +284,13 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		var comments catalog.Comments
+		if reader, ok := srv.dialect.(catalog.CommentReader); ok {
+			comments, err = reader.Comments(ctx, srv.db)
+			if err != nil {
+				return nil, err
+			}
+		}
 		out := []map[string]any{}
 		for _, t := range slices.Sorted(maps.Keys(tables)) {
 			v := tables[t]
@@ -294,14 +301,18 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 			}
 			i := slices.IndexFunc(rules, func(r engine.Resource) bool { return r.Table == t })
 			var lockedFields []string
-			if i >= 0 && (rules[i].Fields != nil || base.Resources != nil) {
-				for _, c := range v.Columns {
-					if !slices.Contains(rules[i].Fields, c.Name) {
-						lockedFields = append(lockedFields, c.Name)
-					}
+			restrictFields := i >= 0 && (rules[i].Fields != nil || base.Resources != nil)
+			columns := make([]map[string]any, 0, len(v.Columns))
+			for _, c := range v.Columns {
+				if restrictFields && !slices.Contains(rules[i].Fields, c.Name) {
+					lockedFields = append(lockedFields, c.Name)
 				}
+				columns = append(columns, map[string]any{
+					"name": c.Name, "type": c.Type, "comment": comments[t][c.Name],
+					"required": c.Required, "default": c.Default, "primary": c.Primary, "generated": c.Generated,
+				})
 			}
-			out = append(out, map[string]any{"name": t, "columns": v.Columns, "locked": base.Resources != nil && i < 0, "lockedFields": lockedFields, "foreignKeys": v.ForeignKeys, "uniqueKeys": v.UniqueKeys, "loaders": slices.Sorted(maps.Keys(my.options.Registry.Loaders[t]))})
+			out = append(out, map[string]any{"name": t, "comment": comments[t][""], "columns": columns, "locked": base.Resources != nil && i < 0, "lockedFields": lockedFields, "foreignKeys": v.ForeignKeys, "uniqueKeys": v.UniqueKeys, "loaders": slices.Sorted(maps.Keys(my.options.Registry.Loaders[t]))})
 		}
 		return out, nil
 	case "engineConfigHistory":

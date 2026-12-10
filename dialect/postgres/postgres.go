@@ -77,3 +77,13 @@ func (my Dialect) ConfigText() string { return "TEXT" }
 func (my Dialect) ConfigIndex(ctx context.Context, db *sql.DB) ([]string, error) {
 	return catalog.ReadTables(ctx, db, `SELECT a.attname FROM pg_index i JOIN pg_class t ON i.indrelid=t.oid JOIN pg_class ix ON i.indexrelid=ix.oid JOIN pg_namespace ns ON t.relnamespace=ns.oid CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(n,pos) JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.n WHERE ns.nspname=current_schema() AND t.relname='__gql2sql_config' AND ix.relname='__gql2sql_config_kind' AND i.indisvalid AND i.indpred IS NULL ORDER BY k.pos`)
 }
+
+func (my Dialect) Comments(ctx context.Context, db *sql.DB) (catalog.Comments, error) {
+	return catalog.ReadComments(ctx, db, `SELECT c.relname, coalesce(a.attname, ''), d.description
+ FROM pg_catalog.pg_description d
+ JOIN pg_catalog.pg_class c ON c.oid=d.objoid
+ JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=d.objsubid
+ WHERE d.classoid='pg_catalog.pg_class'::regclass AND n.nspname=current_schema()
+ AND c.relkind IN ('r','p') AND (d.objsubid=0 OR (a.attnum>0 AND NOT a.attisdropped))`)
+}

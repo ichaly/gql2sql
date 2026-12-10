@@ -112,3 +112,32 @@ func ReadKeys(ctx context.Context, db *sql.DB, query, table string) ([][]string,
 func Internal(table string) bool {
 	return strings.HasPrefix(strings.ToLower(table), "__gql2sql_") || strings.HasPrefix(table, "gql_clock_")
 }
+
+// Comments indexes descriptions by physical table and column. An empty column
+// name identifies the table itself.
+type Comments map[string]map[string]string
+
+// CommentReader is optional; dialects without native comments can omit it.
+type CommentReader interface {
+	Comments(context.Context, *sql.DB) (Comments, error)
+}
+
+func ReadComments(ctx context.Context, db *sql.DB, query string) (Comments, error) {
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := Comments{}
+	for rows.Next() {
+		var table, column, comment string
+		if err := rows.Scan(&table, &column, &comment); err != nil {
+			return nil, err
+		}
+		if out[table] == nil {
+			out[table] = map[string]string{}
+		}
+		out[table][column] = comment
+	}
+	return out, rows.Err()
+}

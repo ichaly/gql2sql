@@ -220,6 +220,9 @@ onMounted(() =>
             <div>
               <div class="crumb">{{ moduleName }} / {{ section }}</div>
               <h1>{{ section === '资源配置' ? selected || '数据表' : section }}</h1>
+              <p v-if="section === '资源配置' && current?.comment" class="catalog-comment">
+                {{ current.comment }}
+              </p>
             </div>
             <div class="status" v-if="state">
               已加载 v{{ state.loadedRevision || '—' }} · 已发布 v{{ state.publishedRevision }}
@@ -251,7 +254,12 @@ onMounted(() =>
                     <template #name-cell="{ row }">
                       <span class="inline-flex items-center gap-2">
                         <FieldIcon :column="row.original" />
-                        <code>{{ row.original.name }}</code>
+                        <span class="min-w-0">
+                          <code>{{ row.original.name }}</code>
+                          <span v-if="row.original.comment" class="catalog-comment">
+                            {{ row.original.comment }}
+                          </span>
+                        </span>
                       </span>
                     </template>
                     <template #type-cell="{ row }">

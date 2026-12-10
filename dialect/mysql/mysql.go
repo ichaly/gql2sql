@@ -52,3 +52,10 @@ func (my Dialect) ConfigText() string { return "MEDIUMTEXT" }
 func (my Dialect) ConfigIndex(ctx context.Context, db *sql.DB) ([]string, error) {
 	return catalog.ReadTables(ctx, db, `SELECT column_name FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='__gql2sql_config' AND index_name='__gql2sql_config_kind' ORDER BY seq_in_index`)
 }
+
+func (my Dialect) Comments(ctx context.Context, db *sql.DB) (catalog.Comments, error) {
+	return catalog.ReadComments(ctx, db, `SELECT table_name, '', table_comment FROM information_schema.tables
+ WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_comment<>''
+ UNION ALL SELECT table_name, column_name, column_comment FROM information_schema.columns
+ WHERE table_schema=DATABASE() AND column_comment<>''`)
+}

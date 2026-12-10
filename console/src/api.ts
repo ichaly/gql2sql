@@ -1,7 +1,8 @@
 export const moduleName = document.querySelector<HTMLMetaElement>('meta[name="engine-module"]')!.content
 const endpoint = new URL('../graphql', document.baseURI)
-export type Column = { name: string; type: string; primary: boolean; required: boolean }
+export type Column = { name: string; comment: string; type: string; primary: boolean; required: boolean }
 export type Table = {
+  comment: string
   name: string
   locked: boolean
   lockedFields: string[] | null
@@ -86,7 +87,7 @@ export const load = () =>
   request<{ engineConfig: State; engineCatalog: Table[] }>(
     'query($m:String!){engineConfig(module:$m){' +
       stateFields +
-      '} engineCatalog(module:$m){name locked lockedFields columns{name type primary required} foreignKeys{column table target} loaders uniqueKeys}}',
+      '} engineCatalog(module:$m){name comment locked lockedFields columns{name comment type primary required} foreignKeys{column table target} loaders uniqueKeys}}',
     { m: moduleName },
   )
 export const history = (after?: string) =>

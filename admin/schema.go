@@ -35,9 +35,9 @@ func (my *Workspace) roots() *engine.Management {
 	public := output("PublicResource", map[string]gql.Output{"table": str, "name": str, "tenant": str, "fields": texts, "output": texts})
 	bindings := output("Bindings", map[string]gql.Output{"policies": texts, "caches": texts, "actions": texts, "services": texts, "errors": texts})
 	state := output("State", map[string]gql.Output{"revision": id, "document": str, "kind": str, "publishedRevision": id, "publishedDocument": str, "resources": list(public), "locked": texts, "bindings": bindings, "loadedRevision": id})
-	column := output("Column", map[string]gql.Output{"name": str, "type": str, "required": gql.Boolean, "default": gql.Boolean, "primary": gql.Boolean, "generated": gql.Boolean})
+	column := output("Column", map[string]gql.Output{"name": str, "comment": str, "type": str, "required": gql.Boolean, "default": gql.Boolean, "primary": gql.Boolean, "generated": gql.Boolean})
 	fk := output("ForeignKey", map[string]gql.Output{"column": str, "table": str, "target": str})
-	table := output("Table", map[string]gql.Output{"name": str, "columns": list(column), "locked": gql.Boolean, "lockedFields": texts, "foreignKeys": list(fk), "uniqueKeys": list(texts), "loaders": texts})
+	table := output("Table", map[string]gql.Output{"name": str, "comment": str, "columns": list(column), "locked": gql.Boolean, "lockedFields": texts, "foreignKeys": list(fk), "uniqueKeys": list(texts), "loaders": texts})
 	roots := &engine.Management{Queries: gql.Fields{}, Mutations: gql.Fields{}}
 	field := func(fields gql.Fields, name string, t gql.Output, args map[string]gql.Input) {
 		params := gql.FieldConfigArgument{}

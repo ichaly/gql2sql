@@ -120,6 +120,33 @@ func TestWorkspaceVersions(t *testing.T) {
 			bad(save(0, "{}"))
 			allowed = true
 			bad(`{engineCatalog(module:"another"){name}}`)
+			wantTable, wantColumn := "", ""
+			switch tc.name {
+			case "postgres":
+				exec("COMMENT ON TABLE console_probes IS 'probe table'")
+				exec("COMMENT ON COLUMN console_probes.secret IS 'probe column'")
+				wantTable, wantColumn = "probe table", "probe column"
+			case "mysql":
+				exec("ALTER TABLE console_probes COMMENT='probe table'")
+				exec("ALTER TABLE console_probes MODIFY secret VARCHAR(20) COMMENT 'probe column'")
+				wantTable, wantColumn = "probe table", "probe column"
+			}
+			catalogRows := ok(a, `{engineCatalog(module:"shop"){name comment columns{name comment}}}`)["engineCatalog"].([]any)
+			found := false
+			for _, item := range catalogRows {
+				table := item.(map[string]any)
+				if table["name"] != "console_probes" {
+					continue
+				}
+				columns := table["columns"].([]any)
+				if table["comment"] != wantTable || columns[0].(map[string]any)["comment"] != "" || columns[1].(map[string]any)["comment"] != wantColumn {
+					t.Fatalf("unexpected catalog comments: %v", table)
+				}
+				found = true
+			}
+			if !found {
+				t.Fatal("missing console_probes")
+			}
 			ok(a, save(0, `{exclude:["console_probes.secret"]}`))
 			ok(a, `{listProbe{secret}}`)
 			if es := bad(save(0, "{}")); es[0]["extensions"].(map[string]any)["code"] != "CONFIG_CONFLICT" {

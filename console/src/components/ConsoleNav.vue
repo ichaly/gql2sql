@@ -52,7 +52,8 @@ const nav = [
         variant="ghost"
         v-for="t in visible"
         :key="t.name"
-        :title="t.name"
+        :aria-description="t.comment || undefined"
+        :title="t.comment ? t.name + ' · ' + t.comment : t.name"
         class="table-link"
         icon="i-lucide-sheet"
         :ui="{ leadingIcon: 'size-6' }"
@@ -60,7 +61,15 @@ const nav = [
         active-color="primary"
         active-variant="soft"
         @click="emit('pick', t.name)">
-        <span class="truncate">{{ t.name }}</span>
+        <span class="min-w-0 text-left">
+          <span class="block truncate">{{ t.name }}</span>
+          <span
+            aria-hidden="true"
+            v-if="t.comment"
+            class="block truncate font-sans text-xs text-muted">
+            {{ t.comment }}
+          </span>
+        </span>
         <small v-if="exclude.includes(t.name)">隐藏</small>
       </UButton>
     </template>
