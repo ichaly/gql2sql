@@ -14,7 +14,7 @@ const sidebar = [
   ['查询与关系', [['CRUD 与分页', 'operations'], ['分组与统计', 'stats'], ['本地关联', 'relations'], ['中间表多对多', 'many'], ['关系管理接口', 'admin']]],
   ['数据库', [['数据库元数据', 'catalog'], ['PostgreSQL', 'postgres'], ['MySQL', 'mysql'], ['SQLite', 'sqlite'], ['GORM 与事务', 'transactions']]],
   ['权限与集成', [['身份与租户', 'policy'], ['Casbin 权限', 'auth'], ['扩展字段与业务动作', 'extensions'], ['HTTP 接口', 'http'], ['快照订阅', 'subscriptions'], ['网关组合', 'gateway']]],
-  ['缓存与实现', [['查询缓存', 'cache'], ['数据修订时钟', 'change'], ['源码导读', 'source'], ['验证记录', 'verification']]]
+  ['缓存与实现', [['查询缓存', 'cache'], ['数据修订时钟', 'change'], ['源码导读', 'source'], ['验证记录', 'verification'], ['GraphJin 用例对照', 'graphjin-compatibility'], ['AdventureWorks 业务查询', 'adventureworks']]]
 ].map(([text, pages]) => ({
   text,
   items: pages.map(([text, link]) => ({ text, link: link.startsWith('/') ? link : '/docs/' + link }))
@@ -40,7 +40,7 @@ export default defineConfig({
           const file = new URL(href, sourceRoot + env.relativePath)
           if (file.origin + file.pathname === sourceRoot + 'README.md') {
             token.attrSet('href', '/' + file.hash)
-          } else if (/\.(go|sh|conf|svg)$/.test(file.pathname)) {
+          } else if (/\.(go|sh|conf|svg|py|tsv|graphql)$/.test(file.pathname)) {
             token.attrSet('href', file.href)
           }
         }

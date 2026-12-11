@@ -1,5 +1,7 @@
 # 验证记录
 
+上游语法兼容性使用独立的三库用例矩阵。[GraphJin 官方用例对照](graphjin-compatibility.md) · [AdventureWorks 的 22 个查询及开发清单](adventureworks.md)
+
 ## 以表为入口的 GraphQL 编译器
 
 `TestTableCompiler` 在 PostgreSQL、MySQL 和 SQLite 执行同一份按国家分组、按数量降序的查询；查询同时选择另一个根字段、两组分页别名及嵌套关系，实际数据 SQL 为 1 条。自省和未知字段校验均为 0 条。按主键更新并返回普通列时，PostgreSQL 和 SQLite 各执行一条 UPDATE RETURNING，MySQL 执行一条 UPDATE 和一条 SELECT。三库均覆盖批量插入冲突及多根写入回滚。

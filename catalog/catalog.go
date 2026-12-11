@@ -18,6 +18,22 @@ type Dialect interface {
 	Bind(int) string
 }
 
+// TableSQL renders a physical table, including the namespace of a scoped dialect.
+func TableSQL(d Dialect, table string) string {
+	if scoped, ok := d.(interface{ QuoteTable(string) string }); ok {
+		return scoped.QuoteTable(table)
+	}
+	return d.Quote(table)
+}
+
+// ValueSQL renders a column in its public scalar representation.
+func ValueSQL(d Dialect, column Column, expr string) string {
+	if v, ok := d.(interface{ ValueSQL(Column, string) string }); ok {
+		return v.ValueSQL(column, expr)
+	}
+	return expr
+}
+
 func Read(ctx context.Context, db *sql.DB, query, table string) ([]Column, error) {
 	rows, err := db.QueryContext(ctx, query, table)
 	if err != nil {
@@ -38,6 +54,12 @@ func Read(ctx context.Context, db *sql.DB, query, table string) ([]Column, error
 
 // Relation identifies a single-column foreign key in the same schema.
 type Relation struct{ Column, Table, Target string }
+
+// CompositeRelations returns one ordered group of column pairs per foreign key.
+type CompositeRelations interface {
+	CompositeRelations(context.Context, *sql.DB, string) ([][]Relation, error)
+}
+
 type Relations interface {
 	Relations(context.Context, *sql.DB, string) ([]Relation, error)
 }
@@ -122,8 +144,8 @@ type CommentReader interface {
 	Comments(context.Context, *sql.DB) (Comments, error)
 }
 
-func ReadComments(ctx context.Context, db *sql.DB, query string) (Comments, error) {
-	rows, err := db.QueryContext(ctx, query)
+func ReadComments(ctx context.Context, db *sql.DB, query string, args ...any) (Comments, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

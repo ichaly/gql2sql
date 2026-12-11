@@ -65,7 +65,7 @@ func (my Dialect) Comments(ctx context.Context, db *sql.DB) (catalog.Comments, e
 // can strip the declared scale from DECIMAL. Preserve their textual forms.
 func (my Dialect) JSONScalar(column catalog.Column, expr string) string {
 	switch column.Type {
-	case "date", "time", "datetime", "timestamp", "decimal", "numeric":
+	case "date", "time", "datetime", "timestamp", "decimal", "numeric", "json":
 		return "CAST(" + expr + " AS CHAR)"
 	}
 	return expr

@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -96,7 +97,7 @@ func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var req request
-			if msg.ID == "" || json.Unmarshal(msg.Payload, &req) != nil || req.Query == "" {
+			if msg.ID == "" || !req.decode(bytes.NewReader(msg.Payload)) || req.Query == "" {
 				conn.Close(4400, "Invalid operation")
 				return
 			}

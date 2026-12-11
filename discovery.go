@@ -17,8 +17,12 @@ import (
 // Exclude accepts physical table names and table.column paths. Overrides use
 // physical table names; nil slices inherit the discovered defaults.
 type Discovery struct {
-	Exclude   []string
-	Overrides []Resource
+	// CompositeReads publishes read-only collections for composite primary keys.
+	CompositeReads bool
+	// TableRelationNames names unambiguous discovered foreign keys after the target table.
+	TableRelationNames bool
+	Exclude            []string
+	Overrides          []Resource
 }
 
 func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) ([]Resource, map[string]map[string]bool, error) {
@@ -81,24 +85,24 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 	return resources, hidden, nil
 }
 
-func discoverable(table string, columns []catalog.Column) bool {
+func discoverable(table string, columns []catalog.Column, composite bool) bool {
 	keys := 0
 	for _, c := range columns {
 		if c.Primary {
-			if !identifier.MatchString(c.Name) || scalar(c.Type) == nil {
+			if !identifier.MatchString(c.Name) || scalar(c.Type) == nil || scalar(c.Type) == jsonColumn {
 				return false
 			}
 			keys++
 		}
 	}
-	return identifier.MatchString(table) && keys == 1
+	return identifier.MatchString(table) && (keys == 1 || composite && keys > 1)
 }
 func numeric(c catalog.Column) bool {
 	t := scalar(c.Type)
-	return t == gql.Int || t == gql.Float || c.Type == "int8" || c.Type == "bigint" || strings.HasPrefix(c.Type, "decimal") || strings.HasPrefix(c.Type, "numeric")
+	return c.Type == "money" || t == gql.Int || t == gql.Float || c.Type == "int8" || c.Type == "bigint" || strings.HasPrefix(c.Type, "decimal") || strings.HasPrefix(c.Type, "numeric")
 }
 func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
-	var fields, writes, sums []string
+	var fields, groups, writes, sums []string
 	for field, col := range r.References {
 		if hidden[col] {
 			return fmt.Errorf("excluded column %s.%s used by reference %s", r.Table, col, field)
@@ -120,6 +124,9 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 			continue
 		}
 		fields = append(fields, c.Name)
+		if scalar(c.Type) != jsonColumn {
+			groups = append(groups, c.Name)
+		}
 		if !c.Primary && !c.Generated {
 			writes = append(writes, c.Name)
 		}
@@ -139,7 +146,7 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 		r.Writable = writes
 	}
 	if r.Groups == nil {
-		r.Groups = fields
+		r.Groups = groups
 	}
 	if r.Sums == nil {
 		r.Sums = sums

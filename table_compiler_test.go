@@ -1,7 +1,9 @@
 package gql2sql_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -36,8 +38,11 @@ func TestTableCompiler(t *testing.T) {
 			for _, stmt := range []string{
 				"CREATE TABLE countries(id INTEGER PRIMARY KEY, name VARCHAR(30) NOT NULL)",
 				"CREATE TABLE products(id INTEGER PRIMARY KEY, country_id INTEGER, country_code VARCHAR(10) NOT NULL,price SMALLINT, tenant_id VARCHAR(8), FOREIGN KEY(country_id) REFERENCES countries(id))",
+				"ALTER TABLE products ADD COLUMN payload JSON",
+				"ALTER TABLE products ADD COLUMN exact_total DECIMAL(22,2)",
 				"INSERT INTO countries VALUES(1,'CN'),(2,'US')",
-				"INSERT INTO products VALUES(1,1,'CN',20,'A'),(2,2,'US',30,'A'),(3,2,'US',NULL,'A'),(100,2,'US',10,'A'),(101,1,'CN',80,'A'),(10,1,'CN',100,'B')",
+				"INSERT INTO products(id,country_id,country_code,price,tenant_id) VALUES(1,1,'CN',20,'A'),(2,2,'US',30,'A'),(3,2,'US',NULL,'A'),(100,2,'US',10,'A'),(101,1,'CN',80,'A'),(10,1,'CN',100,'B')",
+				"UPDATE products SET exact_total=1.25 WHERE id=1",
 			} {
 				exec(t, db, stmt)
 			}
@@ -77,6 +82,59 @@ func TestTableCompiler(t *testing.T) {
 			related := success(t, e.ExecuteOn(t.Context(), counter, `{products(where:{country:{name:{eq:"CN"}}},order_by:{id:asc}){id} countries(where:{products:{price:{gte:100}}}){name}}`, "", nil))
 			if fmt.Sprint(related["products"]) != "[map[id:1] map[id:101]]" || len(related["countries"].([]any)) != 0 || counter.queries.Load() != 2 {
 				t.Fatal(related)
+			}
+			counter.queries.Store(0)
+			numberCfg := cfg
+			numberCfg.NumericScalars, numberCfg.DefaultLimit = true, 2
+			numberEngine := setup(t, db, tc.dialect, &numberCfg)
+			numberDoc := `{products(distinct:[country_code],where:{id:{and:{greater_or_equals:1,not:{eq:100}},or:[{lt:3},{gte:101}]}},order_by:{price:desc}){id country_code country{name}} total:products{count_rows} countries{name}}`
+			page := success(t, numberEngine.ExecuteOn(t.Context(), counter, numberDoc, "", nil))
+			result, err := json.Marshal(page)
+			if err != nil || string(result) != `{"countries":[{"name":"CN"},{"name":"US"}],"products":[{"country":{"name":"CN"},"country_code":"CN","id":101},{"country":{"name":"US"},"country_code":"US","id":2}],"total":[{"count_rows":5}]}` || counter.queries.Load() != 1 {
+				t.Fatal(string(result), counter.queries.Load(), err)
+			}
+			exact := success(t, numberEngine.Execute(t.Context(), `{products(where:{exact_total:{eq:1.25}}){exact_total}}`, "", nil))
+			result, err = json.Marshal(exact)
+			if err != nil || string(result) != `{"products":[{"exact_total":1.25}]}` {
+				t.Fatal(string(result), err)
+			}
+			singleDoc := `mutation {products_by_id(id:101,update:{price:80}){id price} missing:products_by_id(id:499,update:{price:1}){id}}`
+			single := success(t, numberEngine.Execute(t.Context(), singleDoc, "", nil))
+			result, err = json.Marshal(single)
+			if err != nil || string(result) != `{"missing":null,"products_by_id":{"id":101,"price":80}}` {
+				t.Fatal(string(result), err)
+			}
+			jsonValue := map[string]any{"ids": []any{json.Number("9007199254740993"), "1", nil}, "visible": false}
+			success(t, numberEngine.Execute(t.Context(), `mutation Update($v:JSON!){products_by_id(id:1,update:{payload:$v}){payload}}`, "Update", map[string]any{"v": jsonValue}))
+			for _, query := range []string{`{products(where:{id:{eq:1}}){payload}}`, `{products(where:{payload:{is_null:false}}){payload} countries(limit:1){products(limit:1){payload}}}`} {
+				counter.queries.Store(0)
+				data := success(t, numberEngine.ExecuteOn(t.Context(), counter, query, "", nil))
+				body, err := json.Marshal(data["products"].([]any)[0].(map[string]any)["payload"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				dec := json.NewDecoder(bytes.NewReader(body))
+				dec.UseNumber()
+				var got any
+				if err := dec.Decode(&got); err != nil || !reflect.DeepEqual(jsonValue, got) || counter.queries.Load() != 1 {
+					t.Fatal(string(body), got, err)
+				}
+			}
+			inline := success(t, numberEngine.Execute(t.Context(), `mutation {products_by_id(id:1,update:{payload:["42",{ok:true},null]}){payload}}`, "", nil))
+			body, err := json.Marshal(inline)
+			if err != nil || string(body) != `{"products_by_id":{"payload":["42",{"ok":true},null]}}` {
+				t.Fatal(string(body), err)
+			}
+			shapes := success(t, numberEngine.Execute(t.Context(), `{__type(name:"Product"){fields{name type{name ofType{name}}}} __schema{queryType{fields{name args{name defaultValue}}}}}`, "", nil))
+			published := false
+			for _, entry := range shapes["__type"].(map[string]any)["fields"].([]any) {
+				field := entry.(map[string]any)
+				if field["name"] == "id" {
+					published = field["type"].(map[string]any)["ofType"].(map[string]any)["name"] == "DatabaseNumber"
+				}
+			}
+			if !published {
+				t.Fatal("numeric key missing from introspection")
 			}
 			counter.queries.Store(0)
 			denyJoin = true
@@ -212,5 +270,71 @@ func TestTableCompiler(t *testing.T) {
 				t.Fatal("subscription timed out")
 			}
 		})
+	}
+}
+
+func TestPostgresScopedCompositeRead(t *testing.T) {
+	dsn := os.Getenv("GQL2SQL_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("isolated PostgreSQL is not configured")
+	}
+	db := database(t, "pgx", dsn)
+	ctx := t.Context()
+	exec(t, db, "CREATE SCHEMA stock_test")
+	t.Cleanup(func() { exec(t, db, "DROP SCHEMA stock_test CASCADE") })
+	exec(t, db, "CREATE SCHEMA orders_test")
+	t.Cleanup(func() { exec(t, db, "DROP SCHEMA orders_test CASCADE") })
+	for _, q := range []string{
+		"CREATE DOMAIN stock_test.item_name AS varchar(30)",
+		"CREATE DOMAIN stock_test.display_name AS stock_test.item_name",
+		"CREATE TABLE stock_test.offers(offer int, item int, label stock_test.display_name, price money, PRIMARY KEY(offer,item) INCLUDE (label))",
+		"CREATE TABLE orders_test.lines(id int PRIMARY KEY, ref_offer int, ref_item int, shipping money, FOREIGN KEY(ref_offer,ref_item) REFERENCES stock_test.offers(offer,item))",
+		"INSERT INTO stock_test.offers VALUES (1,10,'first',1.23),(1,20,'second',4.56),(2,20,'other',7.89)",
+		"INSERT INTO orders_test.lines(id,ref_offer,ref_item) VALUES(1,1,20),(2,2,20),(3,NULL,20)",
+	} {
+		exec(t, db, q)
+	}
+	d, err := postgres.WithSchemas(ctx, db, "stock_test", "orders_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny := false
+	cfg := engine.Config{NumericScalars: true, Discovery: &engine.Discovery{CompositeReads: true}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+		if deny && a.Resource == "Offer" && slices.Contains(a.Filters, "item") {
+			return engine.Grant{}, errors.New("restricted item key")
+		}
+		return engine.Grant{}, nil
+	}}
+	e := setup(t, db, d, &cfg)
+	counter := &counting{Runner: db}
+	const query = `{lines { id offers { label price } } offers(where:{label:{eq:"second"},price:{gt:2}}){lines{id}}}`
+	data := success(t, e.ExecuteOn(ctx, counter, query, "", nil))
+	b, _ := json.Marshal(data)
+	const want = `{"lines":[{"id":1,"offers":{"label":"second","price":4.56}},{"id":2,"offers":{"label":"other","price":7.89}},{"id":3,"offers":null}],"offers":[{"lines":[{"id":1}]}]}`
+	if string(b) != want || counter.queries.Load() != 1 {
+		t.Fatalf("data %s, queries %d", b, counter.queries.Load())
+	}
+	updated := success(t, e.Execute(ctx, `mutation{lines_by_id(id:1,update:{shipping:4.75}){shipping}}`, "", nil))
+	value, err := json.Marshal(updated)
+	if err != nil || string(value) != `{"lines_by_id":{"shipping":4.75}}` {
+		t.Fatal(updated, err)
+	}
+	for _, doc := range []string{`{offers_by_id(id:1){label}}`, `{offers(after:"1"){label}}`, `mutation{offers(delete:true){label}}`} {
+		if len(e.Execute(ctx, doc, "", nil).Errors) == 0 {
+			t.Fatal(doc)
+		}
+	}
+	deny = true
+	if len(e.ExecuteOn(ctx, counter, `{lines(where:{offers:{label:{eq:"second"}}}){id}}`, "", nil).Errors) == 0 || counter.queries.Load() != 1 {
+		t.Fatal("missing permission check on second foreign key")
+	}
+	cfg.Discovery.Exclude = []string{"lines.ref_item"}
+	e = setup(t, db, d, &cfg)
+	if len(e.Execute(ctx, `{lines{offers{label}}}`, "", nil).Errors) == 0 {
+		t.Fatal("excluded key exposed a partial relationship")
+	}
+	exec(t, db, "CREATE TABLE orders_test.offers(id int primary key)")
+	if _, err := postgres.WithSchemas(ctx, db, "orders_test", "stock_test"); err == nil {
+		t.Fatal("ambiguous table accepted")
 	}
 }

@@ -27,7 +27,9 @@ query Catalog($after: ID) {
 | `products(order_by: [{price: desc}, {name: asc}], limit: 20, offset: 40) { id }` | 按列表顺序排序，未指定的主键追加为稳定排序键 |
 | `products(after: "50", limit: 20) { id }` | 从上一页最后一个主键之后取数，要求主键升序、零 offset、无分组 |
 
-每页默认 50 条，上限 200 条。集合关系的分页参数对每个父对象独立生效。比较操作按列类型生成，可通过 `__type` 查看。文字子串使用 `contains`，SQL 通配符模式使用 `like`，空值判断使用 `is_null`。同一对象中的条件同时生效，`and`、`or` 与 `not` 可嵌套。租户及行权限与客户端条件一起进入 SQL。
+每页默认 50 条，宿主可用 `Config.DefaultLimit` 设为 1 至 200，自省会列出配置后的默认值。客户端可显式请求 0 至 200 条。集合关系的分页参数对每个父对象独立生效。比较操作按列类型生成，可通过 `__type` 查看。文字子串使用 `contains`，SQL 通配符模式使用 `like`，空值判断使用 `is_null`。同一列可以写成 `id: {or: [{eq: 1}, {greater_or_equals: 100}]}`。同一对象中的条件同时生效，`and`、`or` 与 `not` 可嵌套。租户及行权限与客户端条件一起进入 SQL。
+
+JSON 和 PostgreSQL JSONB 列使用自省中的 `JSON` 标量，直接读取或替换整个值。写入变量可传对象、数组、字符串、数字和布尔值，例如 `update: {metadata: $payload}`。可空列写入 `null` 会清空该列，`is_null` 按数据库 NULL 过滤。
 
 ## 写入
 
@@ -45,6 +47,8 @@ mutation Rename($id: ID!, $name: String!) {
 | `update` | 更新匹配行，省略的列保留原值，可空列传 `null` 时清空。返回修改后的记录 |
 | `upsert` | 提供主键和创建输入，已有可更新记录时修改，否则尝试创建。需要创建和更新权限。唯一约束冲突会回滚 |
 | `delete: true` | 删除匹配行，返回删除前的可见数据 |
+
+按主键修改或删除单行可以使用 `products_by_id(id: $id, update: {name: $name}) { id name }`。返回类型是单个可空对象，动作和返回字段沿用原有权限。
 
 同一 mutation 的根字段在同一事务中依次执行。数据库支持且读取权限允许时，普通更新和删除直接使用 RETURNING。需要稳定记录集合、关联投影或方言缺少 RETURNING 时，在该事务内定位或回读记录。显式传入已有事务时，调用者负责提交或回滚。[事务与 GORM](transactions.md)
 

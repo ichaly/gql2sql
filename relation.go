@@ -10,34 +10,43 @@ import (
 	"gitee.com/ichaly/gql2sql/catalog"
 )
 
+type joinKey struct{ parent, child string }
+
 type link struct {
-	column string
+	keys   []joinKey
 	target *model
 }
 
-func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables map[string]*model) error {
+func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables map[string]*model, discovery *Discovery) error {
 	if !my.discovered && len(my.Relations) == 0 && len(my.Joins) == 0 {
 		return nil
 	}
 	my.links = map[string]link{}
-	add := func(field, column string, target *model) error {
+	add := func(field string, target *model, keys ...joinKey) error {
 		refName, refKey := strings.CutSuffix(field, "Key")
-		if target == nil || my.columns[column].Name == "" {
-			return fmt.Errorf("%s.%s: unknown join column or target table", my.Name, field)
+		for _, key := range keys {
+			if target == nil || target.columns[key.child].Name == "" || my.columns[key.parent].Name == "" {
+				return fmt.Errorf("%s.%s: unknown join column or target table", my.Name, field)
+			}
+			if my.discovered && (my.types[key.parent] == nil || target.types[key.child] == nil) {
+				return fmt.Errorf("%s.%s: join key is excluded", my.Name, field)
+			}
 		}
-		if my.discovered && (my.types[column] == nil || target.types[target.key] == nil) {
-			return fmt.Errorf("%s.%s: join key is excluded", my.Name, field)
-		}
+
 		occupied := my.columns[field].Name != "" || my.Loaders[field].Load != nil || my.links[field].target != nil ||
 			my.References[field] != "" || refKey && my.References[refName] != ""
 		if occupied || !identifier.MatchString(field) {
 			return fmt.Errorf("%s.%s: invalid or conflicting relation name", my.Name, field)
 		}
-		my.links[field] = link{column, target}
+		my.links[field] = link{keys, target}
 		return nil
 	}
 	for field, j := range my.Joins {
-		if err := add(field, j.Column, tables[j.Table]); err != nil {
+		target := tables[j.Table]
+		if target == nil || target.key == "" {
+			return fmt.Errorf("%s.%s: join requires a single primary key", my.Name, field)
+		}
+		if err := add(field, target, joinKey{j.Column, target.key}); err != nil {
 			return err
 		}
 	}
@@ -53,6 +62,10 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 		return err
 	}
 	my.foreign = refs
+	counts := map[string]int{}
+	for _, ref := range refs {
+		counts[ref.Table]++
+	}
 	handled := map[string]bool{}
 	for _, ref := range refs {
 		target := tables[ref.Table]
@@ -64,7 +77,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 			if col != ref.Column {
 				continue
 			}
-			if err := add(field, col, target); err != nil {
+			if err := add(field, target, joinKey{col, target.key}); err != nil {
 				return err
 			}
 			handled[field] = true
@@ -77,11 +90,55 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 		if !ok || field == "" {
 			field = ref.Column + "Ref"
 		}
+		if discovery != nil && discovery.TableRelationNames && counts[ref.Table] == 1 && my.columns[ref.Table].Name == "" && ref.Table != my.Table {
+			field = ref.Table
+		}
 		if my.Joins[field].Column != "" || my.References[field] != "" {
 			continue
 		}
-		if err := add(field, ref.Column, target); err != nil {
+		if err := add(field, target, joinKey{ref.Column, target.key}); err != nil {
 			return err
+		}
+	}
+	if reader, ok := d.(catalog.CompositeRelations); ok && discovery != nil && discovery.CompositeReads {
+		groups, err := reader.CompositeRelations(ctx, db, my.Table)
+		if err != nil {
+			return err
+		}
+		for _, refs := range groups {
+			if len(refs) > 0 {
+				counts[refs[0].Table]++
+			}
+		}
+		for _, refs := range groups {
+			if len(refs) < 2 {
+				return fmt.Errorf("%s: incomplete composite foreign key", my.Table)
+			}
+			target := tables[refs[0].Table]
+			if target == nil {
+				continue
+			}
+			keys := make([]joinKey, 0, len(refs))
+			for _, ref := range refs {
+				if my.types[ref.Column] == nil || target.types[ref.Target] == nil {
+					break
+				}
+				keys = append(keys, joinKey{ref.Column, ref.Target})
+			}
+			if len(keys) != len(refs) {
+				continue
+			}
+			field := target.Table
+			if counts[field] > 1 || my.columns[field].Name != "" || my.links[field].target != nil {
+				parts := make([]string, len(keys))
+				for i, key := range keys {
+					parts[i] = key.parent
+				}
+				field += "_by_" + strings.Join(parts, "_")
+			}
+			if err := add(field, target, keys...); err != nil {
+				return err
+			}
 		}
 	}
 	for field := range my.Relations {

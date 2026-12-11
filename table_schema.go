@@ -1,11 +1,13 @@
 package gql2sql
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	gql "github.com/gql-go/graphql"
+	"github.com/gql-go/graphql/language/ast"
 )
 
 type measure struct{ function, column string }
@@ -21,11 +23,11 @@ type tableSchema struct {
 }
 
 type tableRelation struct {
-	target              *tableSchema
-	parentKey, childKey string
-	pivot               *model
-	from, to            string
-	list                bool
+	target   *tableSchema
+	keys     []joinKey
+	pivot    *model
+	from, to string
+	list     bool
 }
 
 func (my *model) allows(op string) bool {
@@ -44,13 +46,16 @@ func sortDirections() *gql.Enum {
 	}})
 }
 
-func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enum, comparisonTypes map[string]*gql.InputObject) (*tableSchema, error) {
+func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enum, comparisonTypes map[string]*gql.InputObject, numberOutput *gql.Scalar, defaultLimit int) (*tableSchema, error) {
 	t := &tableSchema{model: m, comparisons: map[string][]comparison{}, measures: map[string]measure{}, relations: map[string]tableRelation{}}
 	filter, order := gql.InputObjectConfigFieldMap{}, gql.InputObjectConfigFieldMap{}
 	output := gql.Fields{}
 	group := gql.EnumValueConfigMap{}
 	for _, f := range m.Fields {
 		column := m.columns[f]
+		if numberOutput != gql.String && m.types[f] == gql.String && numeric(column) {
+			m.types[f] = numberOutput
+		}
 		textType := m.types[f] == gql.String && !numeric(column) && !strings.Contains(column.Type, "time") && column.Type != "date" && column.Type != "uuid"
 		ops := columnComparisons(m.types[f], textType)
 		t.comparisons[f] = ops
@@ -61,9 +66,14 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 		if comparisonTypes[comparisonName] == nil {
 			comparisonTypes[comparisonName] = comparisonInput(comparisonName, m.types[f], ops)
 		}
-		filter[f] = &gql.InputObjectFieldConfig{Type: comparisonTypes[comparisonName], Description: "过滤 " + m.Table + "." + f + "。"}
-		order[f] = &gql.InputObjectFieldConfig{Type: sortDirection, Description: "按 " + f + " 排序。"}
+		filter[f] = &gql.InputObjectFieldConfig{Type: comparisonTypes[comparisonName], Description: "过滤 " + m.Table + "." + f + "，显式 null 匹配 SQL NULL。"}
+		if m.types[f] != jsonColumn {
+			order[f] = &gql.InputObjectFieldConfig{Type: sortDirection, Description: "按 " + f + " 排序。"}
+		}
 		var typ gql.Output = m.types[f]
+		if numberOutput != gql.String && numeric(column) && (typ == gql.ID || typ == gql.String) {
+			typ = numberOutput
+		}
 		if column.Required || column.Primary {
 			typ = required(typ)
 		}
@@ -78,7 +88,7 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 			return nil, fmt.Errorf("%s.count_rows conflicts with the row count", m.Table)
 		}
 		t.measures["count_rows"] = measure{"COUNT", "*"}
-		output["count_rows"] = &gql.Field{Type: required(gql.String), Description: "COUNT(*)，统计可见行数，以十进制字符串返回。"}
+		output["count_rows"] = &gql.Field{Type: required(numberOutput), Description: "COUNT(*)，统计可见行数。"}
 		order["count_rows"] = &gql.InputObjectFieldConfig{Type: sortDirection, Description: "按分组行数排序。"}
 	}
 	for f, loader := range m.Loaders {
@@ -113,8 +123,8 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 					return nil, fmt.Errorf("%s.%s collides with an aggregate", m.Table, name)
 				}
 				t.measures[name] = measure{fn, f}
-				desc := fn + "(" + f + ")，忽略 NULL；数值以字符串返回以保留精度。"
-				var typ gql.Output = gql.String
+				desc := fn + "(" + f + ")，忽略 NULL。"
+				var typ gql.Output = numberOutput
 				if fn == "COUNT" {
 					typ = required(typ)
 				} else {
@@ -142,7 +152,7 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 	t.args = gql.FieldConfigArgument{
 		"where":    inputArg(t.where, "先过滤行，再计算分组和分页。"),
 		"order_by": inputArg(gql.NewList(required(gql.NewInputObject(gql.InputObjectConfig{Name: m.Name + "OrderBy", Description: "每项选择一个排序字段，多项按列表顺序生效。", Fields: order}))), "每项指定一列或一个聚合指标及方向，可按优先级传入列表。"),
-		"limit":    {Type: gql.Int, DefaultValue: 50, Description: "最多返回的行或组数，范围 0 至 200，默认 50。"},
+		"limit":    {Type: gql.Int, DefaultValue: defaultLimit, Description: "最多返回的行或组数，范围 0 至 200。"},
 		"offset":   inputArg(gql.Int, "跳过指定行或分组，最小为 0。"),
 	}
 	if m.types[m.key] != nil {
@@ -152,7 +162,7 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 		t.args["after"] = inputArg(gql.ID, "排除该主键及其之前的记录；仅适用于未分组、按主键升序且没有 offset 的查询。")
 	}
 	if len(group) > 0 {
-		t.args["distinct"] = inputArg(gql.NewList(required(gql.NewEnum(gql.EnumConfig{Name: m.Name + "Distinct", Values: group, Description: "允许作为分组键的列。"}))), "每个不同的键组合返回一行。聚合选择中普通列须列入此参数。")
+		t.args["distinct"] = inputArg(gql.NewList(required(gql.NewEnum(gql.EnumConfig{Name: m.Name + "Distinct", Values: group, Description: "允许作为分组键的列。"}))), "每个不同的键组合按 order_by 取第一行，主键用于稳定排序。有聚合时按键分组，普通列须列入此参数。")
 	}
 	t.row = gql.NewObject(gql.ObjectConfig{Name: m.Name, Description: comments[""] + " 表 " + m.Table + " 的记录或分组。仅选聚合字段且未分组时返回全表过滤后的汇总。", Fields: gql.FieldsThunk(func() gql.Fields {
 		for name, r := range t.relations {
@@ -186,7 +196,7 @@ func linkTableSchemas(tables map[string]*tableSchema) error {
 			if target == nil || !target.model.allows("list") {
 				continue
 			}
-			if err := add(t, name, tableRelation{target: target, parentKey: l.column, childKey: l.target.key}); err != nil {
+			if err := add(t, name, tableRelation{target: target, keys: l.keys}); err != nil {
 				return err
 			}
 		}
@@ -195,7 +205,7 @@ func linkTableSchemas(tables map[string]*tableSchema) error {
 			if target == nil || !target.model.allows("list") {
 				continue
 			}
-			if err := add(t, name, tableRelation{target: target, parentKey: m.key, childKey: c.target.key, pivot: c.pivot, from: c.from, to: c.to, list: true}); err != nil {
+			if err := add(t, name, tableRelation{target: target, keys: []joinKey{{m.key, c.target.key}}, pivot: c.pivot, from: c.from, to: c.to, list: true}); err != nil {
 				return err
 			}
 		}
@@ -215,10 +225,48 @@ func linkTableSchemas(tables map[string]*tableSchema) error {
 			if counts[l.target] > 1 || target.relations[reverse].target != nil || target.model.types[reverse] != nil {
 				reverse += "_by_" + name
 			}
-			if err := add(target, reverse, tableRelation{target: t, parentKey: l.target.key, childKey: l.column, list: true}); err != nil {
+			reverseKeys := make([]joinKey, len(l.keys))
+			for i, k := range l.keys {
+				reverseKeys[i] = joinKey{k.child, k.parent}
+			}
+			if err := add(target, reverse, tableRelation{target: t, keys: reverseKeys, list: true}); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// The SQL driver provides numeric columns as integers, floats or decimal text.
+// json.Number preserves the database digits without a float64 round trip.
+func databaseNumber() *gql.Scalar {
+	number := func(v any) any {
+		if data, ok := v.([]byte); ok {
+			v = string(data)
+		}
+		n := json.Number(fmt.Sprint(v))
+		if n == "" {
+			return nil
+		}
+		if _, err := json.Marshal(n); err != nil {
+			return nil
+		}
+		return n
+	}
+	return gql.NewScalar(gql.ScalarConfig{
+		Name:        "DatabaseNumber",
+		Description: "以 JSON 数字返回数据库数值，不经 float64 转换。输入支持数字及十进制数字字符串。读取大整数和高精度小数时客户端须使用精确数字解析器。",
+		Serialize:   number, ParseValue: number,
+		ParseLiteral: func(v ast.Value) any {
+			switch n := v.(type) {
+			case *ast.IntValue:
+				return number(n.Value)
+			case *ast.FloatValue:
+				return number(n.Value)
+			case *ast.StringValue:
+				return number(n.Value)
+			}
+			return nil
+		},
+	})
 }

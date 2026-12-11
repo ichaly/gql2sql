@@ -89,3 +89,10 @@ go.work.sum
 !/.agents/skills/lucide-icons/SKILL.md
 !/.agents/skills/lucide-icons/agents/openai.yaml
 !/.agents/skills/lucide-icons/scripts/check_svg.py
+
+# GraphJin 官方 SQL 用例对照
+!/internal/graphjintest/*.py
+!/internal/graphjintest/baseline.tsv
+!/scripts/test-graphjin.sh
+!/internal/graphjintest/testdata/adventureworks/queries.graphql
+!/internal/graphjintest/testdata/adventureworks/NOTICE

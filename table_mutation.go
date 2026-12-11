@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"maps"
 	"reflect"
 	"slices"
@@ -14,6 +15,9 @@ import (
 
 func (my *tableSchema) mutation(e *Engine) *gql.Field {
 	m := my.model
+	if m.key == "" {
+		return nil
+	}
 	args := gql.FieldConfigArgument{}
 	key := m.columns[m.key]
 	_, returnsKey := e.dialect.(interface{ ReturningKey(string) string })
@@ -73,7 +77,28 @@ func (my *tableSchema) mutation(e *Engine) *gql.Field {
 	}}
 }
 
-func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) (any, error) {
+func (my *tableSchema) mutationByID(e *Engine, collection *gql.Field) *gql.Field {
+	if collection.Args["where"] == nil || my.model.types[my.model.key] == nil {
+		return nil
+	}
+	args := gql.FieldConfigArgument{"id": inputArg(required(gql.ID), "目标记录的主键。")}
+	for _, action := range []string{"update", "delete"} {
+		if opt := collection.Args[action]; opt != nil {
+			args[action] = opt
+		}
+	}
+	return &gql.Field{Type: my.row, Args: args, Description: "按主键更新或删除一条记录，返回可读对象；无匹配记录时返回 null。", Resolve: func(p gql.ResolveParams) (any, error) {
+		p.Args = maps.Clone(p.Args)
+		p.Args["where"] = map[string]any{my.model.key: map[string]any{"eq": p.Args["id"]}}
+		rows, err := my.writeTable(e, p)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		return rows[0], nil
+	}}
+}
+
+func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]any, error) {
 	m := my.model
 	runner := p.Context.Value(executionKey{}).(execution).runner
 	var op string
@@ -142,9 +167,9 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) (any, error) {
 			return nil, err
 		}
 		if len(ids) == 0 {
-			return []any{}, nil
+			return []map[string]any{}, nil
 		}
-		var before any
+		var before []map[string]any
 		if op == "delete" {
 			before, err = my.returnRows(e, p, runner, ids)
 			if err != nil {
@@ -163,7 +188,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) (any, error) {
 
 func (my *tableSchema) lockKeys(ctx context.Context, e *Engine, runner Runner, s *statement) ([]any, error) {
 	q := s.dialect.Quote
-	query := "SELECT " + q(my.model.key) + " FROM " + q(my.model.Table) + s.where() + " ORDER BY " + q(my.model.key)
+	query := "SELECT " + q(my.model.key) + " FROM " + catalog.TableSQL(e.dialect, my.model.Table) + s.where() + " ORDER BY " + q(my.model.key)
 	if lock, ok := s.dialect.(interface{ LockRows() string }); ok {
 		query += lock.LockRows()
 	}
@@ -188,14 +213,13 @@ func (my *tableSchema) lockKeys(ctx context.Context, e *Engine, runner Runner, s
 
 func (my *tableSchema) changeRows(ctx context.Context, e *Engine, runner Runner, op string, patch map[string]any, ids []any, g Grant) error {
 	s := statement{dialect: e.dialect}
-	q := s.dialect.Quote
-	query := "DELETE FROM " + q(my.model.Table)
+	query := "DELETE FROM " + catalog.TableSQL(e.dialect, my.model.Table)
 	if op == "update" {
 		sets, err := my.assign(&s, patch, g)
 		if err != nil {
 			return err
 		}
-		query = "UPDATE " + q(my.model.Table) + " SET " + sets
+		query = "UPDATE " + catalog.TableSQL(e.dialect, my.model.Table) + " SET " + sets
 	}
 	matchIDs(&s, my.model.key, ids)
 	s.restrict(g.Match)
@@ -225,7 +249,7 @@ func (my *tableSchema) updateExisting(e *Engine, ctx context.Context, runner Run
 	return ids, err
 }
 
-func (my *tableSchema) returnRows(e *Engine, p gql.ResolveParams, r Runner, ids []any, scopes ...Grant) (any, error) {
+func (my *tableSchema) returnRows(e *Engine, p gql.ResolveParams, r Runner, ids []any, scopes ...Grant) ([]map[string]any, error) {
 	b := e.readContext(p.Context).Value(batchKey{}).(*readBatch)
 	c := b.compiler
 	c.affected = true
@@ -248,7 +272,7 @@ func (my *tableSchema) returnRows(e *Engine, p gql.ResolveParams, r Runner, ids 
 	if err := b.fetch(p.Context, r); err != nil {
 		return nil, err
 	}
-	return b.values[0], nil
+	return b.values[0].([]map[string]any), nil
 }
 
 func (my *tableSchema) assign(s *statement, patch map[string]any, g Grant) (string, error) {
@@ -270,7 +294,7 @@ func (my *tableSchema) assign(s *statement, patch map[string]any, g Grant) (stri
 
 // A native RETURNING can deliver scalar rows directly if the write already
 // enforces the read scope. Otherwise perform the authorized transactional read.
-func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op string, patch map[string]any, grant Grant, filter map[string]any) (any, bool, error) {
+func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op string, patch map[string]any, grant Grant, filter map[string]any) ([]map[string]any, bool, error) {
 	if _, ok := e.dialect.(interface{ ReturningKey(string) string }); !ok {
 		return nil, false, nil
 	}
@@ -292,7 +316,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 	}
 	c := tableCompiler{engine: e, statement: statement{dialect: e.dialect}}
 	q := e.dialect.Quote
-	table := q(m.Table)
+	table := catalog.TableSQL(e.dialect, m.Table)
 	query := "DELETE FROM " + table
 	if op == "update" {
 		sets, err := my.assign(&c.statement, patch, grant)
@@ -309,7 +333,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 	c.restrict(grant.Match)
 	names := make([]string, len(keys))
 	for i, f := range keys {
-		names[i] = q(f)
+		names[i] = catalog.ValueSQL(e.dialect, m.columns[f], q(f))
 	}
 	if len(names) == 0 {
 		names = []string{"1"}
@@ -375,9 +399,9 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, item
 	for i, f := range cols {
 		cols[i] = q(f)
 	}
-	sql := "INSERT INTO " + q(m.Table) + " (" + strings.Join(cols, ",") + ") VALUES " + strings.Join(tuples, ",")
+	sql := "INSERT INTO " + catalog.TableSQL(e.dialect, m.Table) + " (" + strings.Join(cols, ",") + ") VALUES " + strings.Join(tuples, ",")
 	if len(cols) == 0 {
-		sql = "INSERT INTO " + q(m.Table) + " DEFAULT VALUES"
+		sql = "INSERT INTO " + catalog.TableSQL(e.dialect, m.Table) + " DEFAULT VALUES"
 		if d, ok := e.dialect.(interface{ DefaultInsert(string) string }); ok {
 			sql = d.DefaultInsert(m.Table)
 		}

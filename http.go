@@ -17,6 +17,12 @@ type request struct {
 	Variables map[string]any `json:"variables"`
 }
 
+func (my *request) decode(r io.Reader) bool {
+	decoder := json.NewDecoder(r)
+	decoder.UseNumber()
+	return decoder.Decode(my) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
 // ServeHTTP serves queries and mutations over POST. The host authenticates
 // requests and installs its trusted identity in r.Context before this handler.
 func (my *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -35,9 +41,8 @@ func (my *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "application/json required", 415)
 		return
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	var req request
-	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF {
+	if !req.decode(http.MaxBytesReader(w, r.Body, 1<<20)) {
 		http.Error(w, "invalid JSON request", 400)
 		return
 	}

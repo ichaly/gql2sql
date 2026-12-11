@@ -325,6 +325,13 @@ func TestSQLiteIntegerPrecision(t *testing.T) {
 	if r["products_by_id"].(map[string]any)["amount"] != "9007199254740993" {
 		t.Fatal(r)
 	}
+	c.NumericScalars = true
+	e = setup(t, db, sqlite.Dialect{}, c)
+	body, err := json.Marshal(success(t, e.Execute(ctx, "{products_by_id(id:1){amount}}", "", nil)))
+	if err != nil || string(body) != `{"products_by_id":{"amount":9007199254740993}}` {
+		t.Fatal(string(body), err)
+	}
+
 }
 func TestRevisionFailureReadsThrough(t *testing.T) {
 	db := sqliteDB(t)

@@ -75,8 +75,14 @@ type Grant struct {
 }
 type Policy func(context.Context, Access) (Grant, error)
 type Config struct {
-	Management *Management
-	Actions    map[string]Action
+	// NumericScalars exposes numeric primary keys, exact numeric columns and
+	// aggregate values as JSON numbers. Exact numeric columns also accept numeric
+	// input. Primary-key lookup arguments continue to use GraphQL ID.
+	NumericScalars bool
+	// DefaultLimit is the page size advertised by introspection; zero selects 50.
+	DefaultLimit int
+	Management   *Management
+	Actions      map[string]Action
 	// Refresh enables latest-state subscriptions when positive.
 	Refresh   time.Duration
 	Resources []Resource
@@ -109,7 +115,8 @@ type Engine struct {
 type model struct {
 	Resource
 	discovered bool
-	key        string
+	key        string // Set only for a single-column primary key.
+	keys       []string
 	columns    map[string]catalog.Column
 	types      map[string]*gql.Scalar
 	object     *gql.Object
@@ -129,6 +136,12 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	if db == nil || dialect == nil || c.Policy == nil {
 		return nil, errors.New("database, dialect and policy are required")
 	}
+	if c.DefaultLimit == 0 {
+		c.DefaultLimit = 50
+	}
+	if c.DefaultLimit < 1 || c.DefaultLimit > 200 {
+		return nil, errors.New("default limit must be 1 to 200")
+	}
 	parsed, _ := lru.New[string, *ast.Document](256)
 	results, _ := lru.New[[sha256.Size]byte, string](256)
 	e := &Engine{streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results, documents: map[string]bool{}}
@@ -147,7 +160,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			return nil, err
 		}
 		if auto {
-			if !discoverable(r.Table, cols) {
+			if !discoverable(r.Table, cols, c.Discovery != nil && c.Discovery.CompositeReads) {
 				if identifier.MatchString(r.Table) {
 					pivots[r.Table] = pivotModel(r, cols)
 				}
@@ -166,7 +179,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		if len(r.Fields) == 0 {
 			return nil, fmt.Errorf("%s: no public fields", r.Table)
 		}
-		m, err := describe(cols, r)
+		m, err := describe(cols, r, auto && c.Discovery != nil && c.Discovery.CompositeReads)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +191,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		return nil, errors.New("no supported resources discovered")
 	}
 	for _, m := range models {
-		if err := m.link(ctx, db, dialect, tables); err != nil {
+		if err := m.link(ctx, db, dialect, tables, c.Discovery); err != nil {
 			return nil, err
 		}
 	}
@@ -199,6 +212,10 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			return nil, err
 		}
 	}
+	numberOutput := gql.String
+	if c.NumericScalars {
+		numberOutput = databaseNumber()
+	}
 	sortType := sortDirections()
 	comparisonTypes := map[string]*gql.InputObject{}
 	for _, m := range models {
@@ -207,7 +224,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 				return nil, fmt.Errorf("unknown operation %s.%s", m.Name, op)
 			}
 		}
-		t, err := newTableSchema(m, comments[m.Table], sortType, comparisonTypes)
+		t, err := newTableSchema(m, comments[m.Table], sortType, comparisonTypes, numberOutput, c.DefaultLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -249,6 +266,13 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 		if mutation := t.mutation(e); mutation != nil {
 			mutations[name] = mutation
+			if one := t.mutationByID(e, mutation); one != nil {
+				key := name + "_by_id"
+				if mutations[key] != nil || compiledTables[key] != nil {
+					return nil, fmt.Errorf("mutation name collision: %s", key)
+				}
+				mutations[key] = one
+			}
 		}
 	}
 	for _, m := range models {
@@ -304,7 +328,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	}
 	return e, nil
 }
-func describe(cols []catalog.Column, r Resource) (*model, error) {
+func describe(cols []catalog.Column, r Resource, composite bool) (*model, error) {
 	r.Joins = maps.Clone(r.Joins)
 	r.Fields = slices.Clone(r.Fields)
 	r.Writable = slices.Clone(r.Writable)
@@ -315,13 +339,15 @@ func describe(cols []catalog.Column, r Resource) (*model, error) {
 	for _, c := range cols {
 		m.columns[c.Name] = c
 		if c.Primary {
-			if m.key != "" {
-				return nil, fmt.Errorf("%s: composite key unsupported", r.Name)
-			}
-			m.key = c.Name
+			m.keys = append(m.keys, c.Name)
 		}
 	}
-	if !identifier.MatchString(m.key) {
+	if len(m.keys) == 1 && !identifier.MatchString(m.keys[0]) {
+		return nil, fmt.Errorf("%s: invalid primary key name", r.Name)
+	}
+	if len(m.keys) == 1 {
+		m.key = m.keys[0]
+	} else if !composite || len(m.keys) == 0 {
 		return nil, fmt.Errorf("%s: one named primary key required", r.Name)
 	}
 	if r.Tenant != "" && (!identifier.MatchString(r.Tenant) || m.columns[r.Tenant].Name == "") {
@@ -365,8 +391,8 @@ func describe(cols []catalog.Column, r Resource) (*model, error) {
 	m.Groups = slices.Clone(r.Groups)
 	m.Sums = slices.Clone(r.Sums)
 	for _, f := range m.Groups {
-		if m.types[f] == nil {
-			return nil, fmt.Errorf("unknown group %q", f)
+		if m.types[f] == nil || m.types[f] == jsonColumn {
+			return nil, fmt.Errorf("invalid group %q", f)
 		}
 	}
 	for _, f := range m.Sums {
@@ -383,9 +409,11 @@ func scalar(name string) *gql.Scalar {
 		return gql.Int
 	case "real", "float", "float4", "float8", "double", "double precision":
 		return gql.Float
+	case "json", "jsonb":
+		return jsonColumn
 	case "bool", "boolean":
 		return gql.Boolean
-	case "char", "character", "bpchar", "varchar", "character varying", "text", "timestamp", "timestamptz", "date", "datetime", "time", "longtext", "mediumtext", "tinytext", "uuid", "bigint", "int8", "numeric", "decimal":
+	case "char", "character", "bpchar", "varchar", "character varying", "text", "timestamp", "timestamptz", "date", "datetime", "time", "longtext", "mediumtext", "tinytext", "uuid", "bigint", "int8", "numeric", "decimal", "money":
 		return gql.String
 	}
 	return nil

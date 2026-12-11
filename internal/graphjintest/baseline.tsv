@@ -1,0 +1,333 @@
+source	function	scope	note	postgres_original	postgres_explicit	mysql_original	mysql_explicit	sqlite_original	sqlite_explicit
+tests/adventureworks_test.go	TestAdventureWorksAddressHierarchy	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksBillOfMaterials	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	failed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksCompositeFKJoin	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksCreditCardAnalysis	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksCustomerContactDetails	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksCustomerGeography	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksDeepCrossSchemaJoin	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksDiscovery	inventory	service metadata or database setup	outside	outside	outside	outside	outside	outside
+tests/adventureworks_test.go	TestAdventureWorksEmployeeDepartment	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksExecutiveCompensation	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksFullProductSpec	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	failed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksLargeDatasetFilter	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	failed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksOrderWithDetails	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksProductCategoryHierarchy	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	failed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksProductInventory	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksProductMarginAnalysis	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	failed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksPurchaseOrderChain	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksSalesOrderFanOut	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksSalesReasonAttribution	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	failed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksSetup	inventory	service metadata or database setup	outside	outside	outside	outside	outside	outside
+tests/adventureworks_test.go	TestAdventureWorksStoreAccountManagement	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksTopSalesperson	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksVendorSupplyChain	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/adventureworks_test.go	TestAdventureWorksWorkOrderRouting	sql	upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv	passed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/analytics_mode_partition_test.go	TestAnalyticsMode_ImplicitPartitionFromCreatedAt	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/analytics_mode_partition_test.go	TestAnalyticsMode_PartitionNoneConfigAllowsUnfiltered	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/analytics_mode_partition_test.go	TestAnalyticsMode_PartitionRequiredNoFilter	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/analytics_mode_partition_test.go	TestAnalyticsMode_PartitionSuppliedSucceeds	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/analytics_mode_partition_test.go	TestAnalyticsMode_UnrestrictedBypassesImplicitTemporal	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/analytics_mode_test.go	TestAnalyticsMode_CustomDefaultLimit	sql		passed	passed	skipped	skipped	skipped	skipped
+tests/analytics_mode_test.go	TestAnalyticsMode_ExplicitFalseReturns20	sql		passed	passed	skipped	skipped	skipped	skipped
+tests/analytics_mode_test.go	TestAnalyticsMode_OffNestedHasImplicitLimit	sql		passed	passed	skipped	skipped	skipped	skipped
+tests/analytics_mode_test.go	TestAnalyticsMode_OffReturns20	sql		passed	passed	skipped	skipped	skipped	skipped
+tests/analytics_mode_test.go	TestAnalyticsMode_OnReturnsAll	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/analytics_mode_test.go	TestAnalyticsMode_PerDBOverride	sql		skipped	skipped	skipped	skipped	skipped	skipped
+tests/analytics_mode_test.go	TestAnalyticsMode_SingleAggregateQuery	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/array_test.go	TestInsertIntoTableAndConnectToRelatedTableWithArrayColumn	sql		setup-gap	setup-gap	setup-gap	setup-gap	skipped	skipped
+tests/array_test.go	TestQueryParentAndChildrenViaArrayColumn	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/array_test.go	TestVeryComplexQueryWithArrayColumns	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/bigquerylive/serve_live_test.go	TestServeOpensLiveBigQuery	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/bigquerylive/setup_test.go	TestNormalizeSeedStatementsPreservesNonSelfReferences	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/bigquerylive/setup_test.go	TestNormalizeSeedStatementsStripsSelfReferencingFK	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/bigquerylive/setup_test.go	TestSQLRowCountsInfersFixtureCounts	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/bigquerylive/setup_test.go	TestTableStorageResponseUsesFixtureRows	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/cache_invalidation_sources_test.go	TestCombinedCacheInvalidationSources	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/catalog_control_plane_test.go	TestCatalogGraphQLControlMutationHelpersIntegration	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/catalog_control_plane_test.go	TestCatalogGraphQLDiscoveryIntegration	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/catalog_control_plane_test.go	TestCatalogGraphQLWorkflowMutationIntegration	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHouseCursor	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHouseExprAggregate	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHouseMutations	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHouseNestedAggregate	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHouseNestedLimit	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHouseNullableCursor	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHousePagination	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHouseReads	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/clickhouse_harness_test.go	TestClickHouseWindow	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/codesql_live_test.go	TestCodeSQLServiceLiveIndexAndWatch	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/codesql_live_test.go	TestMetadataGraphLiveLinksCodeSQLRefs	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/composite_fk_test.go	TestCompositeFKAllRowsMatch	sql		failed	failed	failed	failed	failed	failed
+tests/composite_fk_test.go	TestCompositeFKJoinOrderItemToVariant	sql		failed	failed	failed	failed	failed	failed
+tests/composite_fk_test.go	TestCompositeFKReverseJoin	sql		failed	failed	failed	failed	failed	failed
+tests/composite_pk_test.go	TestCompositePKFilterWhere	sql		failed	failed	failed	failed	failed	failed
+tests/composite_pk_test.go	TestCompositePKLookup	sql		failed	failed	failed	failed	failed	failed
+tests/composite_pk_test.go	TestCompositePKOrderBy	sql		failed	failed	failed	failed	failed	failed
+tests/container_retry_test.go	TestIsMissingContainerImageError	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/container_retry_test.go	TestStartGenericContainerDoesNotRetryOtherFailures	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/container_retry_test.go	TestStartGenericContainerRetriesMissingImageOnceWithForcedPull	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/core_test.go	TestAPQ	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/core_test.go	TestAllowList	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/core_test.go	TestAllowListWithNamespace	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/core_test.go	TestConfigReuse	sql		passed	passed	passed	passed	passed	passed
+tests/core_test.go	TestConfigRoleManagement	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/core_test.go	TestDisableProdSecurity	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/core_test.go	TestEnableSchema	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/core_test.go	TestParallelRuns	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/core_test.go	TestReadInConfigWithEnvVars	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/cursor_page_read_test.go	TestCursorPageAndCursorAreReadTogether	sql		skipped	skipped	skipped	skipped	skipped	skipped
+tests/databricks_simulator_test.go	TestDatabricksSimulator	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/dbint_test.go	TestMain	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/discovery_test.go	TestDiscovery	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/fstable_toplevel_test.go	TestFilesystemTableFieldAliases	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/fstable_toplevel_test.go	TestFilesystemUnknownColumnErrors	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/fstable_toplevel_test.go	TestMixedRootDBPlusFilesystemContent	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/geo_test.go	Example_queryWithGeoContains	sql		failed	failed	failed	failed	skipped	skipped
+tests/geo_test.go	Example_queryWithGeoFilter	sql		failed	failed	failed	failed	skipped	skipped
+tests/hostedemu/bigquery/discovery_scale_test.go	TestDiscoveryUsesBatchMetadataForLargeCatalog	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/hostedemu_test.go	TestCaptureDuckDBEvents	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/hostedemu_test.go	TestPlaceholderFallbackRecordsExecutionError	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/hostedemu_test.go	TestStrictModeReturnsExecutionError	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/redshift/adapter_test.go	TestDefaultFixtureBootsDuckDB	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/redshift/adapter_test.go	TestDirectDDLLowering	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/redshift/adapter_test.go	TestDiscoverySurfaces	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/redshift/adapter_test.go	TestDiscoveryUsesBatchMetadataForLargeCatalog	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/redshift/adapter_test.go	TestMapType	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/redshift/adapter_test.go	TestParseSeedRedshiftDDL	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/hostedemu/redshift/adapter_test.go	TestParseSeedRejectsPostgresOnlyDDL	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/redshift/adapter_test.go	TestTranslateSubscriptionUnbox	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/catalog/schema_test.go	TestApplyDDLUpdatesSchema	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/discovery_scale_test.go	TestDiscoveryUsesBatchMetadataForLargeCatalog	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/translate/translate_test.go	TestParseSeedStatements	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/translate/translate_test.go	TestTranslateArraySliceAndFlatten	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/translate/translate_test.go	TestTranslateDirectListAggAndCasts	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/translate/translate_test.go	TestTranslateJSONPathAndGetPath	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/translate/translate_test.go	TestTranslatePreservesQuotedJSONStringKeysAndContinuesAfterUnknownCast	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/translate/translate_test.go	TestTranslateRuntimeGraphJinJSONQuery	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/translate/translate_test.go	TestTranslateSetupCreatesExecutableDuckDBSeed	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/hostedemu/snowflake/translate/translate_test.go	TestTranslateSnowflakeFunctions	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/insert_test.go	Example_insert	sql		failed	passed	failed	passed	failed	passed
+tests/insert_test.go	Example_insertBulk	sql		failed	passed	failed	passed	failed	passed
+tests/insert_test.go	Example_insertInlineBulk	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertInlineWithValidation	sql		rejected	rejected	rejected	rejected	rejected	rejected
+tests/insert_test.go	Example_insertIntoMultipleRelatedTables	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertIntoRecursiveRelationship	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertIntoRecursiveRelationshipAndConnectTable1	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertIntoRecursiveRelationshipAndConnectTable2	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertIntoTableAndConnectToRelatedTables	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertIntoTableAndRelatedTable1	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertIntoTableAndRelatedTable2	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertIntoTableBulkInsertIntoRelatedTable	sql		failed	failed	failed	failed	failed	failed
+tests/insert_test.go	Example_insertWithCamelToSnakeCase	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/insert_test.go	Example_insertWithPresets	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/insert_test.go	Example_insertWithTransaction	sql		failed	passed	failed	passed	failed	passed
+tests/insert_test.go	TestAllowListWithMutations	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/insert_test.go	TestInsertOnConflictGetHandlesConcurrentSQLiteWinner	sql		skipped	skipped	skipped	skipped	failed	failed
+tests/insert_test.go	TestInsertOnConflictGetPreservesUnrelatedConstraintErrors	sql		negative-only	negative-only	skipped	skipped	negative-only	negative-only
+tests/insert_test.go	TestInsertOnConflictGetRetriesPostgresStatementSnapshotRace	sql		failed	failed	skipped	skipped	skipped	skipped
+tests/insert_test.go	TestInsertOnConflictGetReturnsStoredRowUnchanged	sql		failed	failed	skipped	skipped	failed	failed
+tests/intro_test.go	TestIntrospection	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/json_key_order_test.go	Example_queryJSONKeyAggregate	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/json_key_order_test.go	Example_queryJSONKeyCursorPagination	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/json_key_order_test.go	Example_queryJSONKeyNullAndListVariables	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/json_key_order_test.go	Example_queryJSONKeyNumericFilter	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/json_key_order_test.go	Example_queryJSONKeyNumericListFilters	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/json_key_order_test.go	Example_queryJSONKeyOrderBy	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/json_key_order_test.go	Example_queryJSONKeyOrderByRejectsBadKey	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/json_key_order_test.go	Example_updateJSONColumnMerge	sql		setup-gap	setup-gap	skipped	skipped	skipped	skipped
+tests/limit_variable_test.go	Example_queryWithLimitOffsetVariables	sql		failed	passed	failed	passed	failed	passed
+tests/limit_variable_test.go	Example_queryWithLimitVariableCappedAtDefaultLimit	sql		failed	failed	failed	failed	failed	failed
+tests/mock_test.go	TestMockDB	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/mssql_dialect_test.go	TestMSSQLMixedColumnSpellingsStayTableScoped	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/mssql_dialect_test.go	TestMSSQLPascalCaseNaming	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/mssql_dialect_test.go	TestMSSQLVariableLimitUnderAnalytics	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/multi_operator_filter_test.go	Example_queryMultiOperatorRange	sql		passed	passed	passed	passed	passed	passed
+tests/multidb_test.go	Example_multiDBCacheKeyIsolation	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBConfigValidation	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBConnectionPool	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBInit	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBParallelQueryThreeDatabases	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBParallelQueryTwoDatabases	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBParallelQueryWithVariables	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBQueryMongoDB	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBQueryPostgres	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBQuerySQLite	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/multidb_test.go	Example_multiDBTableMapping	inventory	cross-source workflow	outside	outside	outside	outside	outside	outside
+tests/openapi_query_regression_test.go	TestOpenAPIRowJoinWhereNullsNonMatchingObject	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/openapi_query_regression_test.go	TestOpenAPITimeoutReturnsHTTPPartialDataAndError	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/openapi_query_regression_test.go	TestOpenAPIWhereOrderAndPagingAreApplied	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/openapi_test.go	Example_queryWithOpenAPIJoin	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/openapi_test.go	TestOpenAPIJoinTablePublishesItsColumns	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/openapi_text_response_test.go	Example_queryWithOpenAPITextResponse	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/openapi_toplevel_test.go	Example_queryMixedRootDBPlusOpenAPI	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/openapi_toplevel_test.go	Example_queryWithOpenAPITopLevel	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/openapi_toplevel_test.go	Example_queryWithOpenAPITopLevelAliases	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/query_pg_test.go	Example_queryWithFunctionAndDirectives	sql		failed	failed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionFields	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionFieldsArgList	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionReturingTables	sql		failed	failed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionReturingTablesWithArgs	sql		failed	failed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionReturingTablesWithNamedArgs	sql		failed	failed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionReturingUserDefinedTypes	sql		failed	failed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionReturningSetofTable	sql		failed	failed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionReturningTableBlockedColumn	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionReturningTableLike	sql		failed	failed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithFunctionReturningTableRow	sql		failed	failed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithVariableLimit	sql		failed	passed	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithWhereInWithStaticArrayColumn	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithWhereInWithStaticNumericArrayColumn	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithWhereInWithVariableArrayColumn	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	Example_queryWithWhereInWithVariableNumericArrayColumn	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_pg_test.go	TestMutiSchema	sql		setup-gap	setup-gap	not-applicable	not-applicable	not-applicable	not-applicable
+tests/query_test.go	Example_query	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryBlockWithGraphQLRoles	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryBlockWithRoles	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryByID	sql		failed	passed	failed	passed	failed	passed
+tests/query_test.go	Example_queryBySearch	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryChildrenWithParent	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryFunctionWithJsonbParam	sql		rejected	rejected	rejected	rejected	rejected	rejected
+tests/query_test.go	Example_queryInTransaction	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryJSONPathOperations	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryJSONPathOperationsAlternativeSyntax	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryManyToManyViaJoinTable1	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryManyToManyViaJoinTable2	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryManyToManyViaJoinTable3	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryParentsWithChildren	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryViewByID	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithAddAndRemoveDirective1	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithAddAndRemoveDirective2	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithAggregation	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithAggregationBlockedColumn	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithAggregationOrderedByAggregate	sql		failed	passed	failed	passed	failed	passed
+tests/query_test.go	Example_queryWithAlternateFieldNames	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithBackwardCompatibleCursor	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithCamelToSnakeCase	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithConditionOnRelatedRows	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithCursorPagination1	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithCursorPagination2	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithCursorShortLastPage	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithDynamicOrderBy	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithExprBare	sql		failed	failed	failed	failed	skipped	skipped
+tests/query_test.go	Example_queryWithExprMul	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithExprRelatedColumn	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithExprRoleAllowlist	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithFragments1	sql		failed	passed	failed	passed	failed	passed
+tests/query_test.go	Example_queryWithFragments2	sql		failed	passed	failed	passed	failed	passed
+tests/query_test.go	Example_queryWithFragments3	sql		failed	passed	failed	passed	failed	passed
+tests/query_test.go	Example_queryWithFunctionsBlocked	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithFunctionsWithWhere	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithGlobalAggBrokenMdFix	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithHasuraCompatibleAggregation	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithLimitOffsetOrderByDistinctAndWhere	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithMultipleTopLevelTables	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithNamedCursorInvalidVariable	sql		negative-only	negative-only	negative-only	negative-only	negative-only	negative-only
+tests/query_test.go	Example_queryWithNamedCursorPagination	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithNamedCursorPaginationMultiplePages	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithNestedIndependentCursors	sql		failed	failed	failed	failed	skipped	skipped
+tests/query_test.go	Example_queryWithNestedOrderBy	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithNullLiteralFilter	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithOrderByList	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithRecursiveRelationship1	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithRecursiveRelationship2	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithRecursiveRelationshipAndAggregations	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithRemoteAPIJoin	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/query_test.go	Example_queryWithRemoteAPIJoinAliases	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/query_test.go	Example_queryWithSeveralConditionsOnRelatedTable	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithSkipAndIncludeDirective1	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithSkipAndIncludeDirective2	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithSkipAndIncludeDirective3	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithSkipAndIncludeDirective4	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithSkipAndIncludeIfArg	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithSkippingAuthRequiredSelectors	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithSyntheticTables	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithTypename	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithUnionForPolymorphicRelationships	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithUser	sql		failed	passed	failed	passed	failed	passed
+tests/query_test.go	Example_queryWithVariables	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithVariablesDefaultValue	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithView	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	Example_queryWithWhere1	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithWhereGreaterThanOrLesserThan	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithWhereHasAnyKey	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	Example_queryWithWhereIn	sql		failed	passed	failed	passed	failed	passed
+tests/query_test.go	Example_queryWithWhereNotIsNullAndGreaterThan	sql		passed	passed	passed	passed	passed	passed
+tests/query_test.go	Example_queryWithWhereOnRelatedTable	sql		failed	passed	failed	passed	failed	passed
+tests/query_test.go	TestQueryWithJsonColumn	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/query_test.go	TestResultNamingGaps	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	TestResultTruncatedRoots	sql		failed	failed	failed	failed	failed	failed
+tests/query_test.go	TestStage3_DistinctAggregateNestedJoinThroughNonDistinctColumn	sql		failed	negative-only	failed	negative-only	failed	negative-only
+tests/readonly_test.go	TestReadOnlyDB_AnonRole	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/readonly_test.go	TestReadOnlyDB_NoRolesNoTables	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/readonly_test.go	TestReadOnlyDB_RolesButNoTableConfig	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/readonly_test.go	TestReadOnlyDB_WithRolesAndTables	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/readonly_test.go	TestWritableDB_MutationsAllowed	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/redshift_native_test.go	TestRedshiftNativeSimulator	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftDiscoveryAndQuerySmoke	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftLimitedGIS	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftLimitedSearch	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftMutationDeleteReturnsPreDeleteRow	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftMutationInsertWithSuppliedPK	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftMutationUpdateByPK	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftSubscriptionBatchedPollingUser	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftSubscriptionCursorBatchedPolling	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshift_surface_test.go	TestRedshiftSubscriptionMultipleSubscribersBatched	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshiftemu/driver_test.go	TestConnectorSatisfiesRedshiftDiscovery	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/redshiftemu/driver_test.go	TestGraphJinRedshiftQuerySmoke	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/role_union_test.go	Example_queryUnionRolesFirstModeUnchanged	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/role_union_test.go	Example_queryUnionRolesMergesRules	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/role_union_test.go	Example_queryUnionRolesWithGraphQLRolesQuery	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/role_union_test.go	Example_queryUnionRolesWithSQLRolesQuery	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/role_union_test.go	Example_queryWithGroupsFilter	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/schema_diff_test.go	TestSchemaDiffMultiDB_CreateTablesAcrossDBs	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiffMultiDB_Idempotency	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiffMultiDB_IndependentDiffs	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiffMultiDB_ParseDatabaseDirective	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiffMultiDB_SameTableNameDifferentDBs	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiffMultiDB_SkipMongoDB	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_AddColumn	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_Blocklist	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_CreateTable	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_Destructive	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_DialectSpecific	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_DropTable	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_ForeignKey	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_Idempotency	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_MultipleTypes	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_NotNullColumn	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_SearchIndex	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/schema_diff_test.go	TestSchemaDiff_UniqueIndex	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeClusteredTableEndToEnd	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeFKDiscoveryLive	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeGroupByAutoDerive	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeIncludeDirectiveEmptyProjection	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeLowercaseEndToEnd	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeMutationWithPK	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeOrderByAlias	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakePhysicalIdentifierIsolation	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeTypenameMatchesUserCase	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflake_surface_test.go	TestSnowflakeVarcharPKMutation	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflakeemu/snowflakeemu_test.go	TestCaptureJSONL	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/snowflakeemu/snowflakeemu_test.go	TestCaptureJSONLDuckDBExecutionError	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/snowflakeemu/snowflakeemu_test.go	TestConnectorSatisfiesSnowflakeDiscovery	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflakeemu/snowflakeemu_test.go	TestDuckDBBackendStrictExampleQuery	inventory	SDK, server tooling, external backend or infrastructure	outside	outside	outside	outside	outside	outside
+tests/snowflakeemu/snowflakeemu_test.go	TestParseSeedSnowflakeDDL	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/snowflakeemu/snowflakeemu_test.go	TestSnowflakeDiscoveryUsesShowForKeys	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/source_grants_test.go	Example_queryWithRowRulesCarriedToRelatedTables	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/source_grants_test.go	Example_queryWithSourceAccessGrants	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/subs_test.go	Example_subscription	sql		failed	passed	failed	passed	failed	passed
+tests/subs_test.go	Example_subscriptionWithCursor	sql		setup-gap	setup-gap	setup-gap	setup-gap	setup-gap	setup-gap
+tests/subs_test.go	TestSubscription	sql		failed	failed	failed	failed	failed	failed
+tests/update_test.go	Example_setArrayColumnToEmpty	sql		failed	failed	failed	passed	failed	failed
+tests/update_test.go	Example_setArrayColumnToValue	sql		failed	failed	failed	passed	failed	failed
+tests/update_test.go	Example_update	sql		failed	passed	failed	passed	failed	passed
+tests/update_test.go	Example_updateMultipleRelatedTables1	sql		failed	failed	failed	failed	failed	failed
+tests/update_test.go	Example_updateTableAndConnectToRelatedTables	sql		failed	failed	failed	failed	failed	failed
+tests/update_test.go	Example_updateTableAndRelatedTable	sql		failed	failed	failed	failed	failed	failed
+tests/update_test.go	TestBulkUpdateMatchesRowsByPrimaryKey	sql		failed	failed	failed	failed	failed	failed
+tests/update_test.go	TestMultiAliasDelete	sql		failed	passed	failed	passed	failed	passed
+tests/update_test.go	TestMultiAliasUpdate	sql		failed	passed	failed	passed	failed	passed
+tests/update_test.go	TestMultiAliasUpdateThreeRoots	sql		failed	passed	failed	passed	failed	passed
+tests/where_in_text_test.go	Example_queryWithWhereInTextVariable	sql		failed	passed	failed	passed	failed	passed
+tests/workflows_test.go	TestWorkflowRESTExecuteGraphQLWithGetVariables	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside
+tests/workflows_test.go	TestWorkflowRESTExecuteGraphQLWithPostVariables	inventory	other backend, external integration or separate review	outside	outside	outside	outside	outside	outside

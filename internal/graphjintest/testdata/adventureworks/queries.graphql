@@ -1,0 +1,333 @@
+# GraphJin v3.28.38 AdventureWorks queries, adapted for gql2sql introspection.
+# Copyright 2022 Vikram Rangnekar. Apache-2.0. See the accompanying LICENSE and NOTICE.
+
+query OrderWithDetails {
+  salesorderheader(where: {salesorderid: {eq: 43659}}) {
+    salesorderid
+    totaldue
+    salesorderdetails: salesorderdetail {
+      productid
+      orderqty
+      unitprice
+    }
+  }
+}
+
+query ProductCategoryHierarchy {
+  product(where: {listprice: {gt: 3000}}, order_by: [{listprice: desc}, {name: asc}], limit: 1) {
+    name
+    listprice
+    productsubcategorys: productsubcategory {
+      name
+      productcategorys: productcategory {
+        name
+      }
+    }
+  }
+}
+
+query SalesOrderFanOut {
+  salesorderheader(order_by: {subtotal: desc}, limit: 1) {
+    salesorderid
+    customerid
+    salespersonid
+    customers: customer {
+      customerid
+    }
+    salespersons: salesperson {
+      businessentityid
+    }
+    salesterritorys: salesterritory {
+      name
+    }
+  }
+}
+
+query ProductInventory {
+  productinventory(order_by: {quantity: desc}, limit: 1) {
+    quantity
+    shelf
+    products: product {
+      name
+    }
+    locations: location {
+      name
+    }
+  }
+}
+
+query WorkOrderRouting {
+  workorderrouting(where: {actualcost: {gt: 0}}, order_by: {actualcost: desc}, limit: 1) {
+    actualcost
+    workorders: workorder {
+      workorderid
+      products: product {
+        name
+      }
+    }
+    locations: location {
+      name
+    }
+  }
+}
+
+query PurchaseOrderChain {
+  purchaseorderheader(order_by: {subtotal: desc}, limit: 1) {
+    purchaseorderid
+    subtotal
+    vendors: vendor {
+      name
+    }
+    shipmethods: shipmethod {
+      name
+    }
+    purchaseorderdetails: purchaseorderdetail {
+      orderqty
+      unitprice
+    }
+  }
+}
+
+query CompositeFKJoin {
+  salesorderdetail(where: {salesorderid: {eq: 43664}}, limit: 3, order_by: {productid: asc}) {
+    productid
+    specialofferid
+    specialofferproducts: specialofferproduct {
+      productid
+      specialofferid
+    }
+  }
+}
+
+query DeepCrossSchemaJoin {
+  salesterritory(where: {name: {eq: "Northwest"}}) {
+    name
+    salesorderheaders: salesorderheader(order_by: {salesorderid: asc}, limit: 1) {
+      salesorderid
+      salesorderdetails: salesorderdetail(order_by: {productid: asc}, limit: 1) {
+        productid
+        specialofferproducts: specialofferproduct {
+          products: product {
+            productid
+            name
+          }
+        }
+      }
+    }
+  }
+}
+
+query EmployeeDepartment {
+  employeedepartmenthistory(where: {businessentityid: {eq: 1}, enddate: {is_null: true}}) {
+    businessentityid
+    startdate
+    departments: department {
+      name
+      groupname
+    }
+    shifts: shift {
+      name
+    }
+  }
+}
+
+query AddressHierarchy {
+  address(order_by: {addressid: asc}, limit: 1) {
+    city
+    stateprovinces: stateprovince {
+      name
+      countryregions: countryregion {
+        name
+      }
+    }
+  }
+}
+
+query LargeDatasetFilter {
+  salesorderdetail(order_by: [{unitprice: desc}, {salesorderid: asc}, {productid: asc}], limit: 5) {
+    salesorderid
+    productid
+    orderqty
+    unitprice
+  }
+}
+
+query TopSalesperson {
+  salesperson(order_by: {salesytd: desc}, limit: 1) {
+    businessentityid
+    salesytd
+    salesquota
+    bonus
+    commissionpct
+    persons: person {
+      firstname
+      lastname
+    }
+    salesterritorys: salesterritory {
+      name
+      countryregioncode
+    }
+  }
+}
+
+query StoreAccountManagement {
+  store(order_by: {name: asc}, limit: 1) {
+    name
+    salespersons: salesperson {
+      persons: person {
+        firstname
+        lastname
+      }
+      salesterritorys: salesterritory {
+        name
+      }
+    }
+  }
+}
+
+query FullProductSpec ($name: String) {
+  product(where: {name: {eq: $name}}) {
+    name
+    productmodels: productmodel {
+      name
+    }
+    productsubcategorys: productsubcategory {
+      name
+      productcategorys: productcategory {
+        name
+      }
+    }
+    productinventorys: productinventory(order_by: {quantity: desc}, limit: 1) {
+      quantity
+      locations: location {
+        name
+      }
+    }
+  }
+}
+
+query ProductMarginAnalysis ($name: String) {
+  product(where: {name: {eq: $name}}) {
+    name
+    productcosthistorys: productcosthistory(where: {enddate: {is_null: true}}) {
+      standardcost
+      startdate
+    }
+    productlistpricehistorys: productlistpricehistory(where: {enddate: {is_null: true}}) {
+      listprice
+      startdate
+    }
+  }
+}
+
+query VendorSupplyChain {
+  productvendor(order_by: {standardprice: desc}, limit: 1) {
+    standardprice
+    averageleadtime
+    vendors: vendor {
+      name
+      creditrating
+    }
+    products: product {
+      name
+      productnumber
+    }
+  }
+}
+
+query ExecutiveCompensation {
+  employee(order_by: {businessentityid: asc}, limit: 1) {
+    businessentityid
+    jobtitle
+    hiredate
+    persons: person {
+      firstname
+      lastname
+    }
+    employeepayhistorys: employeepayhistory(order_by: {ratechangedate: desc}, limit: 1) {
+      rate
+      payfrequency
+    }
+    employeedepartmenthistorys: employeedepartmenthistory(where: {enddate: {is_null: true}}) {
+      departments: department {
+        name
+        groupname
+      }
+    }
+  }
+}
+
+query CustomerContactDetails {
+  person(order_by: {businessentityid: asc}, limit: 1) {
+    firstname
+    lastname
+    emailaddresss: emailaddress {
+      emailaddress
+    }
+    personphones: personphone {
+      phonenumber
+      phonenumbertypes: phonenumbertype {
+        name
+      }
+    }
+    businessentityaddresss: businessentityaddress {
+      addresss: address {
+        city
+        stateprovinces: stateprovince {
+          name
+        }
+      }
+    }
+  }
+}
+
+query CreditCardAnalysis {
+  salesorderheader(where: {creditcardid: {is_null: false}}, order_by: {subtotal: desc}, limit: 3) {
+    salesorderid
+    subtotal
+    creditcards: creditcard {
+      cardtype
+    }
+  }
+}
+
+query SalesReasonAttribution ($id: Int) {
+  salesorderheadersalesreason(where: {salesorderid: {eq: $id}}, order_by: {salesreasonid: asc}) {
+    salesorderid
+    salesreasons: salesreason {
+      name
+      reasontype
+    }
+  }
+}
+
+query BillOfMaterials ($aid: Int) {
+  billofmaterials(where: {enddate: {is_null: true}, bomlevel: {eq: 1}, productassemblyid: {eq: $aid}}, order_by: {componentid: asc}) {
+    perassemblyqty
+    bomlevel
+    unitmeasures: unitmeasure {
+      name
+    }
+  }
+}
+
+query CustomerGeography {
+  customer(where: {personid: {is_null: false}}, order_by: {customerid: asc}, limit: 3) {
+    customerid
+    persons: person {
+      firstname
+      lastname
+      businessentityaddresss: businessentityaddress {
+        addresss: address {
+          city
+          stateprovinces: stateprovince {
+            name
+            countryregions: countryregion {
+              name
+            }
+          }
+        }
+      }
+    }
+  }
+}

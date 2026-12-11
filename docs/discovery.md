@@ -31,9 +31,9 @@ cfg := gql2sql.Config{
 }
 ```
 
-- PostgreSQL 使用当前 schema，MySQL 使用当前数据库，SQLite 使用 main。生成独立资源时跳过视图、无主键或复合主键表、引擎的 `gql_clock_` 缓存表，以及不符合引擎标识符和主键类型要求的表。类型名按表名单数转 PascalCase，字段保留数据库列名；命名冲突可用 `Overrides` 调整。
+- PostgreSQL 默认使用当前 schema，MySQL 使用当前数据库，SQLite 使用 main。默认跳过视图、无主键或复合主键表、引擎的 `gql_clock_` 缓存表，以及不符合引擎标识符和主键类型要求的表。类型名按表名单数转 PascalCase，字段保留数据库列名；命名冲突可用 `Overrides` 调整。
 - 自动公开支持的标量列，生成查询、计数、分组、平均值、求和、最值与可执行的写操作。主键和生成列不进入更新输入。删除默认生成，资源可通过 `Operations` 限制操作，执行仍须通过 `Policy`。新增的普通列在下次构建时也会公开，应在迁移发布前配置敏感列的屏蔽规则。
-- 默认将 `tenant_id` 作为租户列并从公开字段中移除。其他租户键需要像示例一样声明。只有连接两张公开资源且目标是单列主键的物理外键自动生成关系。`category_id` 生成 `category`；没有 `_id` 后缀时使用列名加 `Ref`。被引用的对象也会生成按来源表名命名的反向集合，例如 `Category.products`。屏蔽关联列会同时移除两个方向的自动关系。
+- 默认将 `tenant_id` 作为租户列并从公开字段中移除。其他租户键需要像示例一样声明。默认发现两张公开资源之间指向单列主键的物理外键。`category_id` 生成 `category`；没有 `_id` 后缀时使用列名加 `Ref`。被引用的对象也会生成按来源表名命名的反向集合，例如 `Category.products`。屏蔽关联列会同时移除两个方向的自动关系。
 - 已有应用可继续使用 `Config.Resources` 逐表声明白名单。设置该切片会沿用显式模式；自动发现时使用 `Discovery.Overrides` 只填写例外。
 
 ### 覆盖规则
@@ -45,6 +45,8 @@ Discovery: &gql2sql.Discovery{Overrides: []gql2sql.Resource{{
     Table: "products", Operations: []string{"get", "list", "count", "stats"},
 }}},
 ```
+
+启用 `Discovery.CompositeReads` 后，有复合主键的表也可生成集合查询、聚合与快照订阅，默认排序会补齐全部主键列。按单个 ID 定位、游标翻页和通用写入要求单列主键。PostgreSQL 还会发现整组列都公开的复合外键。启用 `TableRelationNames` 可按目标表名公开无歧义的单列关联。配置和示例见 [PostgreSQL 多 schema 发现](postgres.md) 和 [AdventureWorks](adventureworks.md)。
 
 建表后先完成迁移，再调用 `New`。实例不会监听 DDL，滚动发布时要让所有实例重新生成同一份 schema。发布前用自省检查新增列、写入输入和根操作。拼错排除表名、重复覆盖同一张表或同时使用显式资源和发现配置，会导致构建失败。
 

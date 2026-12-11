@@ -130,7 +130,7 @@ func (my *Engine) setField(src *model, field string, c collection) *gql.Field {
 		if len(remove) > 0 {
 			s = bridge()
 			matchIDs(&s, c.to, remove)
-			if _, err = db.ExecContext(ctx, "DELETE FROM "+q(c.pivot.Table)+s.where(), s.args...); err != nil {
+			if _, err = db.ExecContext(ctx, "DELETE FROM "+catalog.TableSQL(my.dialect, c.pivot.Table)+s.where(), s.args...); err != nil {
 				return nil, my.failed(ctx, err)
 			}
 		}
@@ -151,7 +151,7 @@ func (my *Engine) setField(src *model, field string, c collection) *gql.Field {
 			values = append(values, "("+strings.Join(args, ",")+")")
 		}
 		if len(values) > 0 {
-			query := "INSERT INTO " + q(c.pivot.Table) + " (" + strings.Join(cols, ",") + ") VALUES " + strings.Join(values, ",")
+			query := "INSERT INTO " + catalog.TableSQL(my.dialect, c.pivot.Table) + " (" + strings.Join(cols, ",") + ") VALUES " + strings.Join(values, ",")
 			if _, err = db.ExecContext(ctx, query, s.args...); err != nil {
 				return nil, my.failed(ctx, err)
 			}
@@ -194,7 +194,7 @@ func (my *Engine) membershipScope(ctx context.Context, c collection) (map[string
 
 func (my *Engine) lockedKeys(ctx context.Context, db Runner, table, column string, stmt *statement, limit int) (map[string]bool, error) {
 	q := my.dialect.Quote
-	query := "SELECT " + q(column) + " FROM " + q(table) + stmt.where() + " ORDER BY " + q(column) + " LIMIT " + stmt.bind(limit) + my.dialect.(lockingDialect).LockRows()
+	query := "SELECT " + q(column) + " FROM " + catalog.TableSQL(my.dialect, table) + stmt.where() + " ORDER BY " + q(column) + " LIMIT " + stmt.bind(limit) + my.dialect.(lockingDialect).LockRows()
 	rows, err := readRows(ctx, db, query, stmt.args, []string{column})
 	if err != nil {
 		return nil, my.failed(ctx, err)

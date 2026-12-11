@@ -43,6 +43,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [网关组合](docs/gateway.md) | 单例、纯网关、根服务、跨模块关系与下游鉴权 |
 | [可运行样例](examples/README.md) | 商品查询、租户切换与配置控制台 |
 | [验证记录](docs/verification.md) | 三库回归、SQL 次数、并发、基准环境与复现命令 |
+| [GraphJin 三库对照](docs/graphjin-compatibility.md) · [AdventureWorks 的 22 个业务查询](docs/adventureworks.md) | 逐条业务问题、可执行查询、覆盖率和后续开发顺序 |
 
 ## 验证
 
