@@ -9,12 +9,12 @@ const marker = computed(() => {
     return {
       icon: 'i-lucide-key-square',
       label: required ? '主键' : '主键',
-      color: 'text-yellow-600',
+      color: 'text-[#af8a55]',
       size: 'size-5',
     }
   if (required)
-    return { icon: 'i-lucide-asterisk', label: '非空', color: 'text-red-600', size: 'size-7' }
-  return { icon: 'i-lucide-hash', label: '可空', color: 'text-muted', size: 'size-[22px]' }
+    return { icon: 'i-lucide-asterisk', label: '非空', color: 'text-[#b78085]', size: 'size-7' }
+  return { icon: 'i-lucide-hash', label: '可空', color: 'text-[#8795a4]', size: 'size-[22px]' }
 })
 </script>
 
