@@ -80,7 +80,7 @@ func TestCasbinPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	query := func() string {
-		return request(t, h, auth.Identity{User: "alice", Tenant: "A"}, "{listOrder{customer{name}}}", nil)
+		return request(t, h, auth.Identity{User: "alice", Tenant: "A"}, "{orders{customer{name}}}", nil)
 	}
 	if got := query(); !strings.Contains(got, "visible") || strings.Contains(got, "hidden") || strings.Contains(got, "errors") {
 		t.Fatal(got)
@@ -99,14 +99,14 @@ func TestCasbinPolicy(t *testing.T) {
 		}
 	}
 	allow("orders.Order.amount", "filter")
-	check("{listOrder(where:{amount:5}){__typename}}", true)
-	check("{listOrder(where:{amount:5}){amount}}", false)
-	check("{statsOrder{sum_amount}}", false)
-	check("mutation{updateOrder(id:1,input:{amount:7})}", false)
+	check("{orders(where:{amount:{eq:5}}){__typename}}", true)
+	check("{orders(where:{amount:{eq:5}}){amount}}", false)
+	check("{orders{sum_amount}}", false)
+	check("mutation{orders(update:{amount:7},where:{id:{eq:1}}){__typename}}", false)
 	allow("orders.Order.amount", "aggregate")
-	check("{statsOrder{sum_amount}}", true)
+	check("{orders{sum_amount}}", true)
 	allow("orders.Order.amount", "write")
-	check("mutation{updateOrder(id:1,input:{amount:7})}", true)
+	check("mutation{orders(update:{amount:7},where:{id:{eq:1}}){__typename}}", true)
 	p, _ := c.Policy("orders")
 	for _, id := range []auth.Identity{{User: "alice"}, {User: "alice", Tenant: "B"}, {Tenant: "A"}, {User: "role:sales", Tenant: "A"}} {
 		if _, err := p(context.WithValue(ctx, subject{}, id), engine.Access{Resource: "Order", Action: "list"}); err == nil {

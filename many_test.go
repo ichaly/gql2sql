@@ -55,30 +55,30 @@ func TestMany(t *testing.T) {
 			}}
 			e := setup(t, db, d.dialect, &cfg)
 			counter := &counting{Runner: db}
-			data := success(t, e.ExecuteOn(t.Context(), counter, `query Page($n:Int!){listMember{badges(first:$n){label}}}`, "Page", map[string]any{"n": 1}))
-			rows := data["listMember"].([]any)
+			data := success(t, e.ExecuteOn(t.Context(), counter, `query Page($n:Int!){members{badges(limit:$n){label}}}`, "Page", map[string]any{"n": 1}))
+			rows := data["members"].([]any)
 			if fmt.Sprint(rows) != "[map[badges:[map[label:one]]] map[badges:[map[label:two]]] map[badges:[]]]" || counter.queries.Load() != 1 {
 				t.Fatalf("SQL=%d rows=%v", counter.queries.Load(), rows)
 			}
 			counter.queries.Store(0)
-			data = success(t, e.ExecuteOn(t.Context(), counter, `{getMember(id:1){a:badges(first:1){label} b:badges(after:1){id members{id}}}}`, "", nil))
-			if fmt.Sprint(data["getMember"]) != "map[a:[map[label:one]] b:[map[id:2 members:[map[id:1] map[id:2]]]]]" || counter.queries.Load() != 1 {
+			data = success(t, e.ExecuteOn(t.Context(), counter, `{members_by_id(id:1){a:badges(limit:1){label} b:badges(after:1){id members{id}}}}`, "", nil))
+			if fmt.Sprint(data["members_by_id"]) != "map[a:[map[label:one]] b:[map[id:2 members:[map[id:1] map[id:2]]]]]" || counter.queries.Load() != 1 {
 				t.Fatal(data)
 			}
 			counter.queries.Store(0)
-			data = success(t, e.ExecuteOn(t.Context(), counter, `{listMember(order:DESC_id, first:1, offset:1){badges(first:1){members(first:1){badges(first:1){label}}}}}`, "", nil))
-			if fmt.Sprint(data["listMember"]) != "[map[badges:[map[members:[map[badges:[map[label:one]]]]]]]]" || counter.queries.Load() != 1 {
+			data = success(t, e.ExecuteOn(t.Context(), counter, `{members(order_by:{id:desc}, limit:1, offset:1){badges(limit:1){members(limit:1){badges(limit:1){label}}}}}`, "", nil))
+			if fmt.Sprint(data["members"]) != "[map[badges:[map[members:[map[badges:[map[label:one]]]]]]]]" || counter.queries.Load() != 1 {
 				t.Fatalf("nested collections: SQL=%d data=%v", counter.queries.Load(), data)
 			}
 			for _, deny = range []string{"Member", "MemberBadge", "Badge"} {
-				if len(e.Execute(t.Context(), "{listMember{badges{id}}}", "", nil).Errors) == 0 {
+				if len(e.Execute(t.Context(), "{members{badges{id}}}", "", nil).Errors) == 0 {
 					t.Fatal(deny)
 				}
 			}
 			deny = ""
 			cfg.Discovery = &engine.Discovery{Exclude: []string{"member_badges.badge_id"}}
 			masked := setup(t, db, d.dialect, &cfg)
-			if len(masked.Execute(t.Context(), "{listMember{badges{id}}}", "", nil).Errors) == 0 {
+			if len(masked.Execute(t.Context(), "{members{badges{id}}}", "", nil).Errors) == 0 {
 				t.Fatal("excluded junction exposed")
 			}
 			exec(t, db, "DROP TABLE member_badges")
@@ -89,12 +89,12 @@ func TestMany(t *testing.T) {
 			cfg.Many = []engine.Many{{Table: "member_badges", From: engine.End{Table: "members", Column: "member_id"}, To: engine.End{Table: "badges", Column: "badge_id"}}}
 			manual := setup(t, db, d.dialect, &cfg)
 			counter.queries.Store(0)
-			data = success(t, manual.ExecuteOn(t.Context(), counter, "{getMember(id:1){badges{id}}}", "", nil))
-			if fmt.Sprint(data["getMember"]) != "map[badges:[map[id:1]]]" || counter.queries.Load() != 1 {
+			data = success(t, manual.ExecuteOn(t.Context(), counter, "{members_by_id(id:1){badges{id}}}", "", nil))
+			if fmt.Sprint(data["members_by_id"]) != "map[badges:[map[id:1]]]" || counter.queries.Load() != 1 {
 				t.Fatal(data, counter.queries.Load())
 			}
 			cfg.Many = nil
-			if r := setup(t, db, d.dialect, &cfg).Execute(t.Context(), "{listMember{badges{id}}}", "", nil); len(r.Errors) == 0 {
+			if r := setup(t, db, d.dialect, &cfg).Execute(t.Context(), "{members{badges{id}}}", "", nil); len(r.Errors) == 0 {
 				t.Fatal("inferred unconstrained pair")
 			}
 			// Surrogate PK and a separate unique index also identify a junction.
@@ -102,7 +102,7 @@ func TestMany(t *testing.T) {
 			exec(t, db, "CREATE TABLE member_badges(id INTEGER PRIMARY KEY,member_id INTEGER NOT NULL,badge_id INTEGER NOT NULL,UNIQUE(badge_id,member_id), FOREIGN KEY(member_id) REFERENCES members(id), FOREIGN KEY(badge_id) REFERENCES badges(id))")
 			exec(t, db, "INSERT INTO member_badges VALUES(1,1,2)")
 			cfg.Policy = func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{Tenant: "A"}, nil }
-			data = success(t, setup(t, db, d.dialect, &cfg).Execute(t.Context(), "{listMemberBadge{id} getMember(id:1){badges{id}}}", "", nil))
+			data = success(t, setup(t, db, d.dialect, &cfg).Execute(t.Context(), "{member_badges{id} members_by_id(id:1){badges{id}}}", "", nil))
 			if !strings.Contains(fmt.Sprint(data), "badges:[map[id:2]]") {
 				t.Fatal(data)
 			}
@@ -118,8 +118,8 @@ func TestManualFollowers(t *testing.T) {
 	exec(t, db, "INSERT INTO follows VALUES('alice','Bob'),('Alice','bob')")
 	cfg := engine.Config{Policy: policy, Many: []engine.Many{{Table: "follows", From: engine.End{Table: "users", Column: "follower", Field: "following"}, To: engine.End{Table: "users", Column: "followed", Field: "followers"}}}}
 	e := setup(t, db, sqlite.Dialect{}, &cfg)
-	data := success(t, e.Execute(context.WithValue(t.Context(), identity{}, "A"), `{getUser(id:"Alice"){following{id followers{id}}}}`, "", nil))
-	if fmt.Sprint(data["getUser"]) != "map[following:[map[followers:[map[id:Alice]] id:Bob]]]" {
+	data := success(t, e.Execute(context.WithValue(t.Context(), identity{}, "A"), `{users_by_id(id:"Alice"){following{id followers{id}}}}`, "", nil))
+	if fmt.Sprint(data["users_by_id"]) != "map[following:[map[followers:[map[id:Alice]] id:Bob]]]" {
 		t.Fatal(data)
 	}
 }
@@ -138,8 +138,8 @@ func TestManyQueryCount(t *testing.T) {
 	e, c, ctx := manyFixture(t)
 	for _, n := range []int{1, 50, 100} {
 		c.queries.Store(0)
-		data := success(t, e.ExecuteOn(ctx, c, `query($n:Int!){listUser(first:$n){roles{id}}}`, "", map[string]any{"n": n}))
-		if len(data["listUser"].([]any)) != n || c.queries.Load() != 1 {
+		data := success(t, e.ExecuteOn(ctx, c, `query($n:Int!){users(limit:$n){roles{id}}}`, "", map[string]any{"n": n}))
+		if len(data["users"].([]any)) != n || c.queries.Load() != 1 {
 			t.Fatal(n, c.queries.Load())
 		}
 	}
@@ -148,7 +148,7 @@ func BenchmarkMany(b *testing.B) {
 	e, c, ctx := manyFixture(b)
 	b.ReportAllocs()
 	for b.Loop() {
-		success(b, e.ExecuteOn(ctx, c, "{listUser(first:100){roles{id}}}", "", nil))
+		success(b, e.ExecuteOn(ctx, c, "{users(limit:100){roles{id}}}", "", nil))
 	}
 }
 
@@ -160,7 +160,7 @@ func TestPartialUniqueDoesNotDeclareMembership(t *testing.T) {
 	exec(t, db, "CREATE UNIQUE INDEX active_roles ON history(user_id,role_id) WHERE active=1")
 	ctx := context.WithValue(t.Context(), identity{}, "A")
 	cfg := engine.Config{Policy: policy}
-	if r := setup(t, db, sqlite.Dialect{}, &cfg).Execute(ctx, "{listUser{roles{id}}}", "", nil); len(r.Errors) == 0 {
+	if r := setup(t, db, sqlite.Dialect{}, &cfg).Execute(ctx, "{users{roles{id}}}", "", nil); len(r.Errors) == 0 {
 		t.Fatal("partial unique index exposed a collection")
 	}
 }
@@ -204,9 +204,9 @@ func TestNestedScalarProjection(t *testing.T) {
 			ctx := context.WithValue(t.Context(), identity{}, "A")
 			e := setup(t, db, d.dialect, &engine.Config{Policy: policy})
 			const fields = "id quantity amount active day moment label"
-			want := success(t, e.Execute(ctx, "{listSample{"+fields+"}}", "", nil))["listSample"].([]any)[0]
+			want := success(t, e.Execute(ctx, "{samples{"+fields+"}}", "", nil))["samples"].([]any)[0]
 			counter := &counting{Runner: db}
-			got := success(t, e.ExecuteOn(ctx, counter, "{listEntry{sample{"+fields+"}}}", "", nil))["listEntry"].([]any)
+			got := success(t, e.ExecuteOn(ctx, counter, "{entries{sample{"+fields+"}}}", "", nil))["entries"].([]any)
 			if !reflect.DeepEqual(want, got[0].(map[string]any)["sample"]) || got[1].(map[string]any)["sample"] != nil || counter.queries.Load() != 1 {
 				t.Fatalf("direct=%v nested=%v queries=%d", want, got, counter.queries.Load())
 			}

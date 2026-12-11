@@ -14,11 +14,12 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	gql "github.com/graphql-go/graphql"
-	"github.com/graphql-go/graphql/gqlerrors"
-	"github.com/graphql-go/graphql/language/ast"
-	"github.com/graphql-go/graphql/language/parser"
+	gql "github.com/gql-go/graphql"
+	"github.com/gql-go/graphql/gqlerrors"
+	"github.com/gql-go/graphql/language/ast"
+	"github.com/gql-go/graphql/language/parser"
 	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/jinzhu/inflection"
 )
 
 // Runner is implemented by database/sql pools and transactions, and by
@@ -50,9 +51,10 @@ type Resource struct {
 // Loader resolves a typed field for every distinct key in one page.
 // A missing key produces null. Context contains the caller's identity.
 type Loader struct {
-	Type gql.Output
-	Key  string
-	Load func(context.Context, Runner, []string) (map[string]any, error)
+	Description string
+	Type        gql.Output
+	Key         string
+	Load        func(context.Context, Runner, []string) (map[string]any, error)
 }
 type Access struct {
 	Resource, Action          string
@@ -101,7 +103,7 @@ type Engine struct {
 	revision  func(context.Context, Runner, string, string) (string, error)
 	schema    gql.Schema
 	parsed    *lru.Cache[string, *ast.Document]
-	results   *lru.Cache[[sha256.Size]byte, []map[string]any]
+	results   *lru.Cache[[sha256.Size]byte, string]
 	documents map[string]bool
 }
 type model struct {
@@ -128,7 +130,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		return nil, errors.New("database, dialect and policy are required")
 	}
 	parsed, _ := lru.New[string, *ast.Document](256)
-	results, _ := lru.New[[sha256.Size]byte, []map[string]any](256)
+	results, _ := lru.New[[sha256.Size]byte, string](256)
 	e := &Engine{streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results, documents: map[string]bool{}}
 	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
 	models := map[string]*model{}
@@ -179,38 +181,74 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		if err := m.link(ctx, db, dialect, tables); err != nil {
 			return nil, err
 		}
-		m.object = gql.NewObject(gql.ObjectConfig{Name: m.Name, Fields: gql.FieldsThunk(func() gql.Fields { return m.output() })})
 	}
 	if err := connectMany(ctx, db, dialect, c, tables, pivots, hidden); err != nil {
 		return nil, err
 	}
-	for _, m := range models {
-		e.register(m, queries, mutations)
-		if m.Operations != nil {
-			for _, op := range m.Operations {
-				if queries[op+m.Name] == nil && mutations[op+m.Name] == nil {
-					return nil, fmt.Errorf("unavailable operation %s.%s", m.Name, op)
-				}
-			}
-			for _, op := range []string{"get", "list", "count", "stats", "create", "update", "delete"} {
-				if !slices.Contains(m.Operations, op) {
-					delete(queries, op+m.Name)
-					delete(mutations, op+m.Name)
-				}
-			}
-		}
-	}
 	if c.Refresh < 0 || c.Refresh > 0 && c.Refresh < 10*time.Millisecond {
 		return nil, errors.New("refresh must be zero or at least 10ms")
 	}
-	if c.Refresh > 0 {
-		for name := range models {
-			if queries["list"+name] == nil {
-				continue
+	if _, ok := dialect.(catalog.NestedSQL); !ok && len(models) > 0 {
+		return nil, errors.New("dialect must support SQL JSON projection")
+	}
+	compiledTables := map[string]*tableSchema{}
+	var comments catalog.Comments
+	if reader, ok := dialect.(catalog.CommentReader); ok {
+		comments, err = reader.Comments(ctx, db)
+		if err != nil {
+			return nil, err
+		}
+	}
+	sortType := sortDirections()
+	comparisonTypes := map[string]*gql.InputObject{}
+	for _, m := range models {
+		for _, op := range m.Operations {
+			if !slices.Contains([]string{"get", "list", "count", "stats", "create", "update", "delete"}, op) {
+				return nil, fmt.Errorf("unknown operation %s.%s", m.Name, op)
 			}
-			field := *queries["list"+name]
-			field.Description = "Latest snapshot, refreshed at the configured interval. Intermediate states may be coalesced."
-			subscriptions["watch"+name] = &field
+		}
+		t, err := newTableSchema(m, comments[m.Table], sortType, comparisonTypes)
+		if err != nil {
+			return nil, err
+		}
+		m.object = t.row
+		compiledTables[m.Table] = t
+	}
+	if err := linkTableSchemas(compiledTables); err != nil {
+		return nil, err
+	}
+	addRead := func(name string, t *tableSchema, typ gql.Output, args gql.FieldConfigArgument, description string) {
+		root := &gql.Field{Type: typ, Args: args, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
+			return p.Context.Value(batchKey{}).(*readBatch).resolve(t, p)
+		}}
+		queries[name] = root
+		if c.Refresh > 0 {
+			live := *root
+			live.Description += " 订阅先返回当前快照，之后仅推送变化，每次刷新重新鉴权。"
+			subscriptions[name] = &live
+		}
+	}
+	for _, t := range compiledTables {
+		m := t.model
+		name := m.Table
+		if m.Name != resourceName(m.Table) {
+			name = inflection.Plural(strings.ToLower(m.Name[:1]) + m.Name[1:])
+		}
+		if queries[name] != nil || mutations[name] != nil {
+			return nil, fmt.Errorf("duplicate public table name %s", name)
+		}
+		if m.allows("list") || m.allows("count") || m.allows("stats") {
+			addRead(name, t, required(gql.NewList(required(t.row))), t.args, "查询 "+name+" 的记录或分组。同库根字段与关系共用一条数据 SQL。")
+		}
+		if m.allows("get") && m.types[m.key] != nil {
+			key := name + "_by_id"
+			if queries[key] != nil || compiledTables[key] != nil {
+				return nil, fmt.Errorf("query name collision: %s", key)
+			}
+			addRead(key, t, t.row, gql.FieldConfigArgument{"id": inputArg(required(gql.ID), "记录主键。")}, "按主键返回单个对象，可选择行字段及关联。不存在或不可见时返回 null。")
+		}
+		if mutation := t.mutation(e); mutation != nil {
+			mutations[name] = mutation
 		}
 	}
 	for _, m := range models {
@@ -247,12 +285,12 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 		slices.SortFunc(e.resources, func(a, b PublicResource) int { return strings.Compare(a.Table, b.Table) })
 	}
-	config := gql.SchemaConfig{Query: gql.NewObject(gql.ObjectConfig{Name: "Query", Fields: queries})}
+	config := gql.SchemaConfig{Coercion: gql.CoercionConfig{Mode: gql.CoercionSpec}, Query: gql.NewObject(gql.ObjectConfig{Name: "Query", Description: "同库表查询、分组及配置读取。", Fields: queries})}
 	if len(subscriptions) > 0 {
-		config.Subscription = gql.NewObject(gql.ObjectConfig{Name: "Subscription", Fields: subscriptions})
+		config.Subscription = gql.NewObject(gql.ObjectConfig{Name: "Subscription", Description: "按操作订阅最新可见快照。", Fields: subscriptions})
 	}
 	if len(mutations) > 0 {
-		config.Mutation = gql.NewObject(gql.ObjectConfig{Name: "Mutation", Fields: mutations})
+		config.Mutation = gql.NewObject(gql.ObjectConfig{Name: "Mutation", Description: "写操作在一个事务中按顺序执行。", Fields: mutations})
 	}
 	e.schema, err = gql.NewSchema(config)
 	if err != nil {
@@ -411,15 +449,18 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 		}
 	}
 	var tx *sql.Tx
-	if !control && scope.pooled && op.Operation == ast.OperationTypeMutation {
-		tx, err = my.db.BeginTx(ctx, nil)
+	pool, canBegin := scope.runner.(interface {
+		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+	})
+	if !control && canBegin && op.Operation == ast.OperationTypeMutation {
+		tx, err = pool.BeginTx(ctx, nil)
 		if err != nil {
 			return failure(my.failed(ctx, err).Error())
 		}
 		defer tx.Rollback()
 		scope = execution{runner: tx}
 	}
-	result := gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: parsed, OperationName: name, Args: variables, Context: context.WithValue(ctx, executionKey{}, scope)})
+	result := gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: parsed, OperationName: name, Args: variables, Context: my.readContext(context.WithValue(ctx, executionKey{}, scope))})
 	if tx != nil {
 		if len(result.Errors) > 0 {
 			result.Data = nil

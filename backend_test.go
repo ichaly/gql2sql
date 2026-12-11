@@ -60,14 +60,14 @@ func TestAdminOperations(t *testing.T) {
 					t.Fatalf("expected rejection: %+v", r)
 				}
 			}
-			data := query(`{ countItem(contains:{title:"%_!"}, min:{price:3}, max:{price:4}) listItem(order:DESC_price,offset:1,first:1){id} statsItem(min:{price:8}){count} }`)
-			if data["countItem"] != "1" || data["listItem"].([]any)[0].(map[string]any)["id"] != "4" || data["statsItem"].([]any)[0].(map[string]any)["count"] != "2" {
+			data := query(`{ totals:items(where:{title:{contains:"%_!"},price:{gte:3,lte:4}}){count_rows} items(order_by:{price:desc},offset:1,limit:1){id} summary:items(where:{price:{gte:8}}){count:count_rows} }`)
+			if data["totals"].([]any)[0].(map[string]any)["count_rows"] != "1" || data["items"].([]any)[0].(map[string]any)["id"] != "4" || data["summary"].([]any)[0].(map[string]any)["count"] != "2" {
 				t.Fatal(data)
 			}
-			denied(`{listItem(after:"1",order:DESC_price){id}}`)
+			denied(`{items(after:"1",order_by:{price:desc}){id}}`)
 			denyFilter = true
-			denied(`{listItem(order:DESC_price){id}}`)
-			denied(`{countItem(min:{price:1})}`)
+			denied(`{items(order_by:{price:desc}){id}}`)
+			denied(`{items(where:{price:{gte:1}}){count_rows}}`)
 			denyFilter = false
 			set := `mutation {setItemLabels(id:"1",ids:["2","2"])}`
 			if r := query(set); r["setItemLabels"] != 1 {
@@ -81,7 +81,7 @@ func TestAdminOperations(t *testing.T) {
 			denied(`mutation {setItemLabels(id:"1",ids:[])}`)
 			denyDelete = false
 			get := func() []any {
-				return query(`{getItem(id:"1"){labels{id}}}`)["getItem"].(map[string]any)["labels"].([]any)
+				return query(`{items_by_id(id:"1"){labels{id}}}`)["items_by_id"].(map[string]any)["labels"].([]any)
 			}
 			if r := get(); len(r) != 1 || r[0].(map[string]any)["id"] != "2" {
 				t.Fatal(r)

@@ -1,8 +1,8 @@
 package gql2sql
 
 import (
-	gql "github.com/graphql-go/graphql"
-	"github.com/graphql-go/graphql/language/ast"
+	gql "github.com/gql-go/graphql"
+	"github.com/gql-go/graphql/language/ast"
 )
 
 // Only the immediate projection is needed here. GraphQL handles output
@@ -65,3 +65,60 @@ func included(ds []*ast.Directive, vars map[string]any) bool {
 
 // Projects reports whether the requested object field is selected after resolving fragments and directives.
 func Projects(info gql.ResolveInfo, name string) bool { return len(selectedFields(info)[name]) != 0 }
+
+// Nested selections are compiled before graphql-go invokes their resolvers.
+// Use their declared input types for the same enum, scalar and list coercion.
+func nestedArguments(field *ast.Field, vars map[string]any, defs gql.FieldConfigArgument) map[string]any {
+	args := map[string]any{}
+	for _, a := range field.Arguments {
+		if d := defs[a.Name.Value]; d != nil {
+			if value, ok := inputLiteral(a.Value, d.Type, vars); ok {
+				args[a.Name.Value] = value
+			}
+		}
+	}
+	return args
+}
+
+func inputLiteral(v ast.Value, t gql.Input, vars map[string]any) (any, bool) {
+	if _, ok := v.(*ast.NullValue); ok {
+		return nil, true
+	}
+	if variable, ok := v.(*ast.Variable); ok {
+		value, exists := vars[variable.Name.Value]
+		return value, exists
+	}
+	switch d := t.(type) {
+	case *gql.NonNull:
+		return inputLiteral(v, d.OfType, vars)
+	case *gql.List:
+		nodes := []ast.Value{v}
+		if list, ok := v.(*ast.ListValue); ok {
+			nodes = list.Values
+		}
+		values := make([]any, len(nodes))
+		for i, node := range nodes {
+			values[i], _ = inputLiteral(node, d.OfType, vars)
+		}
+		return values, true
+	case *gql.InputObject:
+		obj, ok := v.(*ast.ObjectValue)
+		if !ok {
+			return nil, false
+		}
+		values := map[string]any{}
+		for _, f := range obj.Fields {
+			if def := d.Fields()[f.Name.Value]; def != nil {
+				if item, exists := inputLiteral(f.Value, def.Type, vars); exists {
+					values[f.Name.Value] = item
+				}
+			}
+		}
+		return values, true
+	case *gql.Scalar:
+		return d.ParseLiteral(v), true
+	case *gql.Enum:
+		return d.ParseLiteral(v), true
+	}
+	return nil, false
+}

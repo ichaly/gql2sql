@@ -5,7 +5,7 @@
 ```sh
 go run ./examples
 go run ./examples -tenant B
-go run ./examples -query 'mutation {updateProduct(id:"1",input:{name:"彩色铅笔"})}'
+go run ./examples -query 'mutation {products(update:{name:"彩色铅笔"},where:{id:{eq:"1"}}){id name}}'
 ```
 
 默认查询返回租户 A 的铅笔、分类“文具”、标签“新品”和价格合计 3。切到租户 B 会返回钢笔和价格合计 15。`-query` 可执行查询、修改和自省。命令行参数模拟本地租户，宿主应用应从已认证的会话中取得租户。

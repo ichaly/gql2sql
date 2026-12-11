@@ -19,7 +19,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/change"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	gql "github.com/graphql-go/graphql"
+	gql "github.com/gql-go/graphql"
 )
 
 func TestHTTPActionAndLive(t *testing.T) {
@@ -36,7 +36,7 @@ func TestHTTPActionAndLive(t *testing.T) {
 	e := setup(t, db, sqlite.Dialect{}, c)
 	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), identity{}, "A"), 3*time.Second)
 	defer cancel()
-	stream, err := e.Subscribe(ctx, "subscription{watchProduct{name}}", "", nil)
+	stream, err := e.Subscribe(ctx, "subscription{products{name}}", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestHTTPActionAndLive(t *testing.T) {
 			if r == nil {
 				t.Fatal("early close")
 			}
-			return success(t, r)["watchProduct"].([]any)
+			return success(t, r)["products"].([]any)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 			return nil
@@ -60,14 +60,14 @@ func TestHTTPActionAndLive(t *testing.T) {
 		e.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identity{}, "A")))
 	}))
 	defer server.Close()
-	payload, _ := json.Marshal(map[string]any{"query": `mutation{createProduct(input:{name:"from HTTP"})}`})
+	payload, _ := json.Marshal(map[string]any{"query": `mutation{products(insert:{name:"from HTTP"}){__typename}}`})
 	r, err := http.Post(server.URL, "application/json", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Body.Close()
 	body, _ := io.ReadAll(r.Body)
-	if r.StatusCode != 200 || !bytes.Contains(body, []byte(`"createProduct":"1"`)) {
+	if r.StatusCode != 200 || !bytes.Contains(body, []byte(`"products":[{"__typename":"Product"}]`)) {
 		t.Fatal(r.StatusCode, string(body))
 	}
 	if len(receive()) != 1 {
@@ -77,7 +77,7 @@ func TestHTTPActionAndLive(t *testing.T) {
 	if len(result.Errors) == 0 {
 		t.Fatal("expected rollback")
 	}
-	if success(t, e.Execute(ctx, "{countProduct}", "", nil))["countProduct"] != "1" {
+	if success(t, e.Execute(ctx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "1" {
 		t.Fatal("failed action committed")
 	}
 	cancel()
@@ -103,7 +103,7 @@ func TestSQLCountBound(t *testing.T) {
 	ctx := context.WithValue(t.Context(), identity{}, "A")
 	for _, n := range []int{1, 50, 100} {
 		counter := &counting{Runner: db}
-		success(t, e.ExecuteOn(ctx, counter, `query($n:Int!){listProduct(first:$n){name maker{name}}}`, "", map[string]any{"n": n}))
+		success(t, e.ExecuteOn(ctx, counter, `query($n:Int!){products(limit:$n){name maker{name}}}`, "", map[string]any{"n": n}))
 		if counter.queries.Load() != 1 {
 			t.Fatalf("%d rows needed %d SQL queries", n, counter.queries.Load())
 		}
@@ -113,12 +113,18 @@ func TestSQLCountBound(t *testing.T) {
 type counting struct {
 	engine.Runner
 	queries atomic.Int32
+	execs   atomic.Int32
 }
 
 func (my *counting) QueryContext(ctx context.Context, sql string, args ...any) (*sql.Rows, error) {
 	my.queries.Add(1)
 	return my.Runner.QueryContext(ctx, sql, args...)
 }
+func (my *counting) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	my.execs.Add(1)
+	return my.Runner.ExecContext(ctx, query, args...)
+}
+
 func TestConcurrentCacheAndFragments(t *testing.T) {
 	db := sqliteDB(t)
 	exec(t, db, "CREATE TABLE products(id INTEGER PRIMARY KEY,tenant text,name text)")
@@ -136,7 +142,7 @@ func TestConcurrentCacheAndFragments(t *testing.T) {
 	}
 	c.Revision = clock.Revision
 	e := setup(t, db, sqlite.Dialect{}, c)
-	const query = `query($show:Boolean!){listProduct{...Names @include(if:$show) id}} fragment Names on Product{label:name second:name}`
+	const query = `query($show:Boolean!){products{...Names @include(if:$show) id}} fragment Names on Product{label:name second:name}`
 	var wg sync.WaitGroup
 	for i := range 12 {
 		wg.Add(1)
@@ -167,12 +173,12 @@ func TestScopedStats(t *testing.T) {
 		return engine.Grant{Tenant: "A", Match: map[string]any{"owner": "alice"}}, nil
 	}
 	e := setup(t, db, sqlite.Dialect{}, c)
-	r := success(t, e.Execute(t.Context(), "{statsProduct(group:BY_name){group count sum_amount} getProduct(id:2){name}}", "", nil))
-	group := r["statsProduct"].([]any)[0].(map[string]any)
-	if group["count"] != "2" || group["sum_amount"] != "9" || r["getProduct"] != nil {
+	r := success(t, e.Execute(t.Context(), "{summary:products(distinct:[name]){name count:count_rows sum_amount} products_by_id(id:2){name}}", "", nil))
+	group := r["summary"].([]any)[0].(map[string]any)
+	if group["count"] != "2" || group["sum_amount"] != "9" || r["products_by_id"] != nil {
 		t.Fatal(r)
 	}
-	if success(t, e.Execute(t.Context(), "mutation{deleteProduct(id:2)}", "", nil))["deleteProduct"] != "0" {
+	if rows := success(t, e.Execute(t.Context(), "mutation{products(delete:true,where:{id:{eq:2}}){__typename}}", "", nil))["products"].([]any); len(rows) != 0 {
 		t.Fatal("owner restriction")
 	}
 }
@@ -188,7 +194,7 @@ func TestHTTPSubscription(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", srv.URL, strings.NewReader(`{"query":"subscription{watchProduct{name}}"}`))
+	req, err := http.NewRequestWithContext(ctx, "POST", srv.URL, strings.NewReader(`{"query":"subscription{products{name}}"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +220,7 @@ func TestHTTPSubscription(t *testing.T) {
 			frame.WriteString(line)
 		}
 	}
-	if got := read(); !strings.Contains(got, `"watchProduct":[]`) {
+	if got := read(); !strings.Contains(got, `"products":[]`) {
 		t.Fatal(got)
 	}
 	exec(t, db, "INSERT INTO products VALUES(1,'A','external')")
@@ -227,11 +233,11 @@ func TestAtomicMutation(t *testing.T) {
 	exec(t, db, "CREATE TABLE products(id integer primary key,tenant text,name text UNIQUE)")
 	e := setup(t, db, sqlite.Dialect{}, configured())
 	ctx := context.WithValue(t.Context(), identity{}, "A")
-	r := e.Execute(ctx, `mutation{a:createProduct(input:{name:"same"}) b:createProduct(input:{name:"same"})}`, "", nil)
+	r := e.Execute(ctx, `mutation{a:products(insert:{name:"same"}){__typename} b:products(insert:{name:"same"}){__typename}}`, "", nil)
 	if len(r.Errors) == 0 || r.Data != nil {
 		t.Fatal(r)
 	}
-	if success(t, e.Execute(ctx, "{countProduct}", "", nil))["countProduct"] != "0" {
+	if success(t, e.Execute(ctx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "0" {
 		t.Fatal("partial commit")
 	}
 }
@@ -256,8 +262,8 @@ func TestClockMoveRollbackAndRecovery(t *testing.T) {
 	ctxB := context.WithValue(t.Context(), identity{}, "B")
 	count := func(e *engine.Engine, ctx context.Context, want string) {
 		t.Helper()
-		r := success(t, e.Execute(ctx, "{countProduct listProduct{id}}", "", nil))
-		if r["countProduct"] != want {
+		r := success(t, e.Execute(ctx, "{totals:products{count_rows} products{id}}", "", nil))
+		if r["totals"].([]any)[0].(map[string]any)["count_rows"] != want {
 			t.Fatal(r, want)
 		}
 	}
@@ -295,15 +301,15 @@ func TestRegisteredDocumentsAndIntrospection(t *testing.T) {
 	r := success(t, e.Execute(t.Context(), schema, "", nil))
 	doc := r["__schema"].(map[string]any)
 	fields := doc["queryType"].(map[string]any)["fields"].([]any)
-	if len(fields) != 1 || fields[0].(map[string]any)["name"] != "listProduct" || doc["mutationType"] != nil {
+	if len(fields) != 1 || fields[0].(map[string]any)["name"] != "products" || doc["mutationType"] != nil {
 		t.Fatal(r)
 	}
-	if len(e.Execute(t.Context(), "{listProduct{id}}", "", nil).Errors) == 0 {
+	if len(e.Execute(t.Context(), "{products{id}}", "", nil).Errors) == 0 {
 		t.Fatal("unregistered document")
 	}
 	c.Documents = nil
 	e = setup(t, db, sqlite.Dialect{}, c)
-	if len(e.Execute(t.Context(), "{countProduct}", "", nil).Errors) == 0 {
+	if len(e.Execute(t.Context(), "{totals:products{count_rows}}", "", nil).Errors) == 0 {
 		t.Fatal("undocumented capability")
 	}
 }
@@ -315,8 +321,8 @@ func TestSQLiteIntegerPrecision(t *testing.T) {
 	c.Resources[0].Fields = append(c.Resources[0].Fields, "amount")
 	e := setup(t, db, sqlite.Dialect{}, c)
 	ctx := context.WithValue(t.Context(), identity{}, "A")
-	r := success(t, e.Execute(ctx, "{getProduct(id:1){amount}}", "", nil))
-	if r["getProduct"].(map[string]any)["amount"] != "9007199254740993" {
+	r := success(t, e.Execute(ctx, "{products_by_id(id:1){amount}}", "", nil))
+	if r["products_by_id"].(map[string]any)["amount"] != "9007199254740993" {
 		t.Fatal(r)
 	}
 }
@@ -335,13 +341,13 @@ func TestRevisionFailureReadsThrough(t *testing.T) {
 	c.OnError = func(context.Context, error) { reports.Add(1) }
 	e := setup(t, db, sqlite.Dialect{}, c)
 	ctx := context.WithValue(t.Context(), identity{}, "A")
-	query := "{countProduct}"
-	if success(t, e.Execute(ctx, query, "", nil))["countProduct"] != "0" {
+	query := "{totals:products{count_rows}}"
+	if success(t, e.Execute(ctx, query, "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "0" {
 		t.Fatal("initial count")
 	}
 	offline.Store(true)
 	exec(t, db, "INSERT INTO products VALUES(1,'A','external')")
-	if success(t, e.Execute(ctx, query, "", nil))["countProduct"] != "1" || reports.Load() != 1 {
+	if success(t, e.Execute(ctx, query, "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "1" || reports.Load() != 1 {
 		t.Fatal("stale fallback")
 	}
 }
@@ -385,10 +391,10 @@ func TestNestedTransactionAndRevision(t *testing.T) {
 	}}}}
 	e := setup(t, db, sqlite.Dialect{}, &cfg)
 	ctx := context.WithValue(t.Context(), identity{}, "A")
-	const query = "{listProduct{brand{name label}}}"
+	const query = "{products{brand{name label}}}"
 	check := func(result *gql.Result, want string) {
 		t.Helper()
-		rows := success(t, result)["listProduct"].([]any)
+		rows := success(t, result)["products"].([]any)
 		if len(rows) != 2 {
 			t.Fatalf("rows=%v", rows)
 		}

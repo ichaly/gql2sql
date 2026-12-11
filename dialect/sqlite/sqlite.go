@@ -96,3 +96,5 @@ func (my Dialect) DecodeDate(kind string, v, probe any) any {
 	}
 	return t.Format(time.RFC3339Nano)
 }
+
+func (my Dialect) ReturningKey(key string) string { return " RETURNING " + my.Quote(key) }

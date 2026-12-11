@@ -4,9 +4,9 @@ import (
 	"errors"
 	"slices"
 
-	gql "github.com/graphql-go/graphql"
-	"github.com/graphql-go/graphql/language/ast"
-	"github.com/graphql-go/graphql/language/parser"
+	gql "github.com/gql-go/graphql"
+	"github.com/gql-go/graphql/language/ast"
+	"github.com/gql-go/graphql/language/parser"
 )
 
 // Management provides optional, independently authorized configuration operations.

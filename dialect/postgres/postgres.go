@@ -97,6 +97,9 @@ func (my Dialect) JSONScalar(column catalog.Column, expr string) string {
 	return expr
 }
 func (my Dialect) JSONRow(values []string) string {
+	if len(values) == 0 {
+		return "'[]'::json"
+	}
 	for i, value := range values {
 		values[i] = "to_json(" + value + ")"
 	}
@@ -123,3 +126,5 @@ func (my Dialect) DecodeDate(kind string, v, probe any) any {
 	}
 	return v
 }
+
+func (my Dialect) ReturningKey(key string) string { return " RETURNING " + my.Quote(key) }

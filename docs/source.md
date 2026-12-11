@@ -2,102 +2,27 @@
 
 第一次读这个项目，可以先运行 `go run ./examples`，再打开[商品样例](../examples/main.go)。其中的建表语句是输入，`engine.New` 生成 GraphQL schema，`e.Execute` 执行商品查询。沿着这两个调用，便能分别看到引擎如何理解一张表，以及它如何读取一页数据。
 
-## 跟读一次带关联的查询
-
-以下操作可以直接传给商品样例。样例从 Go 调用引擎，跳过 HTTP 层，适合在下面的函数上设断点。
+## 跟读一次查询
 
 ```sh
-go run ./examples -query '{ listProduct(first: 2) { name category { name } tags { name } } }'
+go run ./examples -query '{ products(limit: 2) { name category { name } tags { name } } summary:products { count_rows sum_price } }'
 ```
 
-![启动时从表生成 schema；请求时检查各层权限，将商品页、分类和标签编译为一条 SQL。](assets/query.png)
+1. [engine.go](../engine.go) 从数据库读取列、键、关系和资源配置。
+2. [table_schema.go](../table_schema.go) 将列、比较符、聚合指标及关系声明为 GraphQL 类型。校验和 SQL 编译共用这些声明。
+3. [table_query.go](../table_query.go) 将每个根字段编译为参数化选择，在根字段解析结束后一次发往数据库。关联在目标表权限范围内独立排序、分页。多根结果或关联通过数据库的 JSON 函数装配，简单的单根查询可直接读取行。
+4. [table_mutation.go](../table_mutation.go) 生成写入。引擎应方言和权限需求使用 RETURNING 或事务内回读。
+5. [subscription.go](../subscription.go) 定时用同一套查询编译器刷新并比较快照。
 
-[查看可编辑的 SVG 图源](assets/query.svg)
+## 按职责定位
 
-### 启动时识别商品表
-
-`New` 调用 `resourcesFor` 选表，通过方言读取列。自动发现模式的 `infer` 推断公开字段和写入范围，`describe` 把列与资源配置整理为内部 model。
-
-[engine.go](../engine.go) · [discovery.go](../discovery.go)
-
-### 生成可自省的字段
-
-`model.link` 将商品的 category_id 映射为 category 关联，`connectMany` 绑定样例显式声明的商品标签中间表。`model.output` 定义对象字段，`register` 注册 listProduct 等根操作。到这一步，客户端已经可以通过自省看到 category 和 tags。
-
-[relation.go](../relation.go) · [many.go](../many.go) · [schema.go](../schema.go)
-
-### 校验请求并确定所需列
-
-`Execute → run → prepare` 取得通过 schema 校验的文档；`run` 选择要执行的操作。GraphQL 执行到 listProduct 时调用 `resolve`。它通过 `selectedFields` 和 `model.project` 提取投影，除 name 外还会读出装配关联所需的键。
-
-[engine.go](../engine.go) · [selection.go](../selection.go) · [schema.go](../schema.go)
-
-### 在读取前应用权限
-
-`resolve` 把动作、投影、过滤等信息交给 `authorize`。宿主策略返回 Grant，引擎把当前租户并入行条件。`read` 将条件与分页参数绑定到 SQL，为关联编译保留根表分页范围。
-
-[policy.go](../policy.go) · [sql.go](../sql.go)
-
-### 递归编译关联
-
-`readNested` 把商品页放入根 CTE。`nestedQuery.edges` 为分类生成相关子查询，为标签编译中间表成员条件、逐父分页和有序 JSON 聚合；每个目标资源和中间表都先经过授权。数据库一次返回整页及关联，`projection.complete` 用字段投影还原 GraphQL 的对象与集合，并执行宿主计算字段。
-
-[nested.go](../nested.go) · [relation.go](../relation.go) · [many.go](../many.go)
-
-想验证是否出现 N+1，可以运行 `go test -run '^(TestSQLCountBound|TestManyQueryCount)$' -v .`。这两个用例直接统计访问数据库的次数，分别覆盖多对一和多对多。
-
-## 代码树
-
-仓库有两个 Go 模块。根模块提供单库引擎，`gateway/` 有自己的 go.mod，负责组合多个服务。根目录的生产 Go 文件属于同一个包，按执行职责分文件。
-
-```text
-gql2sql/
-├── go.mod、go.sum                  根模块依赖和校验和
-├── engine.go                       引擎构建与 Go 调用入口
-├── discovery.go、schema.go          发现资源、生成 GraphQL 操作
-├── filter.go、membership.go         搜索与排序参数、整组关联写入
-├── admin/                          管理端配置读取、校验、持久化与发布
-├── operation.go、selection.go       文档检查、取出本次实际选择的字段
-├── policy.go、sql.go、stats.go       检查授权、执行 CRUD 与统计
-├── nested.go                       单库嵌套 SQL 编译与解码
-├── relation.go、many.go             本地对象关联与中间表集合
-├── action.go                       自定义业务 mutation
-├── http.go、subscription.go         HTTP 接入与快照订阅
-├── catalog/                        各数据库共用的元数据接口
-├── dialect/
-│   ├── postgres/                   PostgreSQL 实现
-│   ├── mysql/                      MySQL 实现
-│   └── sqlite/                     SQLite 实现
-├── auth/                           Casbin 适配器与内置策略模型
-├── change/                         数据修订时钟及迁移生成器
-├── internal/journal/               MySQL 与 SQLite 共用的触发器 SQL 生成函数
-├── examples/main.go                商品查询和配置控制台共用的示例入口
-├── gateway/
-│   ├── go.mod、go.sum              网关模块依赖和校验和
-│   ├── gateway.go、relation.go      服务组合和跨服务关联
-│   └── *_test.go                   组合、授权和批量读取测试
-├── *_test.go                       根引擎的行为、性能与集成测试
-├── scripts/test.sh                 临时数据库与双模块验证入口
-├── docs/                           按功能拆分的使用文档和验证记录
-├── README.md                       接入示例和文档导航
-├── AGENTS.md                       仓库开发与验证约定
-└── .gitignore                      文件跟踪规则
-```
-
-## 按职责定位实现
-
-| 想了解的问题 | 先看哪里 | 从哪个符号读起 |
-|---|---|---|
-| 宿主传入哪些配置？事务归谁管理？ | [engine.go](../engine.go) | `Config`、`Resource` 描述公开配置。`Execute` 管理独立 mutation 的事务；`ExecuteOn` 复用调用方传入的 Runner。 |
-| PostgreSQL、MySQL、SQLite 的差异放在哪里？ | [catalog.go](../catalog/catalog.go) · [postgres.go](../dialect/postgres/postgres.go) · [mysql.go](../dialect/mysql/mysql.go) · [sqlite.go](../dialect/sqlite/sqlite.go) | 先看 `catalog.Column` 和 `catalog.Dialect`，再对照方言的 `Columns`、`Relations`、`UniqueKeys`。前者约定引擎需要的数据，后者用各自的系统目录或 PRAGMA 取得数据。 |
-| 为什么某个字段或操作没出现在自省里？ | [discovery.go](../discovery.go) · [schema.go](../schema.go) · [engine.go](../engine.go) | `infer` 决定字段范围，`register` 根据主键、默认值和可写列生成读写操作，`New` 再应用 Operations 白名单。 |
-| 别名、片段、条件指令与请求大小由谁处理？ | [operation.go](../operation.go) · [selection.go](../selection.go) | `operation` 按名称选操作，`checkTokens`、`budget` 限制复杂度。`selectedFields` 展开片段并考虑 include/skip，为按需读取列提供依据。 |
-| 新增、更新、删除与统计走哪条路径？ | [schema.go](../schema.go) · [sql.go](../sql.go) · [stats.go](../stats.go) | `resolve` 按操作分派。`write` 执行参数化写入；`read` 处理列表及计数；`statsField` 定义统计的 GraphQL 形状，`stats` 生成分组与求和 SQL。 |
-| 自定义字段和业务动作如何扩展？ | [engine.go](../engine.go) · [sql.go](../sql.go) · [action.go](../action.go) | 计算字段从 `Loader` 读到 `loadFields`，看一批键如何一次传给业务函数。写操作从 `Action` 读到 `Engine.action`，看授权后的 Grant 和事务 Runner 如何交给业务回调。 |
-| 数据权限与 Casbin 如何衔接？ | [policy.go](../policy.go) · [auth.go](../auth/auth.go) · [model.conf](../auth/model.conf) | 引擎通过 `authorize` 调宿主策略并校验行条件。`auth.Config.Policy` 把当前模块、身份和字段用途转换为 Casbin 检查。内置模型定义域、角色和规则匹配方式。 |
-| 外部写入后为何能读到新值？ | [sql.go](../sql.go) · [change.go](../change/change.go) · [triggers.go](../internal/journal/triggers.go) | 从读端 `fetch` 看缓存命中条件，再看 `Clock.Revision` 如何取得已提交版本。`Clock.Migration` 生成版本表和触发器 DDL；MySQL、SQLite 复用 `journal.Rows`，PostgreSQL 在自己的方言内生成触发器。 |
-| 网络请求与订阅从哪里进入？ | [http.go](../http.go) · [subscription.go](../subscription.go) | `ServeHTTP` 解码 JSON 后调用 Execute，SSE 请求转到 `serveStream`。`Subscribe` 执行快照查询，比较结果、发送变化并在 context 取消时释放资源。 |
-| 单库关系与跨服务关系如何区分？ | [relation.go](../relation.go) · [many.go](../many.go) · [gateway.go](../gateway/gateway.go) · [网关 relation.go](../gateway/relation.go) | 根包的 [nested.go](../nested.go) 递归编译同库关联。网关的 `Compose` 读取服务 schema 并生成组合入口；网关 `connect` 校验跨模块关系声明，`join.fill` 收集引用键、从目标服务批量取数并回填。 |
+| 内容 | 代码 |
+|---|---|
+| 数据库发现、外键与中间表 | [discovery.go](../discovery.go) · [relation.go](../relation.go) · [many.go](../many.go) |
+| 变量、片段、过滤条件 | [selection.go](../selection.go) · [predicate.go](../predicate.go) |
+| 权限与宿主扩展 | [policy.go](../policy.go) · [业务动作](../action.go) · [Casbin 适配器](../auth/auth.go) |
+| 三种数据库的 SQL 差异 | [PostgreSQL](../dialect/postgres/postgres.go) · [MySQL](../dialect/mysql/mysql.go) · [SQLite](../dialect/sqlite/sqlite.go) |
+| 网络请求与业务网关 | [HTTP](../http.go) · [WebSocket](../websocket.go) · [跨服务关联](../gateway/relation.go) |
 
 ## 用样例和测试对照行为
 

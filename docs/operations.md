@@ -1,60 +1,66 @@
-# CRUD、分页与自省
+# 查询、写入与自省
 
-对于含有 `price` 列且通过 `category_id` 外键引用分类的商品表，可直接执行：
+建表后重新构建引擎，GraphiQL 的 Docs 会列出本次 schema 的资源、输入、运算符、枚举、返回类型和参数说明。默认用表名作为集合字段名。显式修改资源名时，集合字段采用该名称的复数形式，首字母小写。使用标准 GraphQL 变量、别名、片段和条件指令。
 
 ```graphql
 query Catalog($after: ID) {
-  listProduct(first: 50, after: $after) {
+  products(limit: 20, after: $after) {
     id
     name
     category { name }
+    tags(limit: 3, order_by: {id: desc}) { name }
   }
-  statsProduct(group: BY_category_id) { group count sum_price }
+  total: products { count_rows }
 }
 ```
 
-## 分页与操作参数
+一次同库查询中的多个根字段、关联、过滤、聚合和分页共同生成一条参数化数据 SQL。纯自省不查业务表。可选的修订号回调、宿主 Loader 和远程网关有各自的 I/O。
 
-列表默认按主键升序，`after` 为上一页最后一条主键，默认 50 条，上限 200 条。过滤输入支持已开放列的等值条件。主键使用 ID；大整数、十进制数、计数和受影响行数使用字符串传输。统计采用底层数据库的数值语义。普通资源使用单列主键，支持多对一关系和通过中间表的多对多集合。内置三种方言将每个 get/list 根字段及其同库多层关联编译为一条参数化 SQL。多个独立根字段分别执行，宿主自定义 Loader 和跨服务关系有各自的数据访问。配置错误、歧义关系和不支持的公开字段类型会阻止构建。
+## 读取与分页
 
-| 根字段（以 Product 为例） | 参数与结果 |
+| 写法 | 含义 |
 |---|---|
-| `getProduct` | 以 `id: ID!` 获取可见对象，没有匹配行时返回 null |
-| `listProduct` | `where` 中多个等值条件同时生效。主键公开时可传 `ids` 批量选择，最多 200 个 |
-| `countProduct` | 可用相同的 `where`，返回符合行权限的总条数，类型为 String |
-| `createProduct` | 输入来自可写列。必填且无默认值的普通列在创建输入中必填，无默认值的非生成主键也需提供 |
-| `updateProduct` | 以 `id` 定位，用 `input` 提交要更新的列 |
-| `deleteProduct` | 以 `id` 定位。三个写入操作均返回受影响行数字符串，例如 `"1"` |
+| `products_by_id(id: "1") { name }` | 获取一个对象，目标不存在或不可见时为 null |
+| `products(where: {id: {in: [1, 2]}}) { id }` | 批量读取匹配的可见行 |
+| `products(where: {price: {gte: 5, lteq: 80}}) { id }` | 两个边界均包含在内 |
+| `products(where: {category: {name: {eq: "文具"}}}) { id }` | 至少存在一条符合条件且可见的关联记录 |
+| `products(order_by: [{price: desc}, {name: asc}], limit: 20, offset: 40) { id }` | 按列表顺序排序，未指定的主键追加为稳定排序键 |
+| `products(after: "50", limit: 20) { id }` | 从上一页最后一个主键之后取数，要求主键升序、零 offset、无分组 |
 
-## 搜索、范围与排序
+每页默认 50 条，上限 200 条。集合关系的分页参数对每个父对象独立生效。比较操作按列类型生成，可通过 `__type` 查看。文字子串使用 `contains`，SQL 通配符模式使用 `like`，空值判断使用 `is_null`。同一对象中的条件同时生效，`and`、`or` 与 `not` 可嵌套。租户及行权限与客户端条件一起进入 SQL。
+
+## 写入
 
 ```graphql
-query Search {
-  listProduct(contains: {name: "笔"}, min: {price: 2}, max: {price: 80},
-              order: DESC_price, first: 20, offset: 0) { id name price }
-  countProduct(contains: {name: "笔"}, min: {price: 2}, max: {price: 80})
+mutation Rename($id: ID!, $name: String!) {
+  products(update: {name: $name}, where: {id: {eq: $id}}) { id name }
 }
 ```
 
-where、contains、min、max 可组合，各字段之间使用 AND。contains 对文本列进行字面子串匹配，百分号和下划线按普通字符处理，大小写由数据库的 LIKE 和排序规则决定。数值与日期时间字段可使用包含边界的 min/max，参数类型以自省为准。相同过滤可用于列表、计数、统计，已启用的 watch 沿用列表参数。
+每个表 mutation 选择一个动作。schema 根据表结构、可写字段和允许的操作生成参数。更新和删除要求有效的 `where`。返回值为当前身份可读的行列表，可选择普通字段和关联。根对象的聚合使用集合查询。
 
-order 是由公开列生成的枚举，升序使用 ASC_列名，降序使用 DESC_列名。重复的排序值用主键升序区分，空值位置沿用数据库默认。自定义排序使用 first/offset 分页；并发增删可能改变页边界。after 仅用于按主键升序且 offset 为零的列表。显式筛选和排序字段均检查 filter 权限。普通 B 树索引通常无法加速任意位置的子串搜索，大表应在真实数据量下验证执行计划。
+| 参数 | 返回和约束 |
+|---|---|
+| `insert` | 创建后返回记录。传单个对象或对象列表。批量模式下每行须提供主键和相同的列集合，三个数据库都能用一条 INSERT 写入并准确回读 |
+| `update` | 更新匹配行，省略的列保留原值，可空列传 `null` 时清空。返回修改后的记录 |
+| `upsert` | 提供主键和创建输入，已有可更新记录时修改，否则尝试创建。需要创建和更新权限。唯一约束冲突会回滚 |
+| `delete: true` | 删除匹配行，返回删除前的可见数据 |
 
-## 通过自省确认可用操作
+同一 mutation 的根字段在同一事务中依次执行。数据库支持且读取权限允许时，普通更新和删除直接使用 RETURNING。需要稳定记录集合、关联投影或方言缺少 RETURNING 时，在该事务内定位或回读记录。显式传入已有事务时，调用者负责提交或回滚。[事务与 GORM](transactions.md)
 
-自动发现时，隐藏必填且无默认值的非租户列可能使创建操作无法生成；隐藏主键会移除按键读取、更新、删除和游标参数。可写列为空时没有更新操作。管理后台应从自省中读取可用操作、参数、输入类型和必填性，再按业务权限展示按钮。共享 schema 不描述当前用户能看到哪些行。
+跨表业务写入可以注册具名 mutation，多对多成员变更可以声明专用操作。表的写入输入只包含该表的可写列。分页支持 offset 和主键 after；GraphJin 的不透明游标、嵌套 connect/disconnect 和分析指令属于额外的上游语法。[自定义动作](extensions.md) · [多对多成员](many.md)
+
+## GraphiQL 自省
 
 ```graphql
-query Inspect {
-  __schema { queryType { fields { name } } mutationType { fields { name } } }
-  __type(name: "Product") { fields { name } }
+query Docs {
+  __schema {
+    queryType { fields { name description args { name description defaultValue } } }
+    mutationType { fields { name description args { name description } } }
+    subscriptionType { fields { name description } }
+  }
+  __type(name: "Product") { fields { name description } }
 }
 ```
 
-```graphql
-mutation Rename { updateProduct(id: "1", input: {name: "彩色铅笔"}) }
-```
-
-[可执行的查询与修改示例](../examples/README.md)
-
-[返回模块目录](../README.md)
+普通字段和聚合字段共用表的输出类型。组合约束在相应参数说明中列出，并在编译阶段校验。例如按国家分组时，普通返回列和排序列应属于分组键。业务角色仍需独立授权；自省展示本实例已注册的能力。[统计](stats.md) · [订阅与传输](subscriptions.md)

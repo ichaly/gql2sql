@@ -1,6 +1,6 @@
 # <img src="./public/gql2sql.png" width="43" height="48" style="display: inline-block; vertical-align: middle" alt=""> gql2sql
 
-gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通业务表，建表并重新构建引擎后即可查询、修改、分页和统计。物理外键可自动生成关联；没有外键时，可以只配置业务关系。所有用户共享一份可自省的 schema，宿主在每次请求中决定操作、字段和行权限。
+gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通业务表，建表并重新构建引擎后即可查询、修改、分页和统计。Query、Mutation 和 Subscription 以表为入口，GraphiQL 自省可查看字段、比较操作、排序和聚合的说明。同库查询中的多个根字段及其嵌套关联共用一条数据 SQL。每次订阅刷新也只执行一条数据 SQL。物理外键可自动生成双向关联；没有外键时，可以只配置业务关系。所有用户共享一份可自省的 schema，宿主在每次请求中决定操作、字段和行权限。
 
 **[在线文档](https://ichaly.github.io/gql2sql/)**　·　**[接入引擎](docs/discovery.md)**　·　**[理解源码](docs/source.md)**　·　**[运行样例](examples/README.md)**
 
@@ -30,7 +30,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [数据库元数据](docs/catalog.md) | 方言接口、主键、标量映射与精度 |
 | [PostgreSQL](docs/postgres.md) · [MySQL](docs/mysql.md) · [SQLite](docs/sqlite.md) | 各数据库的连接、发现范围、类型及触发器差异 |
 | [CRUD、分页与自省](docs/operations.md) | 根操作、输入与返回值、游标、按键批量取数 |
-| [统计](docs/stats.md) | 等值过滤、分组、计数、求和与空值 |
+| [统计](docs/stats.md) | 分组、计数、平均值、求和与指标排序 |
 | [可视化配置控制台](docs/console.md) | Go 挂载、桌面与移动端配置、预览发布、版本恢复及 [AI 图标补画约定](docs/console.md#用项目-skill-补画) |
 | [配置存储与 GraphQL 管理接口](docs/config-storage.md) | 单表版本历史、草稿发布、自动迁移和管理操作契约 |
 | [关系配置管理接口](docs/admin.md) | 为前后端分离的管理端提供表与列清单、关系 JSON、版本检查和单实例热加载 |

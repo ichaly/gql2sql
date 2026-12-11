@@ -3,8 +3,9 @@ module gitee.com/ichaly/gql2sql
 go 1.27.4
 
 require (
+	github.com/coder/websocket v1.8.14
 	github.com/go-sql-driver/mysql v1.11.0
-	github.com/graphql-go/graphql v0.8.1
+	github.com/gql-go/graphql v0.16.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jinzhu/inflection v1.0.0

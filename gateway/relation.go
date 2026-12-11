@@ -32,22 +32,35 @@ func coordinate(s string) (service, resource, field string, ok bool) {
 	resource, field, ok = strings.Cut(rest, ".")
 	return service, resource, field, ok && !strings.Contains(field, ".") && field != ""
 }
-func (my *backend) batchKey(entity *ast.Definition, key string) bool {
-	list := my.schema.Query.Fields.ForName("list" + entity.Name)
-	if list == nil || list.Type.String() != "["+entity.Name+"!]!" {
-		return false
-	}
-	ids, first, where := list.Arguments.ForName("ids"), list.Arguments.ForName("first"), list.Arguments.ForName("where")
-	if ids == nil || ids.Type.String() != "[ID!]" || first == nil || first.Type.Name() != "Int" || where == nil {
-		return false
-	}
-	filter := my.schema.Types[where.Type.Name()]
-	if filter == nil {
-		return false
-	}
-	f := filter.Fields.ForName(key)
+func (my *backend) listRoot(entity *ast.Definition, key string) string {
 	field := entity.Fields.ForName(key)
-	return field != nil && field.Type.Name() == "ID" && f != nil && f.Type.String() == "ID"
+	if field == nil || field.Type.Name() != "ID" {
+		return ""
+	}
+	for _, root := range my.schema.Query.Fields {
+		if root.Type.String() != "["+entity.Name+"!]!" || root.Arguments.ForName("limit") == nil {
+			continue
+		}
+		where := root.Arguments.ForName("where")
+		if where == nil {
+			continue
+		}
+		filter := my.schema.Types[where.Type.Name()]
+		if filter == nil {
+			continue
+		}
+		pk := filter.Fields.ForName(key)
+		if pk == nil {
+			continue
+		}
+		comparison := my.schema.Types[pk.Type.Name()]
+		if comparison != nil {
+			if in := comparison.Fields.ForName("in"); in != nil && in.Type.String() == "[ID!]" {
+				return root.Name
+			}
+		}
+	}
+	return ""
 }
 func connect(services map[string]*backend, relations map[string]string) error {
 	for from, to := range relations {
@@ -70,7 +83,7 @@ func connect(services map[string]*backend, relations map[string]string) error {
 		if parent.Fields.ForName(field) != nil || ref == nil || ref.Type.String() != "ID" {
 			return fmt.Errorf("missing reference or duplicate field %s", from)
 		}
-		if !dst.batchKey(entity, key) {
+		if dst.listRoot(entity, key) == "" {
 			return fmt.Errorf("missing primary key batch lookup for %s", to)
 		}
 		parent.Fields = append(parent.Fields, &ast.FieldDefinition{Name: field, Type: ast.NamedType(target, nil)})
@@ -217,14 +230,14 @@ func (my joined) Query(ctx context.Context, in *graphql.QueryInput, out any) err
 	if err != nil {
 		return err
 	}
-	data, err := my.fetch(ctx, op, p, nil)
+	data, err := my.fetch(ctx, op, p, "", nil)
 	if err != nil {
 		return err
 	}
 	*out.(*map[string]any) = data
 	return nil
 }
-func (my *backend) fetch(ctx context.Context, op *collect.OperationContext, p projection, keys []string) (map[string]any, error) {
+func (my *backend) fetch(ctx context.Context, op *collect.OperationContext, p projection, key string, keys []string) (map[string]any, error) {
 	sub := *op.Operation
 	sub.SelectionSet = p.fields
 	sub.VariableDefinitions = nil
@@ -246,8 +259,12 @@ func (my *backend) fetch(ctx context.Context, op *collect.OperationContext, p pr
 		sub.VariableDefinitions = append(sub.VariableDefinitions, &ast.VariableDefinition{Variable: name, Type: ast.NonNullListType(ast.NonNullNamedType("ID", nil), nil)})
 		vars[name] = keys
 		p.fields[0].(*ast.Field).Arguments = ast.ArgumentList{
-			&ast.Argument{Name: "ids", Value: &ast.Value{Kind: ast.Variable, Raw: name}},
-			&ast.Argument{Name: "first", Value: &ast.Value{Kind: ast.IntValue, Raw: "200"}},
+			&ast.Argument{Name: "where", Value: &ast.Value{Kind: ast.ObjectValue, Children: ast.ChildValueList{
+				&ast.ChildValue{Name: key, Value: &ast.Value{Kind: ast.ObjectValue, Children: ast.ChildValueList{
+					&ast.ChildValue{Name: "in", Value: &ast.Value{Kind: ast.Variable, Raw: name}},
+				}}},
+			}}},
+			&ast.Argument{Name: "limit", Value: &ast.Value{Kind: ast.IntValue, Raw: "200"}},
 		}
 	}
 	query, err := graphql.PrintQuery(&ast.QueryDocument{Operations: ast.OperationList{&sub}})
@@ -307,9 +324,9 @@ func (my join) fill(ctx context.Context, op *collect.OperationContext, data map[
 		alias += "_"
 	}
 	set = append(set, &ast.Field{Name: e.key, Alias: alias})
-	p.fields = ast.SelectionSet{&ast.Field{Name: "list" + e.target, Alias: "rows", SelectionSet: set}}
+	p.fields = ast.SelectionSet{&ast.Field{Name: e.to.listRoot(e.to.schema.Types[e.target], e.key), Alias: "rows", SelectionSet: set}}
 	for keys := range slices.Chunk(slices.Sorted(maps.Keys(groups)), 200) {
-		data, err := e.to.fetch(ctx, op, p, keys)
+		data, err := e.to.fetch(ctx, op, p, e.key, keys)
 		if err != nil {
 			return err
 		}

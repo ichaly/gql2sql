@@ -2,12 +2,13 @@ package gql2sql
 
 import (
 	"errors"
+	"strings"
 
-	gql "github.com/graphql-go/graphql"
-	"github.com/graphql-go/graphql/gqlerrors"
-	"github.com/graphql-go/graphql/language/ast"
-	"github.com/graphql-go/graphql/language/lexer"
-	"github.com/graphql-go/graphql/language/source"
+	gql "github.com/gql-go/graphql"
+	"github.com/gql-go/graphql/gqlerrors"
+	"github.com/gql-go/graphql/language/ast"
+	"github.com/gql-go/graphql/language/lexer"
+	"github.com/gql-go/graphql/language/source"
 )
 
 func failure(message string) *gql.Result {
@@ -44,8 +45,9 @@ func budget(doc *ast.Document) error {
 		}
 	}
 	remaining := 2048
-	var walk func(*ast.SelectionSet, int) error
-	walk = func(set *ast.SelectionSet, depth int) error {
+	var root string
+	var walk func(*ast.SelectionSet, int, bool) error
+	walk = func(set *ast.SelectionSet, depth int, subscriptionRoot bool) error {
 		if set == nil {
 			return nil
 		}
@@ -58,15 +60,37 @@ func budget(doc *ast.Document) error {
 				return errors.New("too many selections")
 			}
 			var child *ast.SelectionSet
+			var directives []*ast.Directive
+			childRoot := subscriptionRoot
 			switch n := sel.(type) {
 			case *ast.Field:
-				child = n.SelectionSet
+				child, directives, childRoot = n.SelectionSet, n.Directives, false
+				if subscriptionRoot {
+					name := n.Name.Value
+					if strings.HasPrefix(name, "__") {
+						return errors.New("subscription root cannot be an introspection field")
+					}
+					if n.Alias != nil {
+						name = n.Alias.Value
+					}
+					if root != "" && root != name {
+						return errors.New("subscription requires one root field")
+					}
+					root = name
+				}
 			case *ast.FragmentSpread:
-				child = fragments[n.Name.Value]
+				child, directives = fragments[n.Name.Value], n.Directives
 			case *ast.InlineFragment:
-				child = n.SelectionSet
+				child, directives = n.SelectionSet, n.Directives
 			}
-			if err := walk(child, depth+1); err != nil {
+			if subscriptionRoot {
+				for _, d := range directives {
+					if d.Name.Value == "skip" || d.Name.Value == "include" {
+						return errors.New("conditional directives are invalid at the subscription root")
+					}
+				}
+			}
+			if err := walk(child, depth+1, childRoot); err != nil {
 				return err
 			}
 		}
@@ -75,11 +99,12 @@ func budget(doc *ast.Document) error {
 	for _, d := range doc.Definitions {
 		switch n := d.(type) {
 		case *ast.OperationDefinition:
-			if err := walk(n.SelectionSet, 1); err != nil {
+			root = ""
+			if err := walk(n.SelectionSet, 1, n.Operation == ast.OperationTypeSubscription); err != nil {
 				return err
 			}
 		case *ast.FragmentDefinition:
-			if err := walk(n.SelectionSet, 1); err != nil {
+			if err := walk(n.SelectionSet, 1, false); err != nil {
 				return err
 			}
 		default:

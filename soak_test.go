@@ -63,7 +63,7 @@ func TestPostgresSoak(t *testing.T) {
 			tenant := fmt.Sprintf("tenant%d", worker)
 			var local []time.Duration
 			for time.Now().Before(deadline) {
-				query := fmt.Sprintf(`{"query":"query($after:ID){listProduct(first:50,after:$after){id name}}","variables":{"after":"%d"}}`, (worker*6217+len(local)*113)%90000)
+				query := fmt.Sprintf(`{"query":"query($after:ID){products(limit:50,after:$after){id name}}","variables":{"after":"%d"}}`, (worker*6217+len(local)*113)%90000)
 				req, err := http.NewRequestWithContext(t.Context(), "POST", srv.URL, strings.NewReader(query))
 				if err != nil {
 					t.Error(err)

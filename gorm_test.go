@@ -31,17 +31,17 @@ func TestGormTransaction(t *testing.T) {
 		if err := tx.Create(&Product{Tenant: "A", Name: "from GORM"}).Error; err != nil {
 			return err
 		}
-		r := success(t, e.ExecuteOn(ctx, tx.Statement.ConnPool, "{countProduct}", "", nil))
-		if r["countProduct"] != "1" {
+		r := success(t, e.ExecuteOn(ctx, tx.Statement.ConnPool, "{totals:products{count_rows}}", "", nil))
+		if r["totals"].([]any)[0].(map[string]any)["count_rows"] != "1" {
 			t.Fatal(r)
 		}
-		success(t, e.ExecuteOn(ctx, tx.Statement.ConnPool, `mutation {createProduct(input:{name:"from GraphQL"})}`, "", nil))
+		success(t, e.ExecuteOn(ctx, tx.Statement.ConnPool, `mutation {products(insert:{name:"from GraphQL"}){__typename}}`, "", nil))
 		return abort
 	})
 	if !errors.Is(err, abort) {
 		t.Fatal(err)
 	}
-	if success(t, e.Execute(ctx, "{countProduct}", "", nil))["countProduct"] != "0" {
+	if success(t, e.Execute(ctx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "0" {
 		t.Fatal("transaction escaped")
 	}
 }

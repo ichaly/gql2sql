@@ -39,7 +39,7 @@
     <text class="label" x="157" y="90">发现表和关联</text>
     <text class="detail" x="157" y="114">物理外键、显式中间表映射</text>
     <text class="label" x="470" y="90">生成 GraphQL 字段</text>
-    <text class="detail" x="470" y="114">listProduct、category、tags</text>
+    <text class="detail" x="470" y="114">products、category、tags</text>
     <text class="label" x="124" y="290">校验文档、选列</text>
     <text class="detail" x="124" y="316">含关联需要的键</text>
     <text class="label" x="324" y="290">检查权限</text>

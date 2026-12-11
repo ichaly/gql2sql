@@ -15,7 +15,7 @@ Discovery: &gql2sql.Discovery{Overrides: []gql2sql.Resource{{
 
 `Joins` 的键决定 GraphQL 字段名，目标列为目标资源的单列主键。已有物理外键时可用 `Relations: map[string]string{"category": "category_id"}` 指定公开名。只有数据库位于同一个引擎时才使用这两种配置。
 
-`listProduct { name category { name } }` 在一条 SQL 中先限定商品页，再用相关子查询读取分类。继续选择分类的同库关联时，编译器递归展开其投影。目标不存在或行策略过滤掉目标时关系为 null。来源和目标都会执行访问策略。普通外键生成指向目标的对象字段；当前没有由它生成反向一对多列表的接口。
+`products { name category { name } }` 在一条 SQL 中先限定商品页，再用相关子查询读取分类。继续选择分类的同库关联时，编译器递归展开其投影。目标不存在或行策略过滤掉目标时关系为 null。来源和目标都会执行访问策略。普通外键还会在目标表上生成反向一对多集合，例如从分类读取 products；集合支持独立过滤、排序和分页。
 
 [中间表集合](many.md) · [跨服务引用](gateway.md) · [SQL 次数回归](../transport_test.go)
 

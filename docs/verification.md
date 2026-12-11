@@ -1,4 +1,19 @@
-# 首版验证记录
+# 验证记录
+
+## 以表为入口的 GraphQL 编译器
+
+`TestTableCompiler` 在 PostgreSQL、MySQL 和 SQLite 执行同一份按国家分组、按数量降序的查询；查询同时选择另一个根字段、两组分页别名及嵌套关系，实际数据 SQL 为 1 条。自省和未知字段校验均为 0 条。按主键更新并返回普通列时，PostgreSQL 和 SQLite 各执行一条 UPDATE RETURNING，MySQL 执行一条 UPDATE 和一条 SELECT。三库均覆盖批量插入冲突及多根写入回滚。
+
+网关模块中的 `TestSubscriptionSQLCount` 在 SQLite 驱动层验证初始快照和更新后的快照各执行一条查询，包括反向集合。另用浏览器中的 GraphiQL 6.1 验证文档浏览、执行分组查询与变更、订阅接收变更以及停止订阅。
+
+本机 SQLite 上分别运行重构前后两个版本的 `BenchmarkList` 和 `BenchmarkMany`，每项 5 轮、每轮 400 ms。以下为中位数，基线提交为 `6d8bb49`。
+
+| 场景 | 重构前 | 重构后 | 每次分配内存（前 → 后） |
+|---|---:|---:|---:|
+| 50 行列表 | 126.7 µs | 123.5 µs | 165,178 → 145,319 B |
+| 100 个父对象及关联 | 739.1 µs | 631.4 µs | 958,110 → 765,575 B |
+
+## 首版环境
 
 2026-12-07 在 Apple M1 Max、darwin/arm64、Go 1.27.4 上完成验证。PostgreSQL 18 和 MySQL 8.4.2 运行在独立 Docker 测试容器，SQLite 使用临时文件。
 
@@ -21,7 +36,7 @@
 
 内置三库在 `TestMany` 中分别执行带租户条件、分页别名和嵌套集合的查询，计数 Runner 断言每个根字段仅执行一条数据 SQL。`TestNestedScalarProjection` 对比关联投影与直接读取的值。`TestSQLCountBound` 和 `TestManyQueryCount` 在 SQLite 验证一页有 1、50、100 个父对象时 SQL 次数均为 1。
 
-## 性能口径
+## 首版性能口径
 
 HTTP 持续测试使用含十万行的商品表，索引为租户加主键。16 个客户端各代表一个商户，数据库池最多 8 条连接，循环改变翻页位置，每页投影 ID 和名称。关闭查询结果缓存，每次校验 50 条返回记录及租户归属。
 

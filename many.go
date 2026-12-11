@@ -9,8 +9,6 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	gql "github.com/graphql-go/graphql"
-	"github.com/graphql-go/graphql/language/ast"
 	"github.com/jinzhu/inflection"
 )
 
@@ -214,65 +212,4 @@ func bindMany(p *model, r Many, tables map[string]*model, hidden map[string]map[
 		return err
 	}
 	return attach(right, left, r.To, r.From, "")
-}
-
-type page struct {
-	first    int
-	after    string
-	hasAfter bool
-}
-
-func collectionPage(args map[string]any) page {
-	p := page{first: 50}
-	if n, ok := args["first"].(int); ok {
-		p.first = n
-	}
-	if v := args["after"]; v != nil {
-		p.after = fmt.Sprint(v)
-		p.hasAfter = true
-	}
-	return p
-}
-
-type pageSelection struct {
-	paging page
-	fields []*ast.Field
-}
-
-func pages(info gql.ResolveInfo) []pageSelection {
-	var groups []pageSelection
-	positions := map[page]int{}
-	for _, f := range info.FieldASTs {
-		args := map[string]any{}
-		for _, a := range f.Arguments {
-			if v, ok := a.Value.(*ast.Variable); ok {
-				args[a.Name.Value] = info.VariableValues[v.Name.Value]
-			} else if a.Name.Value == "first" {
-				args["first"] = gql.Int.ParseLiteral(a.Value)
-			} else {
-				args["after"] = gql.ID.ParseLiteral(a.Value)
-			}
-		}
-		p := collectionPage(args)
-		i, exists := positions[p]
-		if !exists {
-			i = len(groups)
-			positions[p] = i
-			groups = append(groups, pageSelection{paging: p})
-		}
-		groups[i].fields = append(groups[i].fields, f)
-	}
-	return groups
-}
-
-type children map[page][]map[string]any
-
-func (my collection) field(name string) *gql.Field {
-	return &gql.Field{Type: required(gql.NewList(required(my.target.object))), Args: gql.FieldConfigArgument{"first": {Type: gql.Int, DefaultValue: 50}, "after": arg(gql.ID)}, Resolve: func(p gql.ResolveParams) (any, error) {
-		rows := p.Source.(map[string]any)["\x00"+name].(children)[collectionPage(p.Args)]
-		if rows == nil {
-			return []map[string]any{}, nil
-		}
-		return rows, nil
-	}}
 }

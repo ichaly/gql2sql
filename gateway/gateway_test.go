@@ -46,12 +46,14 @@ func TestTwoServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest("POST", "/", strings.NewReader(`{"query":"{countBook countProduct}"}`))
+	r := httptest.NewRequest("POST", "/", strings.NewReader(`{"query":"{books{count_rows} products{count_rows}}"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	var body struct{ Data map[string]string }
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Data["countBook"] != "1" || body.Data["countProduct"] != "1" {
+	var body struct {
+		Data map[string][]map[string]string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Data["books"][0]["count_rows"] != "1" || body.Data["products"][0]["count_rows"] != "1" {
 		t.Fatal(w.Code, w.Body.String(), err)
 	}
 }

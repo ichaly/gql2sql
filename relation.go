@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	gql "github.com/graphql-go/graphql"
-	"github.com/graphql-go/graphql/language/ast"
 )
 
 type link struct {
@@ -92,60 +90,4 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 		}
 	}
 	return nil
-}
-func (my *model) output() gql.Fields {
-	out := gql.Fields{}
-	for _, f := range my.Fields {
-		var t gql.Output = my.types[f]
-		if my.columns[f].Required {
-			t = required(t)
-		}
-		out[f] = &gql.Field{Type: t}
-	}
-	for name, column := range my.References {
-		out[name+"Key"] = &gql.Field{Type: gql.ID, Resolve: func(p gql.ResolveParams) (any, error) {
-			return p.Source.(map[string]any)[column], nil
-		}}
-	}
-	for f, l := range my.Loaders {
-		t := l.Type
-		if t == nil {
-			t = gql.String
-		}
-		out[f] = &gql.Field{Type: t}
-	}
-	for f, l := range my.many {
-		out[f] = l.field(f)
-	}
-	for f, l := range my.links {
-		out[f] = &gql.Field{Type: l.target.object}
-	}
-	return out
-}
-func (my *model) project(selected map[string][]*ast.Field) (map[string]bool, []string) {
-	cols := map[string]bool{}
-	var access []string
-	for f := range selected {
-		name, ref := strings.CutSuffix(f, "Key")
-		switch {
-		case my.types[f] != nil:
-			cols[f] = true
-		case ref && my.References[name] != "":
-			column := my.References[name]
-			cols[column] = true
-			access = append(access, name, column)
-		case my.many[f].target != nil:
-			cols[my.key] = true
-		case my.links[f].target != nil:
-			cols[my.links[f].column] = true
-		case my.Loaders[f].Load != nil:
-			k := my.Loaders[f].Key
-			cols[k] = true
-			access = append(access, k)
-		default:
-			continue
-		}
-		access = append(access, f)
-	}
-	return cols, access
 }

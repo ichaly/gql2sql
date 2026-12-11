@@ -148,19 +148,19 @@ func TestWorkspaceVersions(t *testing.T) {
 				t.Fatal("missing console_probes")
 			}
 			ok(a, save(0, `{exclude:["console_probes.secret"]}`))
-			ok(a, `{listProbe{secret}}`)
+			ok(a, `{probes{secret}}`)
 			if es := bad(save(0, "{}")); es[0]["extensions"].(map[string]any)["code"] != "CONFIG_CONFLICT" {
 				t.Fatal(es)
 			}
 			// Fragments and aliases must not split a business write and a configuration write.
 			bad(`mutation{...Mixed} fragment Mixed on Mutation{a:saveEngineConfigDraft(input:{module:"shop",expectedRevision:"1",document:{}}){revision} b:saveEngineConfigDraft(input:{module:"shop",expectedRevision:"1",document:{}}){revision}}`)
 			ok(a, publish(1))
-			bad(`{listProbe{secret}}`)
-			ok(b, `{listProbe{secret}}`)
+			bad(`{probes{secret}}`)
+			ok(b, `{probes{secret}}`)
 			if err := b.Refresh(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, es := query(t, b, `{listProbe{secret}}`); len(es) == 0 {
+			if _, es := query(t, b, `{probes{secret}}`); len(es) == 0 {
 				t.Fatal("second replica stale")
 			}
 			ok(a, save(2, `{exclude:["missing"]}`))
@@ -171,9 +171,9 @@ func TestWorkspaceVersions(t *testing.T) {
 			}
 			ok(a, save(3, "{}"))
 			ok(a, publish(4))
-			ok(a, `{listProbe{secret}}`)
+			ok(a, `{probes{secret}}`)
 			ok(a, `mutation{restoreEngineConfig(input:{module:"shop",expectedRevision:"5",sourceRevision:"2"}){revision}}`)
-			bad(`{listProbe{secret}}`)
+			bad(`{probes{secret}}`)
 			hist := ok(a, `{engineConfigHistory(module:"shop",after:"6",first:2){revision actor}}`)["engineConfigHistory"].([]any)
 			if len(hist) != 2 || hist[0].(map[string]any)["revision"] != "5" {
 				t.Fatal(hist)
@@ -216,7 +216,7 @@ func TestWorkspaceVersions(t *testing.T) {
 func TestHostLimits(t *testing.T) {
 	cfg := engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) {
 		return engine.Grant{Tenant: "A", Match: map[string]any{"owner": 5}}, nil
-	}, Resources: []engine.Resource{{Name: "Probe", Table: "probes", Fields: []string{"id", "name"}}}, Documents: []string{"{countProbe}"}}
+	}, Resources: []engine.Resource{{Name: "Probe", Table: "probes", Fields: []string{"id", "name"}}}, Documents: []string{"{totals:probes{count_rows}}"}}
 	for _, doc := range []Document{{Resources: []Resource{{Table: "probes", Writable: []string{"name"}}}}, {Documents: []string{}}, {Resources: []Resource{{Table: "probes", Fields: []string{"hidden"}}}}, {Actions: []string{"unregistered"}}} {
 		if _, err := doc.apply(cfg, Registry{}); err == nil {
 			t.Fatalf("widened host permissions: %+v", doc)
@@ -287,7 +287,7 @@ func TestWorkspaceRecovery(t *testing.T) {
 	}
 	execute(recovered, `mutation{saveEngineConfigDraft(input:{module:"inventory",expectedRevision:"2",document:{}}){revision}}`)
 	execute(recovered, `mutation{publishEngineConfig(input:{module:"inventory",expectedRevision:"3",sourceRevision:"3"}){revision}}`)
-	execute(recovered, `{listInventory{label}}`)
+	execute(recovered, `{inventory{label}}`)
 }
 
 func BenchmarkWorkspaceRead(b *testing.B) {
@@ -316,7 +316,7 @@ func BenchmarkWorkspaceRead(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				req := httptest.NewRequest("POST", "/graphql", strings.NewReader(`{"query":"{listItem{id name}}"}`))
+				req := httptest.NewRequest("POST", "/graphql", strings.NewReader(`{"query":"{items{id name}}"}`))
 				req.Header.Set("Content-Type", "application/json")
 				w := httptest.NewRecorder()
 				tc.handler.ServeHTTP(w, req)

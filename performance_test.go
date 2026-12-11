@@ -59,7 +59,7 @@ func BenchmarkConcurrentPage(b *testing.B) {
 			e := setup(b, db, test.d, c)
 			db.SetMaxOpenConns(8)
 			ctx := context.WithValue(b.Context(), identity{}, "tenant1")
-			const doc = "{listProduct(first:50){id name}}"
+			const doc = "{products(limit:50){id name}}"
 			success(b, e.Execute(ctx, doc, "", nil))
 			b.ReportAllocs()
 			b.ResetTimer()

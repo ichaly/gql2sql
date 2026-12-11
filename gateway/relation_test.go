@@ -155,7 +155,7 @@ func TestJoinedAccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const query = `query Page($show:Boolean!){orders:listOrder{ id buyer:customer @include(if:$show){ ...Contact } }} fragment Contact on Customer {label:name}`
+			const query = `query Page($show:Boolean!){orders:orders{ id buyer:customer @include(if:$show){ ...Contact } }} fragment Contact on Customer {label:name}`
 			f.selects.Store(0)
 			got := request(t, h, "staff", query, map[string]any{"show": true})
 			if strings.Contains(got, "errors") || strings.Count(got, "Alice") < 2 || strings.Contains(got, "Bob") == multi || f.httpCalls.Load() != 1 || f.selects.Load() != 2 {
@@ -168,7 +168,7 @@ func TestJoinedAccess(t *testing.T) {
 			if strings.Contains(got, "buyer") || strings.Contains(got, "errors") || f.httpCalls.Load() != 1 {
 				t.Fatal(got)
 			}
-			for _, test := range []struct{ user, doc string }{{"limited", "{listOrder{customer{name}}}"}, {"staff", "{listOrder{customer{phone}}}"}, {"expired", "{listOrder{customer{name}}}"}, {"wrong", "{listOrder{customer{name}}}"}} {
+			for _, test := range []struct{ user, doc string }{{"limited", "{orders{customer{name}}}"}, {"staff", "{orders{customer{phone}}}"}, {"expired", "{orders{customer{name}}}"}, {"wrong", "{orders{customer{name}}}"}} {
 				before := f.httpCalls.Load()
 				got := request(t, h, test.user, test.doc, nil)
 				if !strings.Contains(got, "errors") || strings.Contains(got, "Alice") || test.user == "limited" && f.httpCalls.Load() != before {
@@ -176,7 +176,7 @@ func TestJoinedAccess(t *testing.T) {
 				}
 			}
 			for _, h := range []http.Handler{f.customers, h} {
-				if got := request(t, h, "staff", "{listCustomer{phone}}", nil); !strings.Contains(got, "errors") {
+				if got := request(t, h, "staff", "{customers{phone}}", nil); !strings.Contains(got, "errors") {
 					t.Fatal(got)
 				}
 			}
@@ -206,7 +206,7 @@ func TestHundredOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.selects.Store(0)
-	got := request(t, h, "staff", "{listOrder(first:100,after:99){customer{name}}}", nil)
+	got := request(t, h, "staff", "{orders(limit:100,after:99){customer{name}}}", nil)
 	if strings.Count(got, "bulk") != 100 || f.httpCalls.Load() != 1 || f.selects.Load() != 2 {
 		t.Fatalf("calls=%d SQL=%d: %s", f.httpCalls.Load(), f.selects.Load(), got)
 	}
@@ -221,7 +221,7 @@ func BenchmarkJoin(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if got := request(b, h, "staff", "{listOrder(first:100,after:99){customer{name}}}", nil); strings.Contains(got, "errors") {
+		if got := request(b, h, "staff", "{orders(limit:100,after:99){customer{name}}}", nil); strings.Contains(got, "errors") {
 			b.Fatal(got)
 		}
 	}
@@ -260,7 +260,7 @@ func TestRemoteChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.selects.Store(0)
-	got := request(t, h, "staff", "{listOrder{customer{name purchase{id}}}}", nil)
+	got := request(t, h, "staff", "{orders{customer{name purchase{id}}}}", nil)
 	if strings.Contains(got, "errors") || !strings.Contains(got, `"purchase":{"id":"1"}`) || f.httpCalls.Load() != 3 || f.selects.Load() != 3 {
 		t.Fatalf("calls=%d SQL=%d: %s", f.httpCalls.Load(), f.selects.Load(), got)
 	}
@@ -283,10 +283,68 @@ func TestParallelJoin(t *testing.T) {
 	for i := range 10 {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			t.Parallel()
-			got := request(t, h, "staff", "{getOrder(id:1){customer{joinKey:name}}}", nil)
+			got := request(t, h, "staff", "{orders_by_id(id:1){customer{joinKey:name}}}", nil)
 			if !strings.Contains(got, `"joinKey":"Alice"`) {
 				t.Fatal(got)
 			}
 		})
+	}
+}
+
+func TestSubscriptionSQLCount(t *testing.T) {
+	var selects atomic.Int64
+	driver := fmt.Sprintf("subscription-%d", drivers.Add(1))
+	sql.Register(driver, countDriver{&selects})
+	db, err := sql.Open(driver, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("CREATE TABLE parents(id INTEGER PRIMARY KEY); CREATE TABLE children(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES parents); INSERT INTO parents VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	// Release each snapshot separately so an extra timer tick cannot skew the count.
+	ticks := make(chan struct{}, 1)
+	cfg := engine.Config{Refresh: 10 * time.Millisecond, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+		if a.Resource == "Parent" {
+			select {
+			case <-ticks:
+			case <-ctx.Done():
+				return engine.Grant{}, ctx.Err()
+			}
+		}
+		return engine.Grant{}, nil
+	}}
+	e, err := engine.New(t.Context(), db, sqlite.Dialect{}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	selects.Store(0)
+	stream, err := e.Subscribe(ctx, `subscription{parents{id children{id}}}`, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		ticks <- struct{}{}
+		select {
+		case event := <-stream:
+			if event == nil || len(event.Errors) > 0 {
+				t.Fatal(event)
+			}
+			row := event.Data.(map[string]any)["parents"].([]any)[0].(map[string]any)
+			if len(row["children"].([]any)) != i-1 || selects.Load() != int64(i) {
+				t.Fatal(row, selects.Load())
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if i == 1 {
+			if _, err := db.Exec("INSERT INTO children VALUES(1,1)"); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

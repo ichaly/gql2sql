@@ -19,7 +19,7 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	_ "github.com/go-sql-driver/mysql"
-	gql "github.com/graphql-go/graphql"
+	gql "github.com/gql-go/graphql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -136,15 +136,15 @@ func TestDialects(t *testing.T) {
 			e := setup(t, db, test.dialect, cfg)
 			ctx := context.WithValue(t.Context(), identity{}, "A")
 			b := context.WithValue(t.Context(), identity{}, "B")
-			create := `mutation Add($name:String!){createProduct(input:{name:$name})}`
+			create := `mutation Add($name:String!){products(insert:{name:$name}){__typename}}`
 			for _, name := range []string{"one", "two"} {
 				success(t, e.Execute(ctx, create, "Add", map[string]any{"name": name}))
 			}
 			success(t, e.Execute(b, create, "Add", map[string]any{"name": "hidden"}))
 			peer := setup(t, db, test.dialect, cfg)
-			foreign := "{listProduct{maker{name}}}"
+			foreign := "{products{maker{name}}}"
 			first := success(t, peer.Execute(ctx, foreign, "", nil))
-			if first["listProduct"].([]any)[0].(map[string]any)["maker"] != nil {
+			if first["products"].([]any)[0].(map[string]any)["maker"] != nil {
 				t.Fatal(first)
 			}
 			exec(t, db, "UPDATE products SET brand=1 WHERE name='one'")
@@ -158,57 +158,57 @@ func TestDialects(t *testing.T) {
 			if err != nil || before != after {
 				t.Fatal("unrelated tenant clock changed", err)
 			}
-			changed := success(t, peer.Execute(ctx, foreign, "", nil))["listProduct"].([]any)
+			changed := success(t, peer.Execute(ctx, foreign, "", nil))["products"].([]any)
 			if changed[0].(map[string]any)["maker"].(map[string]any)["name"] != "visible" || changed[1].(map[string]any)["maker"] != nil {
 				t.Fatal(changed)
 			}
 
-			batch := success(t, e.Execute(ctx, `{listBrand(ids:["1","2","1"]){id name}}`, "", nil))["listBrand"].([]any)
+			batch := success(t, e.Execute(ctx, `{brands(where:{id:{in:["1","2","1"]}}){id name}}`, "", nil))["brands"].([]any)
 			if len(batch) != 1 || batch[0].(map[string]any)["name"] != "visible" {
 				t.Fatal(batch)
 			}
-			if empty := success(t, e.Execute(ctx, "{listBrand(ids:[]){id}}", "", nil))["listBrand"].([]any); len(empty) != 0 {
+			if empty := success(t, e.Execute(ctx, "{brands(where:{id:{in:[]}}){id}}", "", nil))["brands"].([]any); len(empty) != 0 {
 				t.Fatal(empty)
 			}
 
-			stats := success(t, e.Execute(ctx, "{statsProduct(group:BY_name){group count sum_quantity}}", "", nil))
-			if groups := stats["statsProduct"].([]any); len(groups) != 2 || groups[0].(map[string]any)["sum_quantity"] != "0" {
+			stats := success(t, e.Execute(ctx, "{summary:products(distinct:[name]){name count:count_rows sum_quantity}}", "", nil))
+			if groups := stats["summary"].([]any); len(groups) != 2 || groups[0].(map[string]any)["sum_quantity"] != "0" {
 				t.Fatal(stats)
 			}
-			listing := `query {listProduct{...Fields} countProduct} fragment Fields on Product{id name label}`
+			listing := `query {products{...Fields} totals:products{count_rows}} fragment Fields on Product{id name label}`
 			r := success(t, e.Execute(ctx, listing, "", nil))
-			rows := r["listProduct"].([]any)
-			if len(rows) != 2 || r["countProduct"] != "2" || calls.Load() != 1 {
+			rows := r["products"].([]any)
+			if len(rows) != 2 || r["totals"].([]any)[0].(map[string]any)["count_rows"] != "2" || calls.Load() != 1 {
 				t.Fatalf("result=%v batches=%d", r, calls.Load())
 			}
 			id := rows[0].(map[string]any)["id"]
-			update := `mutation($id:ID!){updateProduct(id:$id,input:{name:"changed"})}`
-			if success(t, e.Execute(b, update, "", map[string]any{"id": id}))["updateProduct"] != "0" {
+			update := `mutation($id:ID!){products(update:{name:"changed"},where:{id:{eq:$id}}){__typename}}`
+			if rows := success(t, e.Execute(b, update, "", map[string]any{"id": id}))["products"].([]any); len(rows) != 0 {
 				t.Fatal("cross-tenant write")
 			}
-			if success(t, e.Execute(ctx, update, "", map[string]any{"id": id}))["updateProduct"] != "1" {
+			if rows := success(t, e.Execute(ctx, update, "", map[string]any{"id": id}))["products"].([]any); len(rows) != 1 {
 				t.Fatal("update")
 			}
-			del := `mutation($id:ID!){deleteProduct(id:$id)}`
+			del := `mutation($id:ID!){products(delete:true,where:{id:{eq:$id}}){__typename}}`
 			tx, err := db.BeginTx(ctx, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			success(t, e.ExecuteOn(ctx, tx, del, "", map[string]any{"id": id}))
-			if success(t, e.ExecuteOn(ctx, tx, "{countProduct}", "", nil))["countProduct"] != "1" {
+			if success(t, e.ExecuteOn(ctx, tx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "1" {
 				t.Fatal("read your writes")
 			}
 			if err := tx.Rollback(); err != nil {
 				t.Fatal(err)
 			}
-			if success(t, e.Execute(ctx, "{countProduct}", "", nil))["countProduct"] != "2" {
+			if success(t, e.Execute(ctx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "2" {
 				t.Fatal("rollback")
 			}
 			success(t, e.Execute(ctx, `{__schema{queryType{name} mutationType{name}}}`, "", nil))
 			if len(e.Execute(t.Context(), listing, "", nil).Errors) == 0 {
 				t.Fatal("missing identity allowed")
 			}
-			if len(e.Execute(ctx, "{listProduct{tenant}}", "", nil).Errors) == 0 {
+			if len(e.Execute(ctx, "{products{tenant}}", "", nil).Errors) == 0 {
 				t.Fatal("hidden field exposed")
 			}
 		})
@@ -228,7 +228,7 @@ func TestPolicyBeforeCache(t *testing.T) {
 	c.Revision = func(context.Context, engine.Runner, string, string) (string, error) { return "fixture-1", nil }
 	e := setup(t, db, sqlite.Dialect{}, c)
 	ctx := context.WithValue(t.Context(), identity{}, "A")
-	q := "{listProduct{id}}"
+	q := "{products{id}}"
 	success(t, e.Execute(ctx, q, "", nil))
 	deny.Store(true)
 	if len(e.Execute(ctx, q, "", nil).Errors) == 0 {
@@ -254,7 +254,7 @@ func BenchmarkList(b *testing.B) {
 	}
 	e := setup(b, db, sqlite.Dialect{}, configured())
 	ctx := context.WithValue(b.Context(), identity{}, "A")
-	doc := "{listProduct(first:50){id name}}"
+	doc := "{products(limit:50){id name}}"
 	success(b, e.Execute(ctx, doc, "", nil))
 	b.ReportAllocs()
 	b.ResetTimer()

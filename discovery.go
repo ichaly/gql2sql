@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	gql "github.com/graphql-go/graphql"
+	gql "github.com/gql-go/graphql"
 	"github.com/jinzhu/inflection"
 )
 

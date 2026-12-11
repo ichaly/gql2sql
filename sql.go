@@ -2,19 +2,15 @@ package gql2sql
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	gql "github.com/graphql-go/graphql"
-	"github.com/graphql-go/graphql/language/ast"
+	"github.com/gql-go/graphql/language/ast"
 )
 
 type statement struct {
@@ -60,89 +56,7 @@ func (my *Engine) failed(ctx context.Context, err error) error {
 	return errors.New("operation failed")
 }
 
-func (my *Engine) read(p gql.ResolveParams, m *model, run execution, s *statement, op string, grant Grant, filter map[string]any, projection map[string]bool, selected map[string][]*ast.Field) (any, error) {
-	q := my.dialect.Quote
-	s.restrict(grant.Match)
-	for _, f := range slices.Sorted(maps.Keys(filter)) {
-		s.match(f, "=", filter[f])
-	}
-	table := " FROM " + q(m.Table)
-	if op == "count" {
-		rows, err := my.fetch(p.Context, run, m, grant, "SELECT COUNT(*)"+table+s.where(), s.args, []string{"count"})
-		if err != nil {
-			return nil, err
-		}
-		return fmt.Sprint(rows[0]["count"]), nil
-	}
-	first, _ := p.Args["first"].(int)
-	if first < 0 || first > 200 {
-		return nil, errors.New("first must be between 0 and 200")
-	}
-	orderBy := q(m.key)
-	order, _ := p.Args["order"].(string)
-	offset, _ := p.Args["offset"].(int)
-	if offset < 0 {
-		return nil, errors.New("offset must be nonnegative")
-	}
-	if order != "" {
-		orderBy = q(order[1:])
-		if order[0] == '-' {
-			orderBy += " DESC"
-		}
-		if order[1:] != m.key {
-			orderBy += "," + q(m.key)
-		}
-	}
-	if after := p.Args["after"]; after != nil {
-		if offset != 0 || order != "" && order != "+"+m.key {
-			return nil, errors.New("after requires ascending primary key order without offset")
-		}
-		s.match(m.key, ">", after)
-	}
-	if len(projection) == 0 {
-		projection[m.key] = true
-	}
-	nested := false
-	for f := range selected {
-		if m.links[f].target != nil || m.many[f].target != nil {
-			nested = true
-			projection[m.key] = true
-			if order != "" {
-				projection[order[1:]] = true
-			}
-			break
-		}
-	}
-	columns := slices.Sorted(maps.Keys(projection))
-	quoted := make([]string, len(columns))
-	for i, f := range columns {
-		quoted[i] = q(f)
-	}
-	query := "SELECT " + strings.Join(quoted, ",") + table + s.where() + " ORDER BY " + orderBy + " LIMIT " + s.bind(first)
-	if offset > 0 {
-		query += " OFFSET " + s.bind(offset)
-	}
-	if nested {
-		return my.readNested(p, m, run, s, query, orderBy, columns, selected)
-	}
-	records, err := my.fetch(p.Context, run, m, grant, query, s.args, columns)
-	if err != nil {
-		return nil, err
-	}
-	for f := range selected {
-		if m.Loaders[f].Load == nil {
-			continue
-		}
-		records = slices.Clone(records)
-		for i, r := range records {
-			records[i] = maps.Clone(r)
-		}
-		break
-	}
-	return records, my.loadFields(p, m, run, records, selected)
-}
-
-func (my *Engine) loadFields(p gql.ResolveParams, m *model, run execution, records []map[string]any, selected map[string][]*ast.Field) error {
+func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, records []map[string]any, selected map[string][]*ast.Field) error {
 	for f := range selected {
 		loader, custom := m.Loaders[f]
 		if !custom || len(records) == 0 {
@@ -154,16 +68,13 @@ func (my *Engine) loadFields(p gql.ResolveParams, m *model, run execution, recor
 				keys[fmt.Sprint(v)] = true
 			}
 		}
-		values, err := loader.Load(p.Context, run.runner, slices.Sorted(maps.Keys(keys)))
+		values, err := loader.Load(ctx, runner, slices.Sorted(maps.Keys(keys)))
 		if err != nil {
-			return my.failed(p.Context, err)
+			return my.failed(ctx, err)
 		}
 		for _, row := range records {
 			if v := row[loader.Key]; v != nil {
 				if value, ok := values[fmt.Sprint(v)]; ok {
-					if ts, ok := v.(time.Time); ok {
-						v = ts.Format(time.RFC3339Nano)
-					}
 					row[f] = value
 				}
 			}
@@ -172,54 +83,6 @@ func (my *Engine) loadFields(p gql.ResolveParams, m *model, run execution, recor
 	return nil
 }
 
-// Only single-resource projections are cached against their resource revision.
-func (my *Engine) fetch(ctx context.Context, run execution, m *model, grant Grant, query string, args []any, columns []string) ([]map[string]any, error) {
-	var key [sha256.Size]byte
-	cache := false
-	if run.pooled && my.revision != nil {
-		rev, err := my.revision(ctx, run.runner, m.Name, grant.Tenant)
-		if err != nil && my.report != nil {
-			my.report(ctx, err)
-		}
-		if err == nil && rev != "" {
-			data, err := json.Marshal([]any{m.Name, grant.Tenant, grant.Partition, rev, query, args, columns})
-			if err != nil {
-				return nil, my.failed(ctx, err)
-			}
-			key = sha256.Sum256(data)
-			cache = true
-			if rows, ok := my.results.Get(key); ok {
-				return rows, nil
-			}
-		}
-	}
-	rows, err := readRows(ctx, run.runner, query, args, columns)
-	if err != nil {
-		return nil, my.failed(ctx, err)
-	}
-	if cache && cacheable(rows) {
-		my.results.Add(key, rows)
-	}
-	return rows, nil
-}
-
-// Bound the amount retained per entry independently of the database column widths.
-func cacheable(rows []map[string]any) bool {
-	size := 0
-	for _, row := range rows {
-		size += 64
-		for k, v := range row {
-			size += len(k) + 48
-			if s, ok := v.(string); ok {
-				size += len(s)
-			}
-		}
-		if size > 1<<20 {
-			return false
-		}
-	}
-	return true
-}
 func readRows(ctx context.Context, db Runner, query string, args []any, columns []string, extraDest ...any) ([]map[string]any, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -251,64 +114,4 @@ func readRows(ctx context.Context, db Runner, query string, args []any, columns 
 		records = append(records, row)
 	}
 	return records, rows.Err()
-}
-func (my *Engine) write(p gql.ResolveParams, m *model, run execution, s *statement, op string, grant Grant, input map[string]any) (any, error) {
-	q := my.dialect.Quote
-	input = maps.Clone(input)
-	if op == "create" && input == nil {
-		input = map[string]any{}
-	}
-	for col, value := range grant.Match {
-		if _, ok := input[col]; ok {
-			return nil, errors.New("scoped field cannot be assigned")
-		}
-		if op == "create" {
-			input[col] = value
-		}
-	}
-	keys := slices.Sorted(maps.Keys(input))
-	names, values, assignments := []string{}, []string{}, []string{}
-	for _, f := range keys {
-		if input[f] == nil && m.columns[f].Required {
-			return nil, fmt.Errorf("%s is required", f)
-		}
-		names = append(names, q(f))
-		b := s.bind(input[f])
-		values = append(values, b)
-		assignments = append(assignments, q(f)+"="+b)
-	}
-	table := q(m.Table)
-	var query string
-	if op == "create" {
-		query = "INSERT INTO " + table + " (" + strings.Join(names, ",") + ") VALUES (" + strings.Join(values, ",") + ")"
-		if len(names) == 0 {
-			if !m.discovered {
-				return nil, errors.New("empty input")
-			}
-			query = "INSERT INTO " + table + " DEFAULT VALUES"
-			if d, ok := my.dialect.(interface{ DefaultInsert(string) string }); ok {
-				query = d.DefaultInsert(m.Table)
-			}
-		}
-	} else {
-		s.match(m.key, "=", p.Args["id"])
-		s.restrict(grant.Match)
-		if op == "delete" {
-			query = "DELETE FROM " + table + s.where()
-		} else {
-			if len(keys) == 0 {
-				return nil, errors.New("empty patch")
-			}
-			query = "UPDATE " + table + " SET " + strings.Join(assignments, ",") + s.where()
-		}
-	}
-	res, err := run.runner.ExecContext(p.Context, query, s.args...)
-	if err != nil {
-		return nil, my.failed(p.Context, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, my.failed(p.Context, err)
-	}
-	return strconv.FormatInt(n, 10), nil
 }

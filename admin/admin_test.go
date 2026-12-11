@@ -61,7 +61,7 @@ func TestPublish(t *testing.T) {
 	config("PUT", "/", "{}", tag, 412)
 	config("PUT", "/", `{"many":[{}]}`, newTag, 422)
 	for _, server := range []*admin.Server{s, open()} {
-		req := httptest.NewRequest("POST", "/graphql", strings.NewReader(`{"query":"{getItem(id:1){label{id}}}"}`))
+		req := httptest.NewRequest("POST", "/graphql", strings.NewReader(`{"query":"{items_by_id(id:1){label{id}}}"}`))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)

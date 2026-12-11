@@ -7,8 +7,8 @@ import (
 	"errors"
 	"time"
 
-	gql "github.com/graphql-go/graphql"
-	"github.com/graphql-go/graphql/language/ast"
+	gql "github.com/gql-go/graphql"
+	"github.com/gql-go/graphql/language/ast"
 )
 
 // Subscribe emits the first snapshot, followed by changed snapshots. Each
@@ -42,7 +42,7 @@ func (my *Engine) Subscribe(ctx context.Context, doc, name string, vars map[stri
 		defer timer.Stop()
 		var last []byte
 		for ctx.Err() == nil {
-			result := gql.Execute(gql.ExecuteParams{Context: ctx, Schema: my.schema, AST: parsed, OperationName: name, Args: vars})
+			result := gql.Execute(gql.ExecuteParams{Context: my.readContext(ctx), Schema: my.schema, AST: parsed, OperationName: name, Args: vars})
 			encoded, err := json.Marshal(result)
 			if err != nil {
 				result = failure("response encoding failed")

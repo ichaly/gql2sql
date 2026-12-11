@@ -15,7 +15,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const catalogQuery = `{ listProduct { id name category { name } tags { name } } statsProduct { count sum_price } }`
+const catalogQuery = `{ products { id name category { name } tags { name } } summary:products{ count_rows sum_price } }`
 
 func main() {
 	tenant := flag.String("tenant", "A", "演示租户 A 或 B")

@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	gql "github.com/graphql-go/graphql"
+	gql "github.com/gql-go/graphql"
 )
 
 type lockingDialect interface{ LockRows() string }
@@ -56,8 +56,8 @@ func editableMany(ctx context.Context, db *sql.DB, d catalog.Dialect, p *model, 
 }
 
 func (my *Engine) setField(src *model, field string, c collection) *gql.Field {
-	return &gql.Field{Type: required(gql.Int), Args: gql.FieldConfigArgument{
-		"id": arg(required(gql.ID)), "ids": arg(required(gql.NewList(required(gql.ID)))),
+	return &gql.Field{Description: "以提供的主键集合替换可见的关联成员，返回写入后的成员数。", Type: required(gql.Int), Args: gql.FieldConfigArgument{
+		"id": inputArg(required(gql.ID), "来源记录主键。"), "ids": inputArg(required(gql.NewList(required(gql.ID))), "目标主键列表，最多 200 项；空列表清空成员。"),
 	}, Resolve: func(p gql.ResolveParams) (any, error) {
 		raw := p.Args["ids"].([]any)
 		if len(raw) > 200 {
