@@ -1,4 +1,6 @@
-export const moduleName = document.querySelector<HTMLMetaElement>('meta[name="engine-module"]')!.content
+export const moduleName = import.meta.env.DEV
+  ? 'catalog'
+  : document.querySelector<HTMLMetaElement>('meta[name="engine-module"]')!.content
 const endpoint = new URL('../graphql', document.baseURI)
 export type Column = { name: string; comment: string; type: string; primary: boolean; required: boolean }
 export type Table = {

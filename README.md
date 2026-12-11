@@ -9,7 +9,7 @@ gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通
 使用 Go 1.27.4 或更新版本。以下样例会创建临时 SQLite 库，查询租户 A 的商品、分类、标签和价格合计：
 
 ```sh
-go run ./examples/catalog
+go run ./examples
 ```
 
 接入已有项目时先完成迁移，再传入标准连接池和权限策略。例如，宿主使用 PostgreSQL 时：
@@ -31,7 +31,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [PostgreSQL](docs/postgres.md) · [MySQL](docs/mysql.md) · [SQLite](docs/sqlite.md) | 各数据库的连接、发现范围、类型及触发器差异 |
 | [CRUD、分页与自省](docs/operations.md) | 根操作、输入与返回值、游标、按键批量取数 |
 | [统计](docs/stats.md) | 等值过滤、分组、计数、求和与空值 |
-| [可视化配置控制台](docs/console.md) | Go 挂载、桌面与移动端配置、预览发布、版本恢复、浏览器测试及 [AI 图标补画约定](docs/console.md#用项目-skill-补画) |
+| [可视化配置控制台](docs/console.md) | Go 挂载、桌面与移动端配置、预览发布、版本恢复及 [AI 图标补画约定](docs/console.md#用项目-skill-补画) |
 | [配置存储与 GraphQL 管理接口](docs/config-storage.md) | 单表版本历史、草稿发布、自动迁移和管理操作契约 |
 | [关系配置管理接口](docs/admin.md) | 为前后端分离的管理端提供表与列清单、关系 JSON、版本检查和单实例热加载 |
 | [本地对象关联](docs/relations.md) · [中间表多对多](docs/many.md) | 有无外键的配置、双向字段、单条 SQL 嵌套读取与分页 |
@@ -41,7 +41,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [查询缓存](docs/cache.md) · [数据修订时钟](docs/change.md) | 启用条件、外部写入失效、多实例及缺少 DDL 权限时的行为 |
 | [HTTP](docs/http.md) · [订阅](docs/subscriptions.md) | 请求与错误、SSE、快照刷新、容量与取消 |
 | [网关组合](docs/gateway.md) | 单例、纯网关、根服务、跨模块关系与下游鉴权 |
-| [可运行样例](examples/README.md) | 商品后台、跨实例缓存失效、双模块联查 |
+| [可运行样例](examples/README.md) | 商品查询、租户切换与配置控制台 |
 | [验证记录](docs/verification.md) | 三库回归、SQL 次数、并发、基准环境与复现命令 |
 
 ## 验证

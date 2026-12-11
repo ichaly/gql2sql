@@ -1,13 +1,13 @@
 # 源码导读
 
-第一次读这个项目，可以先运行 `go run ./examples/catalog`，再打开[商品样例](../examples/catalog/main.go)。其中的建表语句是输入，`engine.New` 生成 GraphQL schema，`e.Execute` 执行商品查询。沿着这两个调用，便能分别看到引擎如何理解一张表，以及它如何读取一页数据。
+第一次读这个项目，可以先运行 `go run ./examples`，再打开[商品样例](../examples/main.go)。其中的建表语句是输入，`engine.New` 生成 GraphQL schema，`e.Execute` 执行商品查询。沿着这两个调用，便能分别看到引擎如何理解一张表，以及它如何读取一页数据。
 
 ## 跟读一次带关联的查询
 
 以下操作可以直接传给商品样例。样例从 Go 调用引擎，跳过 HTTP 层，适合在下面的函数上设断点。
 
 ```sh
-go run ./examples/catalog -query '{ listProduct(first: 2) { name category { name } tags { name } } }'
+go run ./examples -query '{ listProduct(first: 2) { name category { name } tags { name } } }'
 ```
 
 ![启动时从表生成 schema；请求时检查各层权限，将商品页、分类和标签编译为一条 SQL。](assets/query.png)
@@ -22,7 +22,7 @@ go run ./examples/catalog -query '{ listProduct(first: 2) { name category { name
 
 ### 生成可自省的字段
 
-`model.link` 识别商品到分类的外键，`connectMany` 绑定样例显式声明的商品标签中间表。`model.output` 定义对象字段，`register` 注册 listProduct 等根操作。到这一步，客户端已经可以通过自省看到 category 和 tags。
+`model.link` 将商品的 category_id 映射为 category 关联，`connectMany` 绑定样例显式声明的商品标签中间表。`model.output` 定义对象字段，`register` 注册 listProduct 等根操作。到这一步，客户端已经可以通过自省看到 category 和 tags。
 
 [relation.go](../relation.go) · [many.go](../many.go) · [schema.go](../schema.go)
 
@@ -71,13 +71,10 @@ gql2sql/
 ├── auth/                           Casbin 适配器与内置策略模型
 ├── change/                         数据修订时钟及迁移生成器
 ├── internal/journal/               MySQL 与 SQLite 共用的触发器 SQL 生成函数
-├── examples/
-│   ├── catalog/                    从建表到查询商品和标签
-│   └── cache/                      外部 SQL 写入后的跨实例缓存失效
+├── examples/main.go                商品查询和配置控制台共用的示例入口
 ├── gateway/
 │   ├── go.mod、go.sum              网关模块依赖和校验和
 │   ├── gateway.go、relation.go      服务组合和跨服务关联
-│   ├── examples/composition/       订单与客户两个模块的联查
 │   └── *_test.go                   组合、授权和批量读取测试
 ├── *_test.go                       根引擎的行为、性能与集成测试
 ├── scripts/test.sh                 临时数据库与双模块验证入口
@@ -106,7 +103,7 @@ gql2sql/
 
 | 阅读目标 | 代码入口 |
 |---|---|
-| 最小可运行应用 | [商品与标签](../examples/catalog/main.go) · [两个实例共享修订号](../examples/cache/main.go) · [两个模块组合并鉴权](../gateway/examples/composition/main.go)。运行方法和预期输出见[样例手册](../examples/README.md)。 |
+| 最小可运行应用 | [商品与标签](../examples/main.go) 支持命令行查询，也提供控制台演示数据。运行方法见[商品示例](../examples/README.md)。 |
 | 验证自动生成的接口 | [discovery_test.go](../discovery_test.go) 覆盖自动发现和排除配置；[engine_test.go](../engine_test.go) 对照三库 CRUD、授权与缓存；[operation_test.go](../operation_test.go) 验证文档限制与操作选择。 |
 | 验证本地关联、事务及 HTTP | [many_test.go](../many_test.go) 覆盖中间表、自关联和 SQL 次数；[gorm_test.go](../gorm_test.go) 演示 GORM 与引擎共享事务并回滚；[transport_test.go](../transport_test.go) 覆盖 HTTP、SSE、事务原子性和时钟恢复。 |
 | 验证权限与网关 | [适配器测试](../auth/auth_test.go) 验证 Casbin 接口行为；[网关授权测试](../gateway/auth_test.go)、[组合测试](../gateway/gateway_test.go)、[跨服务关系测试](../gateway/relation_test.go) 分别展示模块策略、两个服务的组合以及关联回填和批量请求次数。 |

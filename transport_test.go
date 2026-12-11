@@ -262,9 +262,11 @@ func TestClockMoveRollbackAndRecovery(t *testing.T) {
 		}
 	}
 	count(a, ctxA, "0")
+	count(b, ctxA, "0")
 	count(b, ctxB, "0")
 	exec(t, db, "INSERT INTO products VALUES(1,'A','seed')")
 	count(a, ctxA, "1")
+	count(b, ctxA, "1")
 	count(b, ctxB, "0")
 	tx, err := db.Begin()
 	if err != nil {

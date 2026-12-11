@@ -28,4 +28,4 @@ python3 .agents/skills/lucide-icons/scripts/check_svg.py console/src/icons/hidde
 
 脚本检查文件名、静态几何和描边属性。另将图标和参照在 16px、24px 下并排查看，再按实际控件的颜色、线宽和尺寸检查视觉重量、间距及居中。需要修正时优先调整几何。给独立状态标记提供中文无障碍名称，已有文字的装饰图标使用 `aria-hidden`。
 
-在业务组件使用 `<UIcon name="i-local-文件名" />`，本地加载器按文件名自动发现 SVG。Nuxt UI 控件沿用其默认主题图标。在 `console/` 执行 `pnpm build` 和 `pnpm test`，交付时说明采用的 Lucide 参照和实际检查过的尺寸。
+在业务组件使用 `<UIcon name="i-local-文件名" />`，本地加载器按文件名自动发现 SVG。Nuxt UI 控件沿用其默认主题图标。在 `console/` 执行 `pnpm build`，交付时说明采用的 Lucide 参照和实际检查过的尺寸。

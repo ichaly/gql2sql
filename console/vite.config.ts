@@ -23,5 +23,13 @@ export default defineConfig({
       },
     }),
   ],
+  server: {
+    proxy: {
+      '/graphql': {
+        target: 'http://127.0.0.1:18474',
+        headers: { 'X-Test-Actor': 'editor' },
+      },
+    },
+  },
   build: { target: 'es2022' },
 })

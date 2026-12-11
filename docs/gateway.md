@@ -35,6 +35,6 @@ mux.Handle("/graphql", authenticate(handler))
 
 模块由部署配置登记，多个副本由服务地址后的负载均衡处理。业务关系由带模块名的坐标显式声明，仅合并根字段不会产生跨服务连接。下游 schema 或服务清单改变后重新组合并部署入口。
 
-[双模块可运行示例](../examples/README.md) · [远端 HTTPS 及凭据测试](../gateway/auth_test.go)
+从仓库根目录运行 `(cd gateway && go test -v -run '^TestCasbinPolicy$' .)` 可验证订单联查客户和撤销字段权限后的结果。[双模块授权测试](../gateway/auth_test.go) · [远端 HTTPS 及凭据测试](../gateway/relation_test.go)
 
 [返回模块目录](../README.md)

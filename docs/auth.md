@@ -31,6 +31,6 @@ p, role:sales, tenant:A, crm.Customer.id, filter
 
 资源声明的租户列由引擎根据已验证身份限制。若销售只能看到自己的订单，宿主可设置可选的 `Scope(ctx, identity, module, access)`，对这些订单返回 `map[string]any{"owner_id": identity.User}`。这些等值条件与租户条件同时进入 SQL。现有项目也可继续直接提供 `Config.Policy`。
 
-[可运行的双模块授权示例](../gateway/examples/composition/main.go) · [内置模型](../auth/model.conf)
+[双模块 Casbin 授权测试](../gateway/auth_test.go) · [内置模型](../auth/model.conf)
 
 [返回模块目录](../README.md)

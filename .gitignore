@@ -70,11 +70,8 @@ go.work.sum
 !/console/src/*.ts
 !/console/src/**/*.vue
 !/console/src/*.css
-!/console/tests/*.ts
 /console/dist/
 /console/node_modules/
-/console/test-results/
-/console/playwright-report/
 
 !/console/src/logo.svg
 /console/components.d.ts

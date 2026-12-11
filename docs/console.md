@@ -2,6 +2,18 @@
 
 控制台用于管理一个模块的 GraphQL 能力。同一份页面可以部署在根路径或应用子目录，桌面和手机都可以编辑。控制台采用 Vue 3、Nuxt UI 和 Tailwind CSS，图标随页面打包。桌面使用常驻资源导航，手机通过侧边抽屉选择页面和数据表。前端随 Go 包内嵌，宿主部署时只需要 Go 二进制。
 
+## 本地开发
+
+首次在仓库根目录运行以下命令。
+
+```sh
+cd console
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+日常开发在 IDEA 的 `console/package.json` 里运行 `dev`，或在 `console/` 运行 `pnpm dev`。打开[本地控制台](http://127.0.0.1:5173/console/)即可编辑 Vue 和 CSS 并查看热更新。演示数据来自内存 SQLite，停止开发服务后清空。
+
 ## 挂载到已有应用
 
 在 gql2sql 源码根目录运行 `(cd console && pnpm install --frozen-lockfile && pnpm build)` 生成本地页面。宿主通过 Go workspace 或 `replace` 引用这份已构建的源码后，再编译宿主。
@@ -43,19 +55,11 @@ mux.Handle(base+"console/", authenticate(ui))
 
 ## 验证
 
-在仓库根目录运行 `./scripts/test.sh` 进行数据库集成、竞态、构建和基准测试。控制台端到端测试启动真实 Go 服务和临时 SQLite 库：
-
-```sh
-cd console
-pnpm install --frozen-lockfile
-pnpm exec playwright install chromium
-pnpm build
-pnpm test
-```
+在仓库根目录运行 `./scripts/test.sh` 进行数据库集成、竞态、构建和基准测试。
 
 首次克隆后，在 `console/` 安装依赖并运行一次 `pnpm hooks:install` 启用提交前钩子。提交时自动用 Prettier 格式化已暂存的 Vue 源码，部分暂存文件中的其他修改保留在工作区。手动格式化全部 Vue 文件可运行 `pnpm format`。
 
-本地生成的 `console/dist` 由 Git 忽略。修改前端源码后，重新构建页面并编译 Go 程序。配置存储字段和管理操作见[存储与 GraphQL 接口](config-storage.md)。
+本地生成的 `console/dist` 由 Git 忽略。发布内嵌页面时，先重新构建页面，再编译 Go 程序。配置存储字段和管理操作见[存储与 GraphQL 接口](config-storage.md)。
 
 ## 使用控制台图标
 
