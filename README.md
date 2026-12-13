@@ -4,6 +4,8 @@ gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通
 
 **[在线文档](https://ichaly.github.io/gql2sql/)**　·　**[接入引擎](docs/discovery.md)**　·　**[理解源码](docs/source.md)**　·　**[运行样例](examples/README.md)**
 
+[开发计划与用例规格](docs/spec/README.md)记录下一版目标。下文描述当前版本。
+
 ## 快速开始
 
 使用 Go 1.27.4 或更新版本。以下样例会创建临时 SQLite 库，查询租户 A 的商品、分类、标签和价格合计：

@@ -2,6 +2,8 @@
 
 GraphJin 的参考页面从测试生成，仓库里还有查询、写入、订阅、SQL 编译器和数据库集成测试。这里固定使用 `v3.28.38`（`555f86664021dddbe0a325486127c8ff4c97d71e`），在 gql2sql 上运行能找到的三库业务测试。通过一个版本的所有已知用例，也只能证明该版本的用例覆盖。[官方用例索引](https://deeporg.io/reference/test-backed-examples/) · [固定版本的测试说明](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/TESTS.md)
 
+[查询、突变、订阅的逐例结果](graphjin-cases.md) · [隐式写法、自省设计和离线索引](graphjin-operations.md)
+
 ## 验收范围
 
 清单记录了上游 `tests/` 下的 332 个 `Test*` 和 `Example*` 声明，其中包括测试入口 `TestMain`。本次选取 202 个涉及目标数据库的用例。其余 130 个保留在清单中，包括其他后端、跨数据源操作、SDK 配置和服务管理接口。每个方言独立统计。PostgreSQL 专用文件与 AdventureWorks 不进入另外两库的分母。通用文件里由上游按运行环境跳过的用例仍在分母中。

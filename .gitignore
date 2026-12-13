@@ -96,3 +96,5 @@ go.work.sum
 !/scripts/test-graphjin.sh
 !/internal/graphjintest/testdata/adventureworks/queries.graphql
 !/internal/graphjintest/testdata/adventureworks/NOTICE
+!/internal/graphjintest/catalog.html
+!/internal/graphjintest/validate.cjs

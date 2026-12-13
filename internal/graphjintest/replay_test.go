@@ -290,10 +290,11 @@ func compilerExample(path string) bool {
 	return false
 }
 
-func TestReplay(t *testing.T) {
+func checkedInventory(t *testing.T) inventory {
+	t.Helper()
 	root := os.Getenv("GRAPHJIN_UPSTREAM")
 	if root == "" {
-		t.Skip("run scripts/test-graphjin.sh")
+		t.Skip("set GRAPHJIN_UPSTREAM to the pinned checkout")
 	}
 	hash, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
 	if err != nil || strings.TrimSpace(string(hash)) != upstreamCommit {
@@ -307,6 +308,11 @@ func TestReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return cases
+}
+
+func TestReplay(t *testing.T) {
+	cases := checkedInventory(t)
 	out := os.Getenv("GRAPHJIN_REPORT")
 	if out == "" {
 		out = t.TempDir()

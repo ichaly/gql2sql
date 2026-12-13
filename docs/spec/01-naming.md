@@ -1,0 +1,62 @@
+# P0 命名与返回类型
+
+[开发计划](README.md) · [查询](02-query.md) · [写入](14-mutation.md) · [订阅](16-subscription.md)
+
+## 统一公开命名
+
+数据库保留原名。GraphQL 只公布转换后的名称，不自动转换单复数，不生成下划线别名或 `_by_id` 入口。客户端仍可使用 GraphQL 标准响应别名。
+
+| 对象 | 规则 | 示例 |
+|---|---|---|
+| 根字段、列、关系、业务动作 | camelCase | `order_items → orderItems`、`user_id → userId`、`avatar_url → avatarUrl` |
+| 参数、运算符、指令、聚合 | camelCase | `orderBy`、`isNull`、`notIn`、`@include`、`sumAmount` |
+| 以字段名为值的枚举 | 沿用公开字段名 | `distinct: [categoryId]` |
+| 对象、输入、枚举等类型 | PascalCase | `OrderItems`、`OrderItemsWhere`、`OrderItemsOrderBy` |
+| 标准保留名称 | 遵循 GraphQL 规范 | `__schema`、`__typename`、`ID` |
+
+按下划线及已有大小写词界分词，缩写按普通词处理。例如 `USER_ID` 和 `userID` 都得到 `userId`，`userId` 再次转换仍为 `userId`。推导聚合与关系字段时使用已解析的公开名称。JSON 标量内的业务键和用户数据保持原样。
+
+## 去掉表前缀
+
+目标配置为每个引擎实例一个 `stripTablePrefixes` 字符串列表（Go 字段 `Config.StripTablePrefixes`）。自动发现和显式资源共用此规则。以下是设计示例，当前引擎尚未实现该选项。
+
+```json
+{
+  "stripTablePrefixes": ["sys_", "biz_", "biz_shop_"]
+}
+```
+
+1. 使用原始库、schema、表名和列名完成发现、排除、资源匹配及外键识别。显式指定的公开资源名直接使用，必须符合 camelCase，跳过去前缀步骤。
+2. 未指定公开名时，仅在未限定的物理表名或视图名开头做区分大小写的字面匹配。缺省或空列表保留表名，列表中的空字符串报错。分隔符属于前缀，不支持正则或通配符。
+3. 多项命中只移除最长的一项一次，与配置顺序无关。不处理 schema、列名、函数名和显式关系名。去前缀后为空时构建失败。
+4. 将剩余名称转换为 camelCase，得到三个根操作共用的字段名。由该公开名派生 PascalCase 类型名。构建时保存物理名与公开名映射，查询编译、权限、CMS 和自省共用它。运行时不逆推表名，不重复做字符串转换。
+
+| 数据库对象 | 处理方式 | 根字段 | 查询返回类型 |
+|---|---|---|---|
+| `news` | 未命中 | `news` | `[News!]!` |
+| `sys_user_roles` | 去掉 `sys_` | `userRoles` | `[UserRoles!]!` |
+| `sales.biz_shop_order_items` | 去掉 `biz_shop_` | `orderItems` | `[OrderItems!]!` |
+| `sys_sys_logs` | 只去一次 | `sysLogs` | `[SysLogs!]!` |
+| `system_logs` | 未命中 `sys_` | `systemLogs` | `[SystemLogs!]!` |
+| `sys_people` | 显式公开名 `staffMembers` | `staffMembers` | `[StaffMembers!]!` |
+
+## 冲突处理
+
+在各自命名空间检查最终根字段、列、关系、合成字段、参数和类型名。名称非法、使用保留前缀或发生冲突时中止构建，指出冲突的物理来源和目标名称。例如 `sys_users` 与 `biz_users` 都得到 `users`，应将其中一张显式命名为 `staffUsers`。禁止按发现顺序覆盖或追加序号。更改前缀配置后重新构建并校验，失败时不得发布部分 schema。
+
+## 基数与权限
+
+| 条件 | 目标结果 |
+|---|---|
+| 表操作成功 | 固定 `[T!]!`，单条命中为一项，零匹配为 `[]` |
+| 单列主键 | `id` 指向真实主键，使用该键的输入类型。查详情无需 limit。不得把主键和另一组筛选、排序、分页或聚合混用 |
+| 无主键或复合键 | 不公布单列 id 快捷参数。复合键用完整的 where 条件。无稳定键时不承诺游标或按键写入 |
+| 只允许 get | 只公布必填 `id`，关闭列表参数。只有 list 时不公布 id 快捷参数。两者同时允许时按是否提供 id 选择权限 |
+| 显式 null 主键 | 拒绝请求，不得降级成查全表。必填输入由 GraphQL 校验，其他组合在编译前检查 |
+| 单值关系 | `T`，没有可见目标时为 null。父行保留 |
+| 集合关系 | `[T!]!`，没有可见目标时为 `[]` |
+| 自定义动作 | 返回其声明的业务类型。不得用通用表写入绕开业务校验 |
+
+## 验收与迁移
+
+对比当前 [CRUD](../operations.md) 的对象入口。新客户端取列表首项并处理空结果。GraphQL 响应别名只能修改键名，不能去掉数组。升级时同步更新 SDK、示例、持久文档、权限规则和操作哈希。旧查询校验应失败，缓存不能复用旧结构。关联从实际外键与显式关系配置取得，不按英文词形猜测。

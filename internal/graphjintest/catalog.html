@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GraphJin 操作索引 · gql2sql</title>
+<style>
+body{max-width:1040px;margin:auto;padding:24px;color:#173344;background:#f6f9fa;font:15px/1.6 system-ui}
+h1{font-size:26px;margin:0}p,small{color:#536875}
+form{position:sticky;top:0;background:#f6f9fa;padding:14px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select,button,article{font:inherit;color:inherit;border:1px solid #cad9df;border-radius:8px;background:white;padding:8px}
+input{flex:1;min-width:180px}article{padding:16px 20px;margin-bottom:12px;overflow-wrap:anywhere}
+b,a{color:#03675c}pre{background:#132d39;color:#d5f8ee;padding:14px;overflow:auto;tab-size:2;border-radius:6px}
+button{cursor:pointer}footer{margin:20px 0}small{display:block}
+</style>
+<h1>GraphJin 操作索引</h1>
+<p>v3.28.38 · 每条记录对应一个源码位置，另列未提取到文档的测试函数。三库结果来自 baseline.tsv，按整个函数判定，顺序为原文 / 显式写法。解析成功仍需校验类型、变量和权限。</p>
+<form onsubmit="return false">
+<input id="term" type="search" placeholder="搜索函数、路径或 GraphQL 原文" aria-label="搜索">
+<select id="scope" aria-label="范围"><option value="sql">SQL 验收</option><option value="">全部来源</option><option value="inventory">其他集成测试</option><option value="other">编译器、辅助函数等</option></select>
+<select id="kind" aria-label="文档类型"><option value="">全部类型</option></select>
+<select id="status" aria-label="PostgreSQL 显式结果"><option value="">PG 显式结果</option></select>
+<output id="total"></output>
+</form>
+<main></main>
+<button id="more">再显示 40 条</button>
+<footer>上游源码摘录 © 2022 Vikram Rangnekar · <a href="https://github.com/dosco/deeporg/blob/{{.Commit}}/LICENSE">Apache-2.0</a> · <a href="https://github.com/dosco/deeporg/blob/{{.Commit}}/NOTICE">声明</a></footer>
+<script>
+const entries={{.Entries}}, commit={{.Commit}}
+const kinds={query:'查询',mutation:'突变',subscription:'订阅',fragment:'片段',dynamic:'动态调用',unparsed:'解析失败或局部表达式',indirect:'未提取到文档'}
+const states={passed:'通过',failed:'失败','setup-gap':'宿主配置缺口','negative-only':'仅验证报错',rejected:'拒绝',skipped:'跳过','not-applicable':'不适用',outside:'范围外'}
+const get=id=>document.getElementById(id)
+for(const [id,labels] of [['kind',kinds],['status',states]]){
+ for(const [key,label] of Object.entries(labels)) get(id).add(new Option(label,key))
+}
+const main=document.querySelector('main')
+let matches,shown
+function render(){
+ const next=matches.slice(shown,shown+40)
+ for(const e of next){
+  const card=document.createElement('article')
+  const add=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;card.append(node);return node}
+  const [path,line]=e.Source.split(':')
+  add('b',e.Kinds.map(k=>kinds[k]).join(' / ')+'　'+e.Function)
+  add('br','')
+  add('a',e.Source).href='https://github.com/dosco/deeporg/blob/'+commit+'/'+encodeURI(path)+(line?'#L'+line:'')
+  if(e.Scope==='sql') add('small',['PostgreSQL','MySQL','SQLite'].map((db,i)=>db+' '+e.Results.slice(2*i,2*i+2).map(s=>states[s]||s).join(' / ')).join('　'))
+  if(e.Missing) add('small',e.Missing==='dynamic variables'?'变量在运行时构建':'操作由辅助函数传入或在运行时构建')
+  if(e.Document) add('pre',e.Document.trim())
+  main.append(card)
+ }
+ shown+=next.length
+ get('more').hidden=shown===matches.length
+ get('total').textContent=shown+' / '+matches.length+' 条'
+}
+function filter(){
+ const q=get('term').value.trim().toLowerCase(),scope=get('scope').value,kind=get('kind').value,status=get('status').value
+ matches=entries.filter(e=>(!scope||scope===e.Scope)&&(!kind||e.Kinds.includes(kind))&&(!status||e.Results?.[1]===status)&&(!q||[e.Source,e.Function,e.Document].some(s=>s.toLowerCase().includes(q))))
+ main.replaceChildren()
+ shown=0
+ render()
+ window.scrollTo(0,0)
+}
+document.querySelector('form').oninput=filter
+get('more').onclick=render
+filter()
+</script>
+</html>
