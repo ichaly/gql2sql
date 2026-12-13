@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gql2sql · 标志配色</title>
+  <link rel="icon" href="./gql2sql.svg">
+  <style>
+    * { box-sizing: border-box }
+    body { background: #eef1f6; color: #183730; font: 16px system-ui; margin: 0 }
+    main { max-width: 830px; margin: 5vh auto; padding: 20px }
+    h1 { font-size: 26px; letter-spacing: -1px }
+    .preview { display: grid; grid-template-columns: 1fr 1fr; border-radius: 18px; overflow: hidden }
+    .preview div { background: white; padding: 12%; text-align: center }
+    .preview div:last-child { background: #101521 }
+    img { width: 72%; display: block; margin: auto }
+    nav, footer, label, button { display: flex; align-items: center; flex-wrap: wrap; gap: 10px }
+    nav, footer { margin-top: 22px }
+    button, a { padding: 10px 11px; border-radius: 10px; font: inherit; background: white; border: none; color: inherit; cursor: pointer }
+    button[aria-pressed=true] { outline: 2px solid #183730 }
+    i { width: 24px; height: 16px; border-radius: 4px }
+    label { margin-right: 8px; font: 15px system-ui }
+    input { border: none; width: 34px; height: 34px; padding: 0; cursor: pointer }
+    a { background: #183730; color: white; text-decoration: none }
+    a:first-of-type { margin-left: auto }
+    @media (max-width: 700px) {
+      footer { display: grid; grid-template-columns: 1fr 1fr }
+      a:first-of-type { margin: 0 }
+      a { text-align: center }
+      label { gap: 4px; font-size: 13px; margin: 0 }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>gql2sql · 标志配色</h1>
+  <div class="preview">
+    <div><img alt="浅色背景预览"></div>
+    <div><img alt="深色背景预览"></div>
+  </div>
+  <nav aria-label="预设配色"></nav>
+  <footer>
+    <label>外圈<input type="color" id="outer"><span></span></label>
+    <label>内圈<input type="color" id="inner"><span></span></label>
+    <a download="gql2sql.svg">下载 SVG</a>
+    <a download="gql2sql.png">下载 PNG</a>
+  </footer>
+  <p role="alert"></p>
+</main>
+<script type="module">
+  const inputs = [...document.querySelectorAll('input')]
+  const [svgLink, pngLink] = document.querySelectorAll('a')
+  const [light, dark] = document.images
+  const alertBox = document.querySelector('[role=alert]')
+
+  light.onload = () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 384
+    canvas.getContext('2d').drawImage(light, 0, 0, 384, 384)
+    pngLink.href = canvas.toDataURL()
+  }
+
+  async function init() {
+    const response = await fetch('./gql2sql.svg', { cache: 'no-cache' })
+    if (!response.ok) throw new Error(response.statusText)
+    const svg = new DOMParser().parseFromString(await response.text(), 'image/svg+xml')
+    // 手动配色时固定预览和下载颜色，避免系统主题覆盖。
+    svg.querySelector('style')?.remove()
+    const paths = inputs.map(input => svg.getElementById(input.id))
+    const palettes = {
+      默认: paths.map(path => path.getAttribute('fill')),
+      蓝绿: ['#143658', '#008e83'],
+      松石: ['#083e40', '#00b98b'],
+      紫藤: ['#362065', '#9060ed'],
+      朱砂: ['#272534', '#f54d37'],
+      琥珀: ['#442515', '#f19310'],
+      夜间: ['#d2f5ea', '#55d6b5'],
+      单色: ['#172033', '#172033']
+    }
+
+    function apply(colors) {
+      inputs.forEach((input, index) => {
+        input.value = colors[index]
+        input.nextElementSibling.textContent = input.value.toUpperCase()
+        paths[index].setAttribute('fill', input.value)
+      })
+      for (const button of document.querySelectorAll('nav button')) {
+        button.setAttribute('aria-pressed', palettes[button.textContent].join() === colors.join())
+      }
+      const source = new XMLSerializer().serializeToString(svg)
+      svgLink.href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(source)
+      if (light.src !== svgLink.href) {
+        pngLink.removeAttribute('href')
+        light.src = dark.src = svgLink.href
+      }
+      history.replaceState(null, '', '#' + colors.join('').replaceAll('#', ''))
+    }
+
+    for (const [name, colors] of Object.entries(palettes)) {
+      const button = document.createElement('button')
+      const swatch = document.createElement('i')
+      swatch.style.background = 'linear-gradient(120deg,' + colors[0] + ' 50%,' + colors[1] + ' 50%)'
+      button.append(swatch, name)
+      button.onclick = () => apply(colors)
+      document.querySelector('nav').append(button)
+    }
+    for (const input of inputs) {
+      input.oninput = () => apply(inputs.map(field => field.value))
+    }
+    const saved = location.hash.toLowerCase().match(/^#([a-f0-9]{6})([a-f0-9]{6})$/)
+    apply(saved ? ['#' + saved[1], '#' + saved[2]] : palettes.默认)
+  }
+
+  init().catch(() => {
+    alertBox.textContent = '标志加载失败，请通过文档站打开配色页并刷新。'
+  })
+</script>
+</body>
+</html>

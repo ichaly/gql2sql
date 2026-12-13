@@ -1,4 +1,4 @@
-# <img src="./public/gql2sql.png" width="43" height="48" style="display: inline-block; vertical-align: middle" alt=""> gql2sql
+# <img src="./public/gql2sql.svg" width="48" height="48" style="display: inline-block; vertical-align: middle" alt=""> gql2sql
 
 gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通业务表，建表并重新构建引擎后即可查询、修改、分页和统计。Query、Mutation 和 Subscription 以表为入口，GraphiQL 自省可查看字段、比较操作、排序和聚合的说明。同库查询中的多个根字段及其嵌套关联共用一条数据 SQL。每次订阅刷新也只执行一条数据 SQL。物理外键可自动生成双向关联；没有外键时，可以只配置业务关系。所有用户共享一份可自省的 schema，宿主在每次请求中决定操作、字段和行权限。
 

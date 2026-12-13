@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 56" shape-rendering="geometricPrecision">
+  <title>gql2sql</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      #outer { fill: #d2f5ea }
+      #inner { fill: #55d6b5 }
+    }
+  </style>
+  <path id="outer" fill="#007661" d="M28 3H53l-4.6188 8H28a17 17 0 0 0 0 34h14a3 3 0 0 0 0-6H34.3812L39 31H42a11 11 0 0 1 0 22H28a25 25 0 0 1 0-50Z"/>
+  <path id="inner" fill="#16b497" d="M28 17H53l-4.6188 8H28a3 3 0 0 0 0 6H35.6188L31 39H28a11 11 0 0 1 0-22Z"/>
+</svg>

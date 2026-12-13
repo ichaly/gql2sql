@@ -5,9 +5,12 @@ import type { Config, Resource, Table, State, Version } from './api'
 import FieldIcon from './components/FieldIcon.vue'
 import ConsoleNav from './components/ConsoleNav.vue'
 import { zh_cn } from '@nuxt/ui/locale'
-import logo from './logo.svg?no-inline'
+import logo from '../../public/gql2sql.svg?no-inline'
 
 import { useRouter, useRoute } from 'vue-router'
+const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+if (favicon) favicon.href = logo
+
 const Relations = defineAsyncComponent(() => import('./components/Relations.vue'))
 const Settings = defineAsyncComponent(() => import('./components/Settings.vue'))
 const ResourceRules = defineAsyncComponent(() => import('./components/ResourceRules.vue'))

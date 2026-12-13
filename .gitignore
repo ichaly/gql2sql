@@ -62,7 +62,8 @@ go.work.sum
 /.vitepress/node_modules/
 /.vitepress/cache/
 /.vitepress/dist/
-!/public/gql2sql.png
+!/public/gql2sql.svg
+!/public/logo.html
 
 !/console/*.json
 !/console/*.ts
@@ -73,7 +74,6 @@ go.work.sum
 /console/dist/
 /console/node_modules/
 
-!/console/src/logo.svg
 /console/components.d.ts
 /console/auto-imports.d.ts
 
