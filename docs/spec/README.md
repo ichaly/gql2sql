@@ -1,6 +1,6 @@
 # gql2sql 开发计划
 
-**当前交接点为 P2。** P0 已记录确认的设计决策，P1 已整理 20 类、72 个目标 Case，并关联固定基线中全部 202 个 SQL 测试。尚未修改生产引擎。当前可执行 API 见[使用文档](../operations.md)，目标 API 见[命名与类型](01-naming.md)。
+**P2 进行中，已完成[首批三库差异核对](22-compatibility.md)。** P0 已记录确认的设计决策，P1 已整理 20 类、72 个目标 Case，并关联固定基线中全部 202 个 SQL 测试。尚未修改生产引擎。当前可执行 API 见[使用文档](../operations.md)，目标 API 见[命名与类型](01-naming.md)。
 
 ## 阶段和退出条件
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | P0 设计基线 | 已记录 | [设计原则](00-principles.md)和[命名约定](01-naming.md)明确单一路径、列表返回、权限、性能以及无兼容要求 |
 | P1 用例规格 | 已整理 | 每个 SQL 测试有主归属。目标文档和变量通过[测试模型](schema.md)静态校验。新增需求单独标注 |
-| P2 能力差异 | 下一步 | 在[差异矩阵](22-compatibility.md)逐例记录现状、实际自省、错误层次、方言和证据。补查编译器与非 SQL 来源，列明新增场景或排除理由 |
+| P2 能力差异 | 进行中 | 在[差异矩阵](22-compatibility.md)逐例记录现状、实际自省、错误层次、方言和证据。补查编译器与非 SQL 来源，列明新增场景或排除理由 |
 | P3 架构设计 | 待做 | 用 P2 的失败样本证明模型、校验、授权、事务和方言的职责边界。写清单一路径、复用决策、替换范围及性能预算 |
 | P4 可执行验收 | 待做 | 从规格复用文档和变量，接入真实自省与隔离库，验证结果、负例、SQL 次数、回滚、竞态和性能。记录预期失败及原因 |
 | P5 引擎重构 | 待做 | 按读取、变更、订阅依次完成纵向切片。同步替换仓库调用方和文档，清理旧路径，每批以 P4 验收 |
@@ -17,7 +17,7 @@
 ## 接手步骤
 
 1. 阅读仓库根目录 AGENTS.md 和 P0。先看 `git status --short`，区分已有差异。不要把目标示例直接写进生产使用手册。
-2. P2 第一批选择 [Q01](02-query.md#q01)、[M03](14-mutation.md#m03)、[L01](16-subscription.md#l01)、[I02](20-introspection.md#i02)、[I04](20-introspection.md#i04)。为完整权限、仅 get、仅 list、关闭刷新四种实例分别采集自省。用同一产品和租户验证单条、空集、未授权、显式 null、缺省 id 及旧入口。
+2. 首批已核对 Q01、M03、L01、I02、I04。优先追踪显式 null 如何变成列表请求，补查省略变量与默认值。再从 [Q04](02-query.md#q04)、[F01](03-filter.md#f01)、[F04](03-filter.md#f04)、[O01](04-order.md#o01)、[P01](05-pagination.md#p01) 对照三库标量、过滤、排序与分页。注意 SQLite 的复合整数键当前按字符串公开。
 3. 查阅 [discovery.go](../../discovery.go)、[engine.go](../../engine.go)、[table_schema.go](../../table_schema.go)、[table_query.go](../../table_query.go)、[table_mutation.go](../../table_mutation.go)、[subscription.go](../../subscription.go)。标出双入口、权限分流和结果拆包位置。先记录证据，再决定删除或替换范围。
 4. 每批更新差异矩阵和本页交接点。写明 Case 编号、命令、环境、通过和未验证部分，留下一个明确的下一步。不要重新编号已引用的 Case。
 
@@ -80,8 +80,8 @@ const schema = g.buildClientSchema(g.introspectionFromSchema(g.buildSchema(block
 const cases = new Map()
 for (const file of fs.readdirSync('.').filter(f => /^\d\d-/.test(f))) {
   for (const section of read(file).split(/^## /m).slice(1)) {
-    if (!section.includes('```graphql')) continue
-    const id = section.split(' ')[0]
+    const id = section.match(/^([A-Z]\d{2}) /)?.[1]
+    if (!id) continue
     assert(!cases.has(id), id)
     const doc = g.parse(block(section))
     assert.deepEqual(g.validate(schema, doc), [], id)
