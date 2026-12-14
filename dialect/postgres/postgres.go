@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,8 +16,14 @@ import (
 
 type Dialect struct {
 	schemas    map[string]string
+	tables     []string
 	namespaces string
 }
+
+// Extension-owned relations (for example spatial_ref_sys) are not business tables.
+const applicationRelation = `NOT c.relispartition AND NOT EXISTS (
+ SELECT FROM pg_depend dep WHERE dep.classid='pg_class'::regclass
+ AND dep.objid=c.oid AND dep.deptype='e')`
 
 // WithSchemas binds distinct physical table names to the specified PostgreSQL schemas.
 // Ambiguous names fail discovery. Data queries use qualified identifiers on every connection.
@@ -31,8 +36,8 @@ func WithSchemas(ctx context.Context, db *sql.DB, names ...string) (Dialect, err
 		return Dialect{}, err
 	}
 	d := Dialect{schemas: map[string]string{}, namespaces: string(encoded)}
-	rows, err := db.QueryContext(ctx, `SELECT n.nspname,c.relname FROM pg_namespace n
- LEFT JOIN pg_class c ON c.relnamespace=n.oid AND c.relkind IN ('r','p') AND NOT c.relispartition
+	rows, err := db.QueryContext(ctx, `SELECT n.nspname,c.relname,coalesce(c.relkind='v',false) FROM pg_namespace n
+ LEFT JOIN pg_class c ON c.relnamespace=n.oid AND c.relkind IN ('r','p','v') AND `+applicationRelation+`
  WHERE n.nspname IN (SELECT json_array_elements_text($1::json)) ORDER BY 1,2`, d.namespaces)
 	if err != nil {
 		return Dialect{}, err
@@ -42,7 +47,8 @@ func WithSchemas(ctx context.Context, db *sql.DB, names ...string) (Dialect, err
 	for rows.Next() {
 		var ns string
 		var t sql.NullString
-		if err := rows.Scan(&ns, &t); err != nil {
+		var view bool
+		if err := rows.Scan(&ns, &t, &view); err != nil {
 			return Dialect{}, err
 		}
 		found[ns] = true
@@ -53,6 +59,9 @@ func WithSchemas(ctx context.Context, db *sql.DB, names ...string) (Dialect, err
 			return Dialect{}, fmt.Errorf("ambiguous PostgreSQL table %s in %s and %s", t.String, prior, ns)
 		}
 		d.schemas[t.String] = ns
+		if !view {
+			d.tables = append(d.tables, t.String)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return Dialect{}, err
@@ -62,6 +71,7 @@ func WithSchemas(ctx context.Context, db *sql.DB, names ...string) (Dialect, err
 			return Dialect{}, fmt.Errorf("unknown PostgreSQL schema %q", ns)
 		}
 	}
+	slices.Sort(d.tables)
 	return d, nil
 }
 
@@ -80,6 +90,9 @@ func (my Dialect) lookup(table string) (string, string) {
 }
 
 func (my Dialect) ValueSQL(column catalog.Column, expr string) string {
+	if my.ArrayStorage(column.Type) {
+		return "to_json(" + expr + ")::text"
+	}
 	if column.Type == "money" {
 		return "(" + expr + ")::numeric"
 	}
@@ -104,9 +117,9 @@ func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]cata
  UNION ALL SELECT t.oid,b.typname,t.typnotnull OR b.typnotnull,t.typdefault IS NOT NULL OR b.hasdefault FROM pg_type t JOIN base b ON t.typbasetype=b.oid
  ) SELECT a.attname,t.typname,a.attnotnull OR t.typnotnull,
  a.atthasdef OR t.hasdefault OR a.attidentity <> '', EXISTS(SELECT FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary AND a.attnum=ANY((i.indkey::smallint[])[0:i.indnkeyatts-1])),
- a.attgenerated <> '' OR a.attidentity <> ''
+ a.attgenerated <> '' OR a.attidentity <> '', c.relkind='v'
  FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN base t ON t.oid=a.atttypid
- WHERE c.oid=`+oid+` AND c.relkind IN ('r','p') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`, name)
+ WHERE c.oid=`+oid+` AND c.relkind IN ('r','p','v') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`, name)
 }
 
 func (my Dialect) Triggers(table, clock, tenant string) []string {
@@ -184,9 +197,9 @@ func (my Dialect) foreignKeys(ctx context.Context, db *sql.DB, table string, com
 
 func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
 	if my.schemas != nil {
-		return slices.Sorted(maps.Keys(my.schemas)), nil
+		return slices.Clone(my.tables), nil
 	}
-	return catalog.ReadTables(ctx, db, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') AND NOT c.relispartition ORDER BY c.relname`)
+	return catalog.ReadTables(ctx, db, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') AND `+applicationRelation+` ORDER BY c.relname`)
 }
 
 func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][]string, error) {
@@ -219,7 +232,7 @@ func (my Dialect) Comments(ctx context.Context, db *sql.DB) (catalog.Comments, e
  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
  LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=d.objsubid
  WHERE d.classoid='pg_catalog.pg_class'::regclass AND `+scope+`
- AND c.relkind IN ('r','p') AND (d.objsubid=0 OR (a.attnum>0 AND NOT a.attisdropped))`, args...)
+ AND c.relkind IN ('r','p','v') AND (d.objsubid=0 OR (a.attnum>0 AND NOT a.attisdropped))`, args...)
 }
 
 func (my Dialect) JSONScalar(column catalog.Column, expr string) string {
@@ -231,6 +244,8 @@ func (my Dialect) JSONScalar(column catalog.Column, expr string) string {
 	}
 	return expr
 }
+func (my Dialect) Discriminator(column string) string { return column + ` COLLATE "C"` }
+
 func (my Dialect) JSONRow(values []string) string {
 	if len(values) == 0 {
 		return "'[]'::json"
@@ -263,3 +278,47 @@ func (my Dialect) DecodeDate(kind string, v, probe any) any {
 }
 
 func (my Dialect) ReturningKey(key string) string { return " RETURNING " + my.Quote(key) }
+
+func (my Dialect) ConflictGet(_, key string) (string, func(error) bool) {
+	return " ON CONFLICT (" + my.Quote(key) + ") DO NOTHING", nil
+}
+
+func (my Dialect) JSONHas(column, key string) string {
+	return "(" + column + "->'" + key + "') IS NOT NULL"
+}
+func (my Dialect) JSONMember(column, key string, integer bool) string {
+	member := "(" + column + "->'" + key + "')::jsonb"
+	if !integer {
+		return "CASE WHEN jsonb_typeof(" + member + ")='string' THEN " + column + "->>'" + key + "' END"
+	}
+	n := "(" + member + ")::numeric"
+	return "CASE WHEN jsonb_typeof(" + member + ")='number' THEN CASE WHEN " + n + " BETWEEN -2147483648 AND 2147483647 AND trunc(" + n + ")=" + n + " THEN " + n + "::integer END END"
+}
+func (my Dialect) JSONMerge(def catalog.Column, column string, keys, values []string) string {
+	for i, k := range keys {
+		values[i] = "'" + k + "'," + values[i] + "::jsonb"
+	}
+	expr := "COALESCE(" + column + "::jsonb,'{}'::jsonb) || jsonb_build_object(" + strings.Join(values, ",") + ")"
+	if def.Type == "json" {
+		return "(" + expr + ")::json"
+	}
+	return expr
+}
+
+func (my Dialect) ArrayStorage(kind string) bool {
+	return kind == "_text" || kind == "_int4" || kind == "_varchar"
+}
+func (my Dialect) ArrayOverlap(column, param string) string { return column + " && " + param }
+func (my Dialect) ArrayMember(column, key string) string    { return key + "=ANY(" + column + ")" }
+
+func (my Dialect) FullText(ctx context.Context, db *sql.DB, config string) (func(string, string) string, error) {
+	var literal string
+	err := db.QueryRowContext(ctx, `SELECT quote_literal('pg_catalog.' || quote_ident(cfgname))
+ FROM pg_catalog.pg_ts_config WHERE cfgnamespace='pg_catalog'::regnamespace AND cfgname::text=$1`, config).Scan(&literal)
+	if err != nil {
+		return nil, fmt.Errorf("text search configuration %q: %w", config, err)
+	}
+	return func(column, param string) string {
+		return "to_tsvector(" + literal + "::regconfig,coalesce(" + column + ",'')) @@ plainto_tsquery(" + literal + "::regconfig," + param + ")"
+	}, nil
+}

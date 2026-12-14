@@ -289,6 +289,7 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 		"CREATE DOMAIN stock_test.display_name AS stock_test.item_name",
 		"CREATE TABLE stock_test.offers(offer int, item int, label stock_test.display_name, price money, PRIMARY KEY(offer,item) INCLUDE (label))",
 		"CREATE TABLE orders_test.lines(id int PRIMARY KEY, ref_offer int, ref_item int, shipping money, FOREIGN KEY(ref_offer,ref_item) REFERENCES stock_test.offers(offer,item))",
+		"CREATE VIEW stock_test.offer_prices AS SELECT offer,label,price FROM stock_test.offers WHERE item=20",
 		"INSERT INTO stock_test.offers VALUES (1,10,'first',1.23),(1,20,'second',4.56),(2,20,'other',7.89)",
 		"INSERT INTO orders_test.lines(id,ref_offer,ref_item) VALUES(1,1,20),(2,2,20),(3,NULL,20)",
 	} {
@@ -299,7 +300,7 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	deny := false
-	cfg := engine.Config{NumericScalars: true, Discovery: &engine.Discovery{CompositeReads: true}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+	cfg := engine.Config{NumericScalars: true, Discovery: &engine.Discovery{CompositeReads: true, Overrides: []engine.Resource{{Table: "offer_prices", View: &engine.View{Key: "offer"}, Fields: []string{"offer", "price"}}}}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
 		if deny && a.Resource == "Offer" && slices.Contains(a.Filters, "item") {
 			return engine.Grant{}, errors.New("restricted item key")
 		}
@@ -307,6 +308,10 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 	}}
 	e := setup(t, db, d, &cfg)
 	counter := &counting{Runner: db}
+	prices := success(t, e.Execute(ctx, `{offerPrices(id:1){price}}`, "", nil))
+	if got, _ := json.Marshal(prices); string(got) != `{"offerPrices":[{"price":4.56}]}` {
+		t.Fatal(string(got))
+	}
 	const query = `{lines { id offers { label price } } offers(where:{label:{eq:"second"},price:{gt:2}}){lines{id}}}`
 	data := success(t, e.ExecuteOn(ctx, counter, query, "", nil))
 	b, _ := json.Marshal(data)
@@ -333,6 +338,11 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 	if len(e.Execute(ctx, `{lines{offers{label}}}`, "", nil).Errors) == 0 {
 		t.Fatal("excluded key exposed a partial relationship")
 	}
+	exec(t, db, "CREATE VIEW orders_test.offer_prices AS SELECT id FROM orders_test.lines")
+	if _, err := postgres.WithSchemas(ctx, db, "orders_test", "stock_test"); err == nil {
+		t.Fatal("ambiguous view accepted")
+	}
+	exec(t, db, "DROP VIEW orders_test.offer_prices")
 	exec(t, db, "CREATE TABLE orders_test.offers(id int primary key)")
 	if _, err := postgres.WithSchemas(ctx, db, "orders_test", "stock_test"); err == nil {
 		t.Fatal("ambiguous table accepted")

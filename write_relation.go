@@ -13,7 +13,19 @@ import (
 // Each writable relation replaces its raw foreign key in mutation inputs.
 // Resolve the insert type lazily so schema construction is order independent.
 func (my *tableSchema) writeInput(column string, create bool) (string, gql.Input) {
+	if obj, ok := my.objects[column]; ok {
+		if create {
+			return my.names[column], obj.input
+		}
+		return obj.merge, obj.input
+	}
 	name := my.bindings[column]
+	if a := my.model.Arrays[column]; a.Type != nil {
+		if name == "" {
+			name = my.names[column]
+		}
+		return name, gql.NewList(required(a.Type))
+	}
 	if name == "" {
 		return my.names[column], my.model.types[column]
 	}
@@ -41,6 +53,29 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 	if depth > 8 {
 		return errors.New("nested insert depth exceeds 8")
 	}
+	for col := range my.objects {
+		for _, row := range rows {
+			if patch, ok := row[col].(jsonPatch); ok && len(patch) == 0 {
+				return errors.New("JSON input requires at least one key")
+			}
+		}
+	}
+	for name, input := range my.model.TextInputs {
+		for _, row := range rows {
+			if row[name] == nil {
+				continue
+			}
+			text, ok := row[name].(string)
+			if !ok {
+				return fmt.Errorf("invalid value for %s", name)
+			}
+			value, err := input.Resolve(ctx, r, text)
+			if err != nil {
+				return fmt.Errorf("invalid value for %s", name)
+			}
+			row[name] = value
+		}
+	}
 	for _, column := range my.writeKeys {
 		target := my.relations[my.bindings[column]].target
 		m := target.model
@@ -50,6 +85,16 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 		for i, row := range rows {
 			value := row[column]
 			if value == nil {
+				continue
+			}
+			if my.model.Arrays[column].Table != "" {
+				list, ok := value.([]any)
+				if !ok {
+					return errors.New("expected relation keys")
+				}
+				for _, key := range list {
+					ids[fmt.Sprint(key)] = true
+				}
 				continue
 			}
 			input, ok := value.(map[string]any)
@@ -75,7 +120,7 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 			return err
 		}
 		if len(inserts) > 0 {
-			created, err := target.insertRows(e, ctx, r, inserts, false, depth+1)
+			created, err := target.insertRows(e, ctx, r, inserts, "insert", depth+1)
 			if err != nil {
 				return err
 			}

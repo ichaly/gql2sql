@@ -34,16 +34,64 @@ type Join struct {
 	Table  string `json:"table"`
 }
 
+// Derived computes read-only outputs together whenever its source column changes.
+// Resource.Derived is keyed by the physical source name. Compute must return
+// exactly the declared output columns, including explicit nil values.
+type Derived struct {
+	Columns []string
+	Compute func(any) (map[string]any, error)
+}
+
+func (my *Resource) derivedSource(name string) string {
+	for source, d := range my.Derived {
+		if slices.Contains(d.Columns, name) {
+			return source
+		}
+	}
+	return ""
+}
+
+// TextInput resolves a client reference to text inside the authorized write transaction.
+type TextInput struct {
+	// For external text, Resolve stages the payload and returns its logical
+	// value. Key maps that value to the stored reference after derivation
+	// and in equality filters. Load must resolve every authorized key.
+	Key         func(string) string
+	Load        func(context.Context, Runner, []string) (map[string]any, error)
+	Description string
+	Resolve     func(context.Context, Runner, string) (string, error)
+}
+
+// View declares a read-only SQL view. Key, if set, must be unique and non-null
+// in the view definition. SQL catalogs generally cannot infer this invariant.
+type View struct{ Key string }
+
+// Search enables full-text matching on one authorized physical text column.
+type Search struct{ Column, Config string }
 type Resource struct {
+	// PartitionKey requires bounded read predicates on this exposed physical column.
+	PartitionKey string
+	Point        string // Physical PostGIS point column exposed only through where.inside.
+	Functions    map[string]TableFunction
+	Computed     map[string]Computed
+	Search       Search
+	Polymorphic  map[string]Polymorphic
+	View         *View
+	Arrays       map[string]Array
+	JSONKeys     map[string]map[string]JSONKey
+	TextInputs   map[string]TextInput
+	Derived      map[string]Derived
 	// Joins declares local many-to-one relations without a physical foreign key.
 	Joins               map[string]Join
 	Name, Table, Tenant string
 	PublicName          string
 	Fields, Writable    []string
-	Groups, Sums        []string
-	Operations          []string
-	Delete              bool
-	Loaders             map[string]Loader
+	// Presets are immutable columns supplied by Grant.Match on every insert.
+	Presets      []string
+	Groups, Sums []string
+	Operations   []string
+	Delete       bool
+	Loaders      map[string]Loader
 	// Relations maps a public field to the local column of a single-column foreign key.
 	Relations map[string]string
 	// References exposes <name>Key: ID for explicitly authorized remote associations.
@@ -60,25 +108,36 @@ type Loader struct {
 }
 type Access struct {
 	Resource, Action          string
+	Function                  string // Public name of the registered table function, if any.
 	Filters, Inputs, Measures []string
 	Fields                    []string // Union retained for policies that check all uses alike.
 	Reads                     []string // Projected fields and required loader/reference fields.
-	Custom                    bool     // A registered business mutation.
+	Custom                    bool     // A registered business operation.
 }
 
 // Grant contains trusted server-side row predicates. Match applies to reads,
 // counts and writes, and supplies immutable values on create.
 type Grant struct {
-	Tenant string
-	Match  map[string]any
+	// AllowUnboundedRead exempts reads from partition bounds only, never tenant or Match.
+	AllowUnboundedRead bool `json:",omitempty"`
+	Tenant             string
+	Match              map[string]any
 	// Partition separates materialized results when external session settings
 	// affect visibility beyond Tenant and Match.
 	Partition string
 }
 type Policy func(context.Context, Access) (Grant, error)
+
+// Authenticate resolves the current identity once per operation or subscription
+// snapshot. A nil context without an error indicates an expired session.
+type Authenticate func(context.Context, Runner) (context.Context, error)
+
 type Config struct {
-	// CMS exposes authorized presentation metadata for selected physical tables.
-	CMS map[string]CMSCollection
+	Authenticate Authenticate
+	// Queries exposes host reads under the same policy as named mutations.
+	Queries    map[string]Action
+	Extensions []Extension
+
 	// StripTablePrefixes removes the longest matching physical prefix once.
 	StripTablePrefixes []string
 	// NumericScalars exposes numeric primary keys, exact numeric columns and
@@ -104,23 +163,27 @@ type Config struct {
 	Documents []string
 }
 type Engine struct {
-	cursorKey [32]byte
-	resources []PublicResource
-	managed   bool
-	streams   chan struct{}
-	refresh   time.Duration
-	db        *sql.DB
-	dialect   catalog.Dialect
-	policy    Policy
-	report    func(context.Context, error)
-	revision  func(context.Context, Runner, string, string) (string, error)
-	schema    gql.Schema
-	parsed    *lru.Cache[string, *ast.Document]
-	results   *lru.Cache[[sha256.Size]byte, string]
-	documents map[string]bool
+	authenticate Authenticate
+	cursorKey    [32]byte
+	resources    []PublicResource
+	managed      bool
+	streams      chan struct{}
+	refresh      time.Duration
+	db           *sql.DB
+	dialect      catalog.Dialect
+	policy       Policy
+	report       func(context.Context, error)
+	revision     func(context.Context, Runner, string, string) (string, error)
+	schema       gql.Schema
+	parsed       *lru.Cache[string, *ast.Document]
+	results      *lru.Cache[[sha256.Size]byte, string]
+	documents    map[string]bool
 }
 type model struct {
 	Resource
+	inside     func(string, []string) string
+	fullText   func(string, string) string
+	jsonPaths  map[string][]string
 	discovered bool
 	typeName   string
 	key        string // Set only for a single-column primary key.
@@ -156,7 +219,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	}
 	parsed, _ := lru.New[string, *ast.Document](256)
 	results, _ := lru.New[[sha256.Size]byte, string](256)
-	e := &Engine{streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results, documents: map[string]bool{}}
+	e := &Engine{authenticate: c.Authenticate, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results, documents: map[string]bool{}}
 	rand.Read(e.cursorKey[:])
 	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
 	models := map[string]*model{}
@@ -191,8 +254,11 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		if err != nil {
 			return nil, err
 		}
+		if err := r.checkView(cols); err != nil {
+			return nil, err
+		}
 		if auto {
-			if !discoverable(r.Table, cols, c.Discovery != nil && c.Discovery.CompositeReads) {
+			if r.View == nil && !discoverable(r.Table, cols, c.Discovery != nil && c.Discovery.CompositeReads) {
 				if identifier.MatchString(r.Table) {
 					pivots[r.Table] = pivotModel(r, cols)
 				}
@@ -215,12 +281,33 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		if err != nil {
 			return nil, err
 		}
+		if col := m.Point; col != "" {
+			geo, ok := dialect.(catalog.PointBounds)
+			if !ok || !m.allows("list") || !identifier.MatchString(col) || hidden[r.Table][col] || m.columns[col].Type != "geometry" {
+				return nil, fmt.Errorf("%s: invalid point column or dialect", m.Table)
+			}
+			m.inside, err = geo.PointBounds(ctx, db, m.Table, col)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if search := m.Search; search != (Search{}) {
+			ft, ok := dialect.(catalog.FullText)
+			kind := m.columns[search.Column].Type
+			if !ok || !m.allows("list") || m.types[search.Column] != gql.String || (kind != "text" && kind != "varchar") {
+				return nil, fmt.Errorf("%s: invalid full-text search column or dialect", m.Table)
+			}
+			m.fullText, err = ft.FullText(ctx, db, search.Config)
+			if err != nil {
+				return nil, err
+			}
+		}
 		m.typeName = strcase.ToPascal(r.PublicName)
 		if old := public[m.typeName]; old != "" {
 			return nil, fmt.Errorf("public name collision %s: %s and %s", r.PublicName, old, r.Table)
 		}
 		public[m.typeName] = r.Table
-		m.discovered = auto
+		m.discovered = auto && r.View == nil
 		models[r.Name] = m
 		tables[r.Table] = m
 	}
@@ -271,7 +358,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 				return nil, fmt.Errorf("unknown operation %s.%s", m.Name, op)
 			}
 		}
-		t, err := newTableSchema(m, comments[m.Table], sortType, comparisonTypes, numberOutput, c.DefaultLimit)
+		t, err := newTableSchema(dialect, m, comments[m.Table], sortType, comparisonTypes, numberOutput, c.DefaultLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -301,10 +388,29 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			args = gql.FieldConfigArgument{"id": inputArg(required(gql.ID), "主键。")}
 		}
 		if collection || args["id"] != nil {
-			addRead(name, t, required(gql.NewList(required(t.row))), args, "查询 "+name+" 的记录或分组。按主键返回零或一行。")
+			desc := "查询 " + name + " 的记录或分组。"
+			if m.View != nil {
+				desc += "只读视图。"
+			}
+			if args["id"] != nil {
+				desc += "按唯一键返回零或一行。"
+			}
+			addRead(name, t, required(gql.NewList(required(t.row))), args, desc)
 		}
 		if mutation := t.mutation(e); mutation != nil {
 			mutations[name] = mutation
+		}
+	}
+	for _, t := range compiledTables {
+		for name, fn := range t.model.Functions {
+			if queries[name] != nil {
+				return nil, fmt.Errorf("duplicate query %q", name)
+			}
+			root, err := t.functionRoot(ctx, db, dialect, name, fn)
+			if err != nil {
+				return nil, err
+			}
+			addRead(name, root, required(gql.NewList(required(t.row))), root.args, fn.Description)
 		}
 	}
 	for _, m := range models {
@@ -318,19 +424,31 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			mutations[rel.set] = e.setField(m, field, rel)
 		}
 	}
-	for name, action := range c.Actions {
-		if !publicField(name) || mutations[name] != nil || models[action.Resource] == nil || action.Run == nil || action.Type == nil {
-			return nil, fmt.Errorf("invalid action %q", name)
+	for _, group := range []struct {
+		roots   gql.Fields
+		actions map[string]Action
+		read    bool
+	}{{queries, c.Queries, true}, {mutations, c.Actions, false}} {
+		for name, action := range group.actions {
+			if !publicField(name) || group.roots[name] != nil || models[action.Resource] == nil || action.Run == nil || action.Type == nil || group.read && c.Actions[name].Run != nil {
+				return nil, fmt.Errorf("invalid action %q", name)
+			}
+			field := e.action(name, models[action.Resource], action)
+			group.roots[name] = field
+			if group.read && c.Refresh > 0 {
+				subscriptions[name] = field
+			}
 		}
-		mutations[name] = e.action(name, models[action.Resource], action)
 	}
-	if len(c.CMS) > 0 {
-		if queries["cms"] != nil {
-			return nil, errors.New("cms query name collision")
-		}
-		queries["cms"], err = e.cmsField(c.CMS, compiledTables, mutations, c.Actions)
-		if err != nil {
-			return nil, err
+	if len(c.Extensions) > 0 {
+		schema := &Schema{e, compiledTables, queries, mutations}
+		for _, extend := range c.Extensions {
+			if extend == nil {
+				return nil, errors.New("nil schema extension")
+			}
+			if err := extend(schema); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if c.Management != nil {
@@ -370,9 +488,13 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	return e, nil
 }
 func describe(cols []catalog.Column, r Resource, composite bool) (*model, error) {
+	r.Arrays = maps.Clone(r.Arrays)
 	r.Joins = maps.Clone(r.Joins)
 	r.Fields = slices.Clone(r.Fields)
 	r.Writable = slices.Clone(r.Writable)
+	r.Presets = slices.Clone(r.Presets)
+	r.Derived = maps.Clone(r.Derived)
+	r.TextInputs = maps.Clone(r.TextInputs)
 	r.Loaders = maps.Clone(r.Loaders)
 	r.Relations = maps.Clone(r.Relations)
 	r.References = maps.Clone(r.References)
@@ -388,7 +510,7 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 	}
 	if len(m.keys) == 1 {
 		m.key = m.keys[0]
-	} else if !composite || len(m.keys) == 0 {
+	} else if r.View == nil && (!composite || len(m.keys) == 0) {
 		return nil, fmt.Errorf("%s: one named primary key required", r.Name)
 	}
 	if r.Tenant != "" && (!identifier.MatchString(r.Tenant) || m.columns[r.Tenant].Name == "") {
@@ -407,6 +529,44 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 			return nil, fmt.Errorf("%s.%s: unsupported type %s", r.Name, f, c.Type)
 		}
 		m.types[f] = typ
+	}
+	if m.PartitionKey == TemporalPartition {
+		m.PartitionKey = m.temporalPartition()
+		if m.PartitionKey == "" {
+			return nil, fmt.Errorf("%s: no exposed temporal partition column", r.Name)
+		}
+	}
+	if key := m.PartitionKey; key != "" && (m.types[key] == nil || m.types[key] == jsonColumn) {
+		return nil, fmt.Errorf("%s: invalid partition key %q", r.Name, key)
+	}
+	for f, input := range r.TextInputs {
+		if input.Key != nil && (r.Search.Column == f || slices.Contains(r.Groups, f) || r.Arrays[f].Type != nil) {
+			return nil, fmt.Errorf("%s: incompatible external text column %q", r.Name, f)
+		}
+		if m.types[f] != gql.String || !slices.Contains(r.Writable, f) || input.Resolve == nil || (input.Key == nil) != (input.Load == nil) || input.Description == "" {
+			return nil, fmt.Errorf("%s: invalid text input %q", r.Name, f)
+		}
+	}
+	outputs := map[string]bool{}
+	for source, d := range r.Derived {
+		if !slices.Contains(r.Writable, source) || len(d.Columns) == 0 || d.Compute == nil {
+			return nil, fmt.Errorf("%s: invalid derivation from %q", r.Name, source)
+		}
+		d.Columns = slices.Clone(d.Columns)
+		m.Derived[source] = d
+		for _, f := range d.Columns {
+			col, ok := m.columns[f]
+			if !ok || !identifier.MatchString(f) || outputs[f] || col.Generated || col.Primary || f == m.Tenant || slices.Contains(r.Writable, f) || slices.Contains(r.Presets, f) {
+				return nil, fmt.Errorf("%s: invalid derived column %q", r.Name, f)
+			}
+			outputs[f] = true
+		}
+	}
+	for _, f := range r.Presets {
+		c, ok := m.columns[f]
+		if !ok || !identifier.MatchString(f) || c.Primary || c.Generated || r.Tenant == f || slices.Contains(r.Writable, f) {
+			return nil, fmt.Errorf("%s: invalid insert preset %q", r.Name, f)
+		}
 	}
 	for _, f := range r.Writable {
 		if m.types[f] == nil || f == m.key || m.columns[f].Generated {
@@ -450,7 +610,7 @@ func scalar(name string) *gql.Scalar {
 		return gql.Int
 	case "real", "float", "float4", "float8", "double", "double precision":
 		return gql.Float
-	case "json", "jsonb":
+	case "json", "jsonb", "_int4", "_text", "_varchar":
 		return jsonColumn
 	case "bool", "boolean":
 		return gql.Boolean
@@ -506,6 +666,9 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 	if err != nil || op.Operation == ast.OperationTypeSubscription {
 		return failure("expected a query or mutation")
 	}
+	if err := my.validateVariables(op, variables); err != nil {
+		return failure(err.Error())
+	}
 	control := false
 	if my.managed && (op.Operation == ast.OperationTypeMutation || len(my.documents) > 0) {
 		n, other := rootKinds(parsed, op)
@@ -529,7 +692,7 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 		defer tx.Rollback()
 		scope = execution{runner: tx}
 	}
-	result := gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: variableDefaults(parsed, variables), OperationName: name, Args: variables, Context: my.readContext(context.WithValue(ctx, executionKey{}, scope))})
+	result := my.execute(ctx, scope, variableDefaults(parsed, variables), name, variables)
 	if tx != nil {
 		if len(result.Errors) > 0 {
 			result.Data = nil
@@ -538,4 +701,18 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 		}
 	}
 	return result
+}
+
+func (my *Engine) execute(ctx context.Context, scope execution, doc *ast.Document, name string, vars map[string]any) *gql.Result {
+	if my.authenticate != nil {
+		user, err := my.authenticate(ctx, scope.runner)
+		if err != nil {
+			return failure(my.failed(ctx, err).Error())
+		}
+		if user == nil {
+			return failure("session expired")
+		}
+		ctx = user
+	}
+	return gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: doc, OperationName: name, Args: vars, Context: my.readContext(context.WithValue(ctx, executionKey{}, scope))})
 }

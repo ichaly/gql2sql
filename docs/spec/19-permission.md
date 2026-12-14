@@ -58,7 +58,7 @@ query Allowed { products { id } }
 
 ## H05 分析查询分区约束 {#h05}
 
-三库 · 候选扩展，未验收
+三库 · [已接入规格回归](22-compatibility.md#三库规格入口)
 
 ```graphql
 { products(where: {id: {in: [1,2]}}) { id } }
@@ -66,7 +66,7 @@ query Allowed { products { id } }
 
 - 变量 `{}`
 - 预期结果　本例设主键为必选分区过滤键。缺失时拒绝，具备分析豁免时仍过滤租户。
-- 执行检查　在编译前验证有效约束。原例按时间分区和隐式时间列的行为另验。
+- 执行检查　在数据 SQL 前验证有效约束。另验隐式 created_at、自省提示、单边范围拒绝、逻辑分支、关联键和策略限定。
 - 原文与断言　[TestAnalyticsMode_ImplicitPartitionFromCreatedAt](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/analytics_mode_partition_test.go#L69) · [TestAnalyticsMode_PartitionNoneConfigAllowsUnfiltered](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/analytics_mode_partition_test.go#L108) · [TestAnalyticsMode_PartitionRequiredNoFilter](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/analytics_mode_partition_test.go#L29) · [TestAnalyticsMode_PartitionSuppliedSucceeds](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/analytics_mode_partition_test.go#L47) · [TestAnalyticsMode_UnrestrictedBypassesImplicitTemporal](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/analytics_mode_partition_test.go#L87)
 
 ## H06 并发与配置复用 {#h06}

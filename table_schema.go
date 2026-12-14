@@ -3,6 +3,7 @@ package gql2sql
 import (
 	"encoding/json"
 	"fmt"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"github.com/ettle/strcase"
 	"maps"
 	"slices"
@@ -15,6 +16,11 @@ import (
 type measure struct{ function, column string }
 
 type tableSchema struct {
+	function              *functionSource
+	computed              map[string]*computedField
+	unions                map[string]unionField
+	objects               map[string]jsonObject
+	merges                map[string]string
 	physical              map[string]string
 	names                 map[string]string
 	model                 *model
@@ -31,11 +37,12 @@ type tableSchema struct {
 }
 
 type tableRelation struct {
-	target   *tableSchema
-	keys     []joinKey
-	pivot    *model
-	from, to string
-	list     bool
+	target      *tableSchema
+	keys        []joinKey
+	pivot       *model
+	from, to    string
+	list, array bool
+	walk        gql.FieldConfigArgument
 }
 
 func (my *model) allows(op string) bool {
@@ -54,13 +61,28 @@ func sortDirections() *gql.Enum {
 	}})
 }
 
-func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enum, comparisonTypes map[string]*gql.InputObject, numberOutput *gql.Scalar, defaultLimit int) (*tableSchema, error) {
+func newTableSchema(d catalog.Dialect, m *model, comments map[string]string, sortDirection *gql.Enum, comparisonTypes map[string]*gql.InputObject, numberOutput *gql.Scalar, defaultLimit int) (*tableSchema, error) {
 	t := &tableSchema{model: m, physical: map[string]string{}, names: map[string]string{}, comparisons: map[string][]comparison{}, measures: map[string]measure{}, relations: map[string]tableRelation{}}
 	filter, order := gql.InputObjectConfigFieldMap{}, gql.InputObjectConfigFieldMap{}
 	output := gql.Fields{}
 	group := gql.EnumValueConfigMap{}
-	for _, f := range m.Fields {
+	if err := m.initArrays(d); err != nil {
+		return nil, err
+	}
+	fields, err := t.jsonFields(d)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range fields {
+		arr := m.Arrays[f]
+		if arr.Table != "" {
+			continue
+		}
+		_, key, member := strings.Cut(f, ".")
 		name := strcase.ToCamel(f)
+		if member {
+			name = strcase.ToCamel(key)
+		}
 		if name == "" || !identifier.MatchString(name) || t.physical[name] != "" {
 			return nil, fmt.Errorf("%s: invalid or conflicting column %s (%s)", m.Table, f, t.physical[name])
 		}
@@ -71,19 +93,37 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 		}
 		textType := m.types[f] == gql.String && !numeric(column) && !strings.Contains(column.Type, "time") && column.Type != "date" && column.Type != "uuid"
 		ops := columnComparisons(m.types[f], textType)
+		elem := m.types[f]
+		if arr.Type != nil {
+			elem = arr.Type
+			ops = append(ops, comparison{"overlaps", "OVERLAPS", "匹配至少一个相同元素，空列表无匹配。"})
+		}
+		external := m.TextInputs[f].Key != nil
+		if external {
+			ops = slices.DeleteFunc(ops, func(op comparison) bool { return op.name != "eq" && op.name != "neq" && op.name != "isNull" })
+		}
 		t.comparisons[f] = ops
-		comparisonName := m.types[f].Name() + "Comparison"
+		comparisonName := elem.Name() + "Comparison"
+		if arr.Type != nil {
+			comparisonName = elem.Name() + "ArrayComparison"
+		}
 		if textType {
 			comparisonName = "TextComparison"
 		}
+		if external {
+			comparisonName = "ExternalTextComparison"
+		}
 		if comparisonTypes[comparisonName] == nil {
-			comparisonTypes[comparisonName] = comparisonInput(comparisonName, m.types[f], ops)
+			comparisonTypes[comparisonName] = comparisonInput(comparisonName, elem, ops, nil)
 		}
 		filter[name] = &gql.InputObjectFieldConfig{Type: comparisonTypes[comparisonName], Description: "过滤 " + m.Table + "." + f + "，显式 null 匹配 SQL NULL。"}
-		if m.types[f] != jsonColumn {
+		if m.types[f] != jsonColumn && !external {
 			order[name] = &gql.InputObjectFieldConfig{Type: sortDirection, Description: "按 " + f + " 排序。"}
 		}
 		var typ gql.Output = m.types[f]
+		if arr.Type != nil {
+			typ = gql.NewList(required(elem))
+		}
 		if numberOutput != gql.String && numeric(column) && (typ == gql.ID || typ == gql.String) {
 			typ = numberOutput
 		}
@@ -94,7 +134,16 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 		if description == "" {
 			description = m.Table + "." + f + "（" + column.Type + "）。"
 		}
-		output[name] = &gql.Field{Type: typ, Description: description, Resolve: func(p gql.ResolveParams) (any, error) { return p.Source.(map[string]any)[f], nil }}
+		output[name] = &gql.Field{Type: typ, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
+			v := p.Source.(map[string]any)[f]
+			if arr.Type != nil {
+				return arr.decode(v)
+			}
+			return v, nil
+		}}
+	}
+	if err := t.jsonInputs(filter); err != nil {
+		return nil, err
 	}
 	if len(order) > 0 {
 		t.relatedOrder = gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "ColumnOrder", Fields: maps.Clone(order), Description: "按单值关联的一个可排序列排序。"})
@@ -131,13 +180,16 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 		for _, f := range m.Groups {
 			group[t.names[f]] = &gql.EnumValueConfig{Value: f, Description: "按 " + f + " 分组。"}
 		}
-		for _, f := range m.Fields {
+		for _, f := range fields {
+			if m.Arrays[f].Table != "" {
+				continue
+			}
 			functions := []string{"COUNT"}
 			if slices.Contains(m.Sums, f) {
 				functions = append(functions, "AVG", "SUM", "MIN", "MAX")
 			}
 			for _, fn := range functions {
-				name := strings.ToLower(fn) + strcase.ToPascal(f)
+				name := strings.ToLower(fn) + strcase.ToPascal(t.names[f])
 				if output[name] != nil {
 					return nil, fmt.Errorf("%s.%s collides with an aggregate", m.Table, name)
 				}
@@ -159,8 +211,17 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 			return nil, fmt.Errorf("%s.%s collides with a filter operator", m.Table, key)
 		}
 	}
+	if m.inside != nil {
+		if filter["inside"] != nil {
+			return nil, fmt.Errorf("%s.inside collides with point filter", m.Table)
+		}
+		filter["inside"] = boundsInput(m.typeName)
+	}
 	t.where = gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Where", Description: "同层条件取交集。布尔组合必须包含有效条件。", Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
 		for f, rel := range t.relations {
+			if rel.walk != nil {
+				continue
+			}
 			filter[f] = &gql.InputObjectFieldConfig{Type: rel.target.where, Description: "至少有一条可见关联记录满足这些条件。"}
 		}
 		filter["and"] = &gql.InputObjectFieldConfig{Type: gql.NewList(required(t.where)), Description: "同时满足所有子条件。"}
@@ -181,6 +242,12 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 		"limit":  {Type: gql.Int, DefaultValue: defaultLimit, Description: "最多返回的行或组数，范围 0 至 200。"},
 		"offset": inputArg(gql.Int, "跳过指定行或分组，最小为 0。"),
 	}
+	if key := m.PartitionKey; key != "" {
+		t.args["where"].Description += " 分区列 " + t.names[key] + " 需等值、非空 in 或上下界同时限定，除非授权豁免或已由关联键或策略限定。"
+	}
+	if m.fullText != nil {
+		t.args["search"] = inputArg(gql.String, "按配置的全文索引匹配全部搜索词，不接受空文本。")
+	}
 	if m.types[m.key] != nil {
 		if m.allows("get") {
 			t.args["id"] = inputArg(gql.ID, "按主键返回零或一项，不能为 null 或与筛选、排序、分页混用。")
@@ -197,16 +264,26 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 		t.args["distinct"] = inputArg(gql.NewList(required(gql.NewEnum(gql.EnumConfig{Name: m.typeName + "Distinct", Values: group, Description: "允许作为分组键的列。"}))), "每个不同的键组合按 orderBy 取第一行，主键用于稳定排序。有聚合时按键分组，普通列须列入此参数。")
 	}
 	t.row = gql.NewObject(gql.ObjectConfig{Name: m.typeName, Description: comments[""] + " 表 " + m.Table + " 的记录或分组。仅选聚合字段且未分组时返回全表过滤后的汇总。", Fields: gql.FieldsThunk(func() gql.Fields {
+		resolve := func(p gql.ResolveParams) (any, error) {
+			return p.Source.(map[string]any)["\x00"+p.Info.Path.Key.(string)], nil
+		}
+		for name, field := range t.computed {
+			output[name] = &gql.Field{Type: field.Type, Description: field.Description, Args: field.args, Resolve: resolve}
+		}
+		for name, u := range t.unions {
+			output[name] = &gql.Field{Type: u.typ, Description: "按登记的类型读取可见目标，目标不可见时为空。", Resolve: resolve}
+		}
 		for name, r := range t.relations {
 			var typ gql.Output = r.target.row
 			var args gql.FieldConfigArgument
 			if r.list {
 				typ = required(gql.NewList(required(typ)))
 				args = r.target.args
+				if r.walk != nil {
+					args = r.walk
+				}
 			}
-			output[name] = &gql.Field{Type: typ, Args: args, Description: "当前记录关联的 " + r.target.model.Table + " 数据，应用目标表权限。", Resolve: func(p gql.ResolveParams) (any, error) {
-				return p.Source.(map[string]any)["\x00"+p.Info.Path.Key.(string)], nil
-			}}
+			output[name] = &gql.Field{Type: typ, Args: args, Description: "当前记录关联的 " + r.target.model.Table + " 数据，应用目标表权限。", Resolve: resolve}
 		}
 		return output
 	})})
@@ -216,11 +293,14 @@ func newTableSchema(m *model, comments map[string]string, sortDirection *gql.Enu
 func linkTableSchemas(tables map[string]*tableSchema) error {
 	add := func(t *tableSchema, name string, r tableRelation) error {
 		name = strcase.ToCamel(name)
-		if name == "cursor" || name == "" || t.physical[name] != "" || name == "and" || name == "or" || name == "not" || t.model.Loaders[name].Load != nil || strings.HasSuffix(name, "Key") && t.model.References[strings.TrimSuffix(name, "Key")] != "" || t.model.types[name] != nil || t.measures[name].function != "" || t.relations[name].target != nil {
+		if t.model.inside != nil && name == "inside" || t.merges[name] != "" || name == "cursor" || name == "" || t.physical[name] != "" || name == "and" || name == "or" || name == "not" || t.model.Loaders[name].Load != nil || strings.HasSuffix(name, "Key") && t.model.References[strings.TrimSuffix(name, "Key")] != "" || t.model.types[name] != nil || t.measures[name].function != "" || t.relations[name].target != nil {
 			return fmt.Errorf("ambiguous relation %s.%s", t.model.Table, name)
 		}
-		if !r.list && len(r.keys) == 1 && r.keys[0].child == r.target.model.key && slices.Contains(t.model.Writable, r.keys[0].parent) {
+		if (!r.list || r.array) && len(r.keys) == 1 && r.keys[0].child == r.target.model.key && slices.Contains(t.model.Writable, r.keys[0].parent) {
 			f := r.keys[0].parent
+			if _, custom := t.model.TextInputs[f]; custom {
+				return fmt.Errorf("text input conflicts with relation on %s.%s", t.model.Table, f)
+			}
 			if r.target == t {
 				t.selfKeys = append(t.selfKeys, f)
 			} else {
@@ -239,6 +319,18 @@ func linkTableSchemas(tables map[string]*tableSchema) error {
 	}
 	for _, t := range tables {
 		m := t.model
+		for col, a := range m.Arrays {
+			if a.Table == "" {
+				continue
+			}
+			target := tables[a.Table]
+			if target == nil || target == t || !target.model.allows("list") || target.model.key == "" || !a.matches(target.model.columns[target.model.key]) {
+				return fmt.Errorf("%s.%s: invalid array relation target", m.Table, col)
+			}
+			if err := add(t, target.model.PublicName, tableRelation{target: target, list: true, array: true, keys: []joinKey{{col, target.model.key}}}); err != nil {
+				return err
+			}
+		}
 		for name, l := range m.links {
 			target := tables[l.target.Table]
 			if target == nil || !target.model.allows("list") {
@@ -266,6 +358,12 @@ func linkTableSchemas(tables map[string]*tableSchema) error {
 			counts[l.target]++
 		}
 		for name, l := range t.model.links {
+			if l.target == t.model && counts[l.target] == 1 && len(l.keys) == 1 && l.keys[0].child == t.model.key && t.model.allows("list") {
+				key, parent := t.model.key, l.keys[0].parent
+				if err := add(t, "walk", tableRelation{target: t, list: true, walk: walkArguments(t), keys: []joinKey{{key, key}, {parent, parent}}}); err != nil {
+					return err
+				}
+			}
 			target := tables[l.target.Table]
 			if target == nil || !t.model.allows("list") {
 				continue
@@ -281,6 +379,14 @@ func linkTableSchemas(tables map[string]*tableSchema) error {
 			if err := add(target, reverse, tableRelation{target: t, keys: reverseKeys, list: true}); err != nil {
 				return err
 			}
+		}
+	}
+	for _, t := range tables {
+		if err := t.linkUnions(tables); err != nil {
+			return err
+		}
+		if err := t.linkComputed(); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -329,16 +435,27 @@ func (my *tableSchema) column(name string) string {
 func (my *tableSchema) inputRow(row map[string]any) map[string]any {
 	out := make(map[string]any, len(row))
 	for k, v := range row {
-		if r, ok := my.relations[k]; ok {
+		col := my.column(k)
+		if target := my.merges[k]; target != "" {
+			col = target
+		}
+		if obj, ok := my.objects[col]; ok {
+			keys, _ := v.(map[string]any)
+			patch := make(jsonPatch, len(keys))
+			for name, value := range keys {
+				patch[obj.keys[name]] = value
+			}
+			out[col] = patch
+		} else if r, ok := my.relations[k]; ok {
 			out[r.keys[0].parent] = v
 		} else {
-			out[my.column(k)] = v
+			out[col] = v
 		}
 	}
 	return out
 }
 func (my *tableSchema) selected(info gql.ResolveInfo) map[string][]*ast.Field {
-	fields := selectedFields(info)
+	fields := fieldsFor(info, my.row)
 	for name, v := range fields {
 		if col := my.column(name); col != name {
 			delete(fields, name)

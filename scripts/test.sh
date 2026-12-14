@@ -27,6 +27,13 @@ if [ "${GQL2SQL_CMS_E2E:-}" = "1" ]; then ./scripts/test-cms.sh "$pg" "$mysql"; 
 soak_duration=${GQL2SQL_SOAK:-}
 unset GQL2SQL_SOAK
 go test -race -count=1 ./...
+(
+  cd examples/cms
+  go test -race -count=1 ./...
+  go vet ./...
+  go build -o /dev/null .
+  go test -run '^$' -bench . -benchmem ./...
+)
 if [ -n "$soak_duration" ]; then
   GQL2SQL_SOAK="$soak_duration" go test -run "^TestPostgresSoak$" -v -count=1 .
 fi

@@ -6,7 +6,7 @@
 
 ## S01 全文匹配 {#s01}
 
-PostgreSQL · 候选扩展，未验收
+PostgreSQL · [规格回归](../../spec_test.go)已覆盖，其他方言不声明此参数
 
 ```graphql
 query Search($q: String!) { products(search: $q) { id } }
@@ -14,5 +14,5 @@ query Search($q: String!) { products(search: $q) { id } }
 
 - 变量 `{"q":"tea"}`
 - 预期结果　测试文档仅 1 和跨租户 3 含 tea，只返回 1。
-- 执行检查　使用配置的分词器和索引列。参数化检索，拒绝空输入，禁止命中不可搜索列。
+- 执行检查　使用指定文本列的 GIN 表达式索引和 english 配置，验证生成 SQL 的 EXPLAIN 计划。参数化检索，拒绝空输入，禁止命中不可搜索列。
 - 原文与断言　[Example_queryBySearch](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L635)

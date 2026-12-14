@@ -186,11 +186,7 @@ type tableInfo struct {
 }
 
 func (my *Server) tables(ctx context.Context) (map[string]tableInfo, error) {
-	reader, ok := my.dialect.(catalog.Tables)
-	if !ok {
-		return nil, errors.New("table discovery unavailable")
-	}
-	tables, err := reader.Tables(ctx, my.db)
+	tables, err := my.base.CatalogTables(ctx, my.db, my.dialect)
 	if err != nil {
 		return nil, err
 	}

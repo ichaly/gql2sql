@@ -9,6 +9,21 @@ import (
 // Only the immediate projection is needed here. GraphQL handles output
 // completion and aliases; loaders sharing a field are called once per page.
 func selectedFields(info gql.ResolveInfo) map[string][]*ast.Field {
+	return fieldsFor(info, nil)
+}
+func fieldsFor(info gql.ResolveInfo, runtime *gql.Object) map[string][]*ast.Field {
+	matches := func(cond *ast.Named) bool {
+		if runtime == nil || cond == nil || cond.Name.Value == runtime.Name() {
+			return true
+		}
+		switch typ := info.Schema.Type(cond.Name.Value).(type) {
+		case *gql.Union:
+			return info.Schema.IsPossibleType(typ, runtime)
+		case *gql.Interface:
+			return info.Schema.IsPossibleType(typ, runtime)
+		}
+		return false
+	}
 	fields, seen := map[string][]*ast.Field{}, map[string]bool{}
 	var visit func(*ast.SelectionSet)
 	visit = func(set *ast.SelectionSet) {
@@ -22,14 +37,17 @@ func selectedFields(info gql.ResolveInfo) map[string][]*ast.Field {
 					fields[n.Name.Value] = append(fields[n.Name.Value], n)
 				}
 			case *ast.InlineFragment:
-				if included(n.Directives, info.VariableValues) {
+				if matches(n.TypeCondition) && included(n.Directives, info.VariableValues) {
 					visit(n.SelectionSet)
 				}
 			case *ast.FragmentSpread:
 				name := n.Name.Value
 				if !seen[name] && included(n.Directives, info.VariableValues) {
 					seen[name] = true
-					visit(info.Fragments[name].(*ast.FragmentDefinition).SelectionSet)
+					fragment := info.Fragments[name].(*ast.FragmentDefinition)
+					if matches(fragment.TypeCondition) {
+						visit(fragment.SelectionSet)
+					}
 				}
 			}
 		}

@@ -4,11 +4,13 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/internal/journal"
+	driver "github.com/go-sql-driver/mysql"
 )
 
 type Dialect struct{}
@@ -19,8 +21,8 @@ func (my Dialect) Quote(s string) string {
 }
 func (my Dialect) Bind(int) string { return "?" }
 func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
-	return catalog.Read(ctx, db, `SELECT column_name, CASE WHEN data_type='int' AND column_type LIKE '%unsigned%' THEN 'bigint' ELSE data_type END,is_nullable='NO',column_default IS NOT NULL OR extra LIKE '%auto_increment%',column_key='PRI',generation_expression<>'' OR extra LIKE '%auto_increment%'
-FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position`, table)
+	return catalog.Read(ctx, db, `SELECT column_name, CASE WHEN data_type='int' AND column_type LIKE '%unsigned%' THEN 'bigint' ELSE data_type END,is_nullable='NO',column_default IS NOT NULL OR extra LIKE '%auto_increment%',column_key='PRI',generation_expression<>'' OR extra LIKE '%auto_increment%',t.table_type='VIEW'
+FROM information_schema.columns c JOIN information_schema.tables t USING(table_schema,table_name) WHERE c.table_schema=DATABASE() AND c.table_name=? ORDER BY ordinal_position`, table)
 }
 
 func (my Dialect) Triggers(table, clock, tenant string) []string {
@@ -70,6 +72,8 @@ func (my Dialect) JSONScalar(column catalog.Column, expr string) string {
 	}
 	return expr
 }
+func (my Dialect) Discriminator(column string) string { return "CAST(" + column + " AS BINARY)" }
+
 func (my Dialect) JSONRow(values []string) string {
 	return "JSON_ARRAY(" + strings.Join(values, ",") + ")"
 }
@@ -104,3 +108,36 @@ func (my Dialect) DecodeDate(kind string, v, probe any) any {
 	}
 	return v
 }
+
+// INSERT IGNORE would suppress unrelated constraints. ON DUPLICATE KEY
+// UPDATE could fire update triggers or affect a different unique index.
+func (my Dialect) ConflictGet(table, _ string) (string, func(error) bool) {
+	return "", func(err error) bool {
+		duplicate, ok := errors.AsType[*driver.MySQLError](err)
+		return ok && duplicate.Number == 1062 && (strings.HasSuffix(duplicate.Message, "'"+table+".PRIMARY'") || strings.HasSuffix(duplicate.Message, "'PRIMARY'"))
+	}
+}
+
+func (my Dialect) JSONHas(column, key string) string {
+	return "COALESCE(JSON_CONTAINS_PATH(" + column + ",'one','$." + key + "'),0)=1"
+}
+func (my Dialect) JSONMember(column, key string, integer bool) string {
+	v := "JSON_EXTRACT(" + column + ",'$." + key + "')"
+	if !integer {
+		return "CASE WHEN JSON_TYPE(" + v + ")='STRING' THEN JSON_UNQUOTE(" + v + ") END"
+	}
+	n := "CAST(" + v + " AS DOUBLE)"
+	return "CASE WHEN JSON_TYPE(" + v + ") IN ('INTEGER','DOUBLE','DECIMAL') THEN CASE WHEN " + n + " BETWEEN -2147483648 AND 2147483647 AND FLOOR(" + n + ")=" + n + " THEN CAST(" + n + " AS SIGNED) END END"
+}
+func (my Dialect) JSONMerge(def catalog.Column, column string, keys, values []string) string {
+	for i, k := range keys {
+		values[i] = "'$." + k + "',CAST(" + values[i] + " AS JSON)"
+	}
+	return "JSON_SET(COALESCE(" + column + ",JSON_OBJECT())," + strings.Join(values, ",") + ")"
+}
+
+func (my Dialect) ArrayStorage(kind string) bool { return kind == "json" }
+func (my Dialect) ArrayOverlap(column, param string) string {
+	return "JSON_OVERLAPS(" + column + ",CAST(" + param + " AS JSON))"
+}
+func (my Dialect) ArrayMember(column, key string) string { return key + " MEMBER OF (" + column + ")" }

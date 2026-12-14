@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import type { Lists, Resource, Table } from '../api'
-defineProps<{ current: Table; resource?: Resource }>()
+const props = defineProps<{ current: Table; resource?: Resource }>()
+function operations(table: Table) {
+  const reads = ['list', 'count', 'stats']
+  if (table.viewKey !== '') reads.unshift('get')
+  if (table.viewKey == null) reads.push('create', 'update', 'delete')
+  return reads
+}
 const emit = defineEmits<{ patch: [value: Partial<Resource>] }>()
 const caps: Record<Lists, string> = {
   fields: '公开字段',
@@ -31,7 +37,7 @@ const caps: Record<Lists, string> = {
         ]"
         @update:model-value="emit('patch', { tenant: typeof $event === 'string' ? $event : '' })" />
     </label>
-    <label v-for="(label, k) in caps" :key="k">
+    <label v-for="(label, k) in caps" :key="k" v-show="k !== 'writable' || current.viewKey == null">
       {{ label }}
       <USelect
         :aria-label="label + '模式'"
@@ -48,7 +54,7 @@ const caps: Record<Lists, string> = {
         :model-value="resource?.[k] ?? []"
         :items="
           k === 'operations'
-            ? ['get', 'list', 'count', 'stats', 'create', 'update', 'delete']
+            ? operations(props.current)
             : k === 'loaders'
               ? current.loaders
               : current.columns.map((c) => c.name)

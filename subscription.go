@@ -29,6 +29,9 @@ func (my *Engine) Subscribe(ctx context.Context, doc, name string, vars map[stri
 	if err != nil || op.Operation != ast.OperationTypeSubscription {
 		return nil, errors.New("expected subscription")
 	}
+	if err := my.validateVariables(op, vars); err != nil {
+		return nil, err
+	}
 	select {
 	case my.streams <- struct{}{}:
 	default:
@@ -36,14 +39,14 @@ func (my *Engine) Subscribe(ctx context.Context, doc, name string, vars map[stri
 	}
 	parsed = variableDefaults(parsed, vars)
 	stream := make(chan *gql.Result)
-	ctx = context.WithValue(ctx, executionKey{}, execution{my.db, true})
+	scope := execution{my.db, true}
 	go func() {
 		defer func() { <-my.streams; close(stream) }()
 		timer := time.NewTicker(my.refresh)
 		defer timer.Stop()
 		var last []byte
 		for ctx.Err() == nil {
-			result := gql.Execute(gql.ExecuteParams{Context: my.readContext(ctx), Schema: my.schema, AST: parsed, OperationName: name, Args: vars})
+			result := my.execute(ctx, scope, parsed, name, vars)
 			encoded, err := json.Marshal(result)
 			if err != nil {
 				result = failure("response encoding failed")

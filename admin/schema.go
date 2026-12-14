@@ -38,7 +38,7 @@ var descriptions = map[string]string{
 	"policy": "附加权限策略名。", "cache": "查询缓存的修订号来源名。", "bindings": "可选的宿主绑定。",
 	"policies": "已登记的权限策略名。", "caches": "已登记的修订号来源名。", "errors": "已登记的错误处理器名。",
 	"refreshMs": "订阅轮询间隔，单位毫秒，0 关闭订阅，启用时至少 10。",
-	"locked":    "宿主设置的公开范围限制。", "lockedFields": "宿主禁止公开的列。",
+	"locked":    "宿主设置的公开范围限制。", "lockedFields": "宿主禁止公开的列。", "viewKey": "只读视图的唯一键。空字符串表示无键，普通表为 null。",
 	"added": "候选配置新增的 schema 项。", "removed": "候选配置移除的 schema 项。",
 }
 
@@ -74,7 +74,7 @@ func (my *Workspace) roots() *engine.Management {
 	state := output("State", map[string]gql.Output{"revision": id, "document": str, "kind": str, "publishedRevision": id, "publishedDocument": str, "resources": list(public), "locked": texts, "bindings": bindings, "loadedRevision": id})
 	column := output("Column", map[string]gql.Output{"name": str, "comment": str, "type": str, "required": gql.Boolean, "default": gql.Boolean, "primary": gql.Boolean, "generated": gql.Boolean})
 	fk := output("ForeignKey", map[string]gql.Output{"column": str, "table": str, "target": str})
-	table := output("Table", map[string]gql.Output{"name": str, "comment": str, "columns": list(column), "locked": gql.Boolean, "lockedFields": texts, "foreignKeys": list(fk), "uniqueKeys": list(texts), "loaders": texts})
+	table := output("Table", map[string]gql.Output{"name": str, "viewKey": str, "comment": str, "columns": list(column), "locked": gql.Boolean, "lockedFields": texts, "foreignKeys": list(fk), "uniqueKeys": list(texts), "loaders": texts})
 	roots := &engine.Management{Queries: gql.Fields{}, Mutations: gql.Fields{}}
 	field := func(fields gql.Fields, name string, t gql.Output, args map[string]gql.Input) {
 		params := gql.FieldConfigArgument{}

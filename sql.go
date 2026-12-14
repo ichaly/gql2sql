@@ -58,8 +58,11 @@ func (my *Engine) failed(ctx context.Context, err error) error {
 
 func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, records []map[string]any, selected map[string][]*ast.Field) error {
 	for f := range selected {
-		loader, custom := m.Loaders[f]
-		if !custom || len(records) == 0 {
+		loader := m.Loaders[f]
+		if load := m.TextInputs[f].Load; load != nil {
+			loader = Loader{Key: f, Load: load}
+		}
+		if loader.Load == nil || len(records) == 0 {
 			continue
 		}
 		keys := map[string]bool{}
@@ -76,6 +79,8 @@ func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, recor
 			if v := row[loader.Key]; v != nil {
 				if value, ok := values[fmt.Sprint(v)]; ok {
 					row[f] = value
+				} else if loader.Key == f {
+					return fmt.Errorf("missing external text for %s", f)
 				}
 			}
 		}

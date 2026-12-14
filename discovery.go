@@ -37,11 +37,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		}
 		return c.Resources, nil, nil
 	}
-	reader, ok := d.(catalog.Tables)
-	if !ok {
-		return nil, nil, errors.New("dialect cannot list tables")
-	}
-	names, err := reader.Tables(ctx, db)
+	names, err := c.CatalogTables(ctx, db, d)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -62,7 +58,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 	}
 	overrides := map[string]Resource{}
 	for _, r := range options.Overrides {
-		if !slices.Contains(names, r.Table) || hidden[r.Table][""] || overrides[r.Table].Table != "" {
+		if !slices.Contains(names, r.Table) || (hidden[r.Table][""] && r.View == nil) || overrides[r.Table].Table != "" {
 			return nil, nil, fmt.Errorf("invalid override %q", r.Table)
 		}
 		overrides[r.Table] = r
@@ -83,6 +79,35 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		return nil, nil, errors.New("no discoverable tables")
 	}
 	return resources, hidden, nil
+}
+
+func (my *Resource) checkView(cols []catalog.Column) error {
+	view := len(cols) > 0 && cols[0].View
+	if view != (my.View != nil) {
+		return fmt.Errorf("%s: SQL view declaration does not match catalog", my.Table)
+	}
+	if !view {
+		return nil
+	}
+	if len(my.Fields) == 0 || len(my.Writable) > 0 || my.Delete || len(my.Presets) > 0 || len(my.Derived) > 0 || len(my.TextInputs) > 0 {
+		return fmt.Errorf("%s: a view requires explicit fields and is read-only", my.Table)
+	}
+	for _, op := range my.Operations {
+		if op == "create" || op == "update" || op == "delete" || op == "get" && my.View.Key == "" {
+			return fmt.Errorf("%s: unsupported view operation %s", my.Table, op)
+		}
+	}
+	key := my.View.Key
+	if key != "" && !slices.Contains(my.Fields, key) {
+		return fmt.Errorf("%s: view key must be a public field", my.Table)
+	}
+	for i, c := range cols {
+		cols[i].Primary = c.Name == key
+		if cols[i].Primary && (scalar(c.Type) == nil || scalar(c.Type) == jsonColumn) {
+			return fmt.Errorf("%s: invalid view key %s", my.Table, key)
+		}
+	}
+	return nil
 }
 
 func discoverable(table string, columns []catalog.Column, composite bool) bool {
@@ -124,10 +149,10 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 			continue
 		}
 		fields = append(fields, c.Name)
-		if scalar(c.Type) != jsonColumn {
+		if scalar(c.Type) != jsonColumn && r.TextInputs[c.Name].Key == nil {
 			groups = append(groups, c.Name)
 		}
-		if !c.Primary && !c.Generated {
+		if r.derivedSource(c.Name) == "" && !c.Primary && !c.Generated && !slices.Contains(r.Presets, c.Name) {
 			writes = append(writes, c.Name)
 		}
 		if !c.Primary && numeric(c) {
@@ -142,8 +167,11 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 			return fmt.Errorf("%s.%s is excluded", r.Table, f)
 		}
 	}
-	if r.Writable == nil {
-		r.Writable = writes
+	if r.View == nil {
+		if r.Writable == nil {
+			r.Writable = writes
+		}
+		r.Delete = true
 	}
 	if r.Groups == nil {
 		r.Groups = groups
@@ -151,7 +179,6 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 	if r.Sums == nil {
 		r.Sums = sums
 	}
-	r.Delete = true // Limit individual mutation roots with Operations.
 	return nil
 }
 
@@ -163,4 +190,31 @@ func resourceName(table string) string {
 		}
 	}
 	return name
+}
+
+// CatalogTables lists physical tables and only the views registered by the host.
+// The engine and configuration console use the same set of eligible sources.
+func (my Config) CatalogTables(ctx context.Context, db *sql.DB, d catalog.Dialect) ([]string, error) {
+	reader, ok := d.(catalog.Tables)
+	if !ok {
+		return nil, errors.New("dialect cannot list tables")
+	}
+	names, err := reader.Tables(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	rules := my.Resources
+	if my.Discovery != nil {
+		rules = my.Discovery.Overrides
+	}
+	for _, r := range rules {
+		if r.View == nil {
+			continue
+		}
+		if catalog.Internal(r.Table) || !identifier.MatchString(r.Table) || slices.Contains(names, r.Table) {
+			return nil, fmt.Errorf("invalid or conflicting view %q", r.Table)
+		}
+		names = append(names, r.Table)
+	}
+	return names, nil
 }

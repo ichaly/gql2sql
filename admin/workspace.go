@@ -133,11 +133,7 @@ func (my *Workspace) candidate(ctx context.Context, data []byte) (*active, error
 		}
 	}
 	if doc.Tables != nil {
-		reader, ok := my.store.d.(catalog.Tables)
-		if !ok {
-			return nil, errors.New("catalog unavailable")
-		}
-		names, err := reader.Tables(ctx, my.store.db)
+		names, err := my.options.Base.CatalogTables(ctx, my.store.db, my.store.d)
 		if err != nil {
 			return nil, err
 		}
@@ -279,7 +275,7 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 		a := my.live.Load()
 		return map[string]any{"resources": a.engine.PublicResources(), "locked": locked, "bindings": map[string]any{"policies": slices.Sorted(maps.Keys(reg.Policies)), "caches": slices.Sorted(maps.Keys(reg.Revisions)), "actions": slices.Sorted(maps.Keys(reg.Actions)), "services": reg.Services, "errors": slices.Sorted(maps.Keys(reg.Errors))}, "revision": head.Revision, "publishedRevision": pub.Revision, "loadedRevision": my.live.Load().revision, "document": head.Document, "publishedDocument": pub.Document, "kind": head.Kind}, nil
 	case "engineCatalog":
-		srv := Server{db: my.store.db, dialect: my.store.d}
+		srv := Server{db: my.store.db, dialect: my.store.d, base: my.options.Base}
 		tables, err := srv.tables(ctx)
 		if err != nil {
 			return nil, err
@@ -300,6 +296,10 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 				rules = base.Discovery.Overrides
 			}
 			i := slices.IndexFunc(rules, func(r engine.Resource) bool { return r.Table == t })
+			var viewKey any
+			if i >= 0 && rules[i].View != nil {
+				viewKey = rules[i].View.Key
+			}
 			var lockedFields []string
 			restrictFields := i >= 0 && (rules[i].Fields != nil || base.Resources != nil)
 			columns := make([]map[string]any, 0, len(v.Columns))
@@ -312,7 +312,7 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 					"required": c.Required, "default": c.Default, "primary": c.Primary, "generated": c.Generated,
 				})
 			}
-			out = append(out, map[string]any{"name": t, "comment": comments[t][""], "columns": columns, "locked": base.Resources != nil && i < 0, "lockedFields": lockedFields, "foreignKeys": v.ForeignKeys, "uniqueKeys": v.UniqueKeys, "loaders": slices.Sorted(maps.Keys(my.options.Registry.Loaders[t]))})
+			out = append(out, map[string]any{"name": t, "viewKey": viewKey, "comment": comments[t][""], "columns": columns, "locked": base.Resources != nil && i < 0, "lockedFields": lockedFields, "foreignKeys": v.ForeignKeys, "uniqueKeys": v.UniqueKeys, "loaders": slices.Sorted(maps.Keys(my.options.Registry.Loaders[t]))})
 		}
 		return out, nil
 	case "engineConfigHistory":

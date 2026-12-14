@@ -58,14 +58,14 @@ query Read($id: ID!) { products(id: $id) { id name } }
 
 ## Q05 视图与跨 schema 名称 {#q05}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景与边界已接入回归](22-compatibility.md#三库规格入口)，跨 schema 限 PostgreSQL
 
 ```graphql
 { publicProducts(id: 1) { name } }
 ```
 
 - 变量 `{}`
-- 预期结果　已声明唯一键的只读视图返回茶。无键版本不公布 id。
+- 预期结果　已声明唯一键的只读视图返回茶。无键版本不公布 id 参数、after 和 cursor。声明键实际重复时，根字段按 id 读取失败。
 - 执行检查　显式配置可见列及真实来源。重名资源构建失败，视图不开放写入。
 - 原文与断言　[TestMutiSchema](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_pg_test.go#L509) · [Example_queryViewByID](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1910) · [Example_queryWithSyntheticTables](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1008) · [Example_queryWithView](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1960)
 

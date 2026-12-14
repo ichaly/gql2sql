@@ -45,7 +45,7 @@
 
 ## R04 多态目标 {#r04}
 
-三库 · 候选扩展，未验收
+三库 · [主场景与边界已接入回归](22-compatibility.md#三库规格入口) · [配置与授权](../operations.md#多态关联)
 
 ```graphql
 { feed { subject { __typename ... on Products { name } } } }
@@ -53,5 +53,5 @@
 
 - 变量 `{}`
 - 预期结果　目标为商品 1 时类型 Products、名称茶。空目标为 null。
-- 执行检查　只允许登记的类型分支，拒绝任意表名，分支独立授权。
+- 执行检查　只允许登记的类型分支，拒绝任意表名，分支独立授权。已核对大小写不符、缺失记录、跨租户、片段、别名、条件指令、字段拒绝和嵌套关联。查询一次执行一条数据 SQL。
 - 原文与断言　[Example_queryWithUnionForPolymorphicRelationships](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1238)

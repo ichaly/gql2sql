@@ -4,9 +4,12 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 const env = process.env
 const port = 18750
+env.CMS_SMTP_PORT = String(port + 1)
+env.CMS_IMPORT_ORIGINS = 'http://127.0.0.1:' + (port + 2)
 const origin = 'http://127.0.0.1:' + port
 env.CMS_TEST_DB ??= join(tmpdir(), 'cms-' + randomUUID() + '.sqlite')
 for (const key of [
+  'CMS_ADMIN_TOKEN',
   'CMS_PUBLISHER_TOKEN',
   'CMS_EDITOR_TOKEN',
   'CMS_READER_TOKEN',
@@ -17,9 +20,12 @@ export default defineConfig({
   testDir: 'tests',
   workers: 1,
   reporter: 'list',
-  use: { screenshot: 'only-on-failure', baseURL: origin, viewport: { width: 1360, height: 930 } },
+  use: {
+    baseURL: origin,
+    viewport: { width: 1360, height: 930 },
+  },
   webServer: {
-    command: `cd .. && go run ./examples/cms -addr 127.0.0.1:${port} -db "${env.CMS_TEST_DB}"`,
+    command: `go -C ../examples/cms run . -addr 127.0.0.1:${port} -db "${env.CMS_TEST_DB}"`,
     url: origin,
     timeout: 150000,
   },

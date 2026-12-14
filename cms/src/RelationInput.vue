@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onUnmounted, watch } from 'vue'
-import { request, type Row } from './api'
-import { type ChoicePage, choiceLimit } from './data'
+import { type Row } from './api'
+import { type ChoicePage, choiceLimit, listChoices, criterion } from './data'
 import { tr, message } from './locale'
 const {
   page,
@@ -17,15 +17,14 @@ const {
   required?: boolean
 }>()
 const value = defineModel<any>()
-const { target: t, rows } = page
+const { target: t, rows, where } = page
 const search = ref(''),
   options = ref(rows),
   loading = ref(false),
   error = ref(''),
   more = ref(rows.length === choiceLimit)
-const searchable =
-  rows.length === choiceLimit &&
-  t.fields.find((f) => f.name === t.display)?.operators.includes('contains')
+const display = t.fields.find((f) => f.name === t.display)
+const searchable = rows.length === choiceLimit && display?.operators.includes('contains')
 const retained = new Map(pinned.map((r) => [r[t.key], r]))
 const shown = computed(() => {
   const entries = new Map(options.value.map((r) => [r[t.key], r]))
@@ -52,16 +51,14 @@ async function load(append: boolean) {
   }
   loading.value = true
   try {
-    const data = await request(
-      `query Choices($where:${t.args.where},$after:ID){rows:${t.name}(where:$where,after:$after,limit:${choiceLimit}){${t.key} ${t.display}}}`,
-      {
-        where: term ? { [t.display]: { contains: term } } : undefined,
-        after: append ? options.value.at(-1)?.[t.key] : undefined,
-      },
+    const page = await listChoices(
+      t,
+      term && display ? criterion(display, { contains: term }, { ...where }) : where,
+      append ? options.value.at(-1)?.[t.key] : undefined,
     )
     if (n !== seq) return
-    more.value = data.rows.length === choiceLimit
-    options.value = append ? [...options.value, ...data.rows] : data.rows
+    more.value = page.length === choiceLimit
+    options.value = append ? [...options.value, ...page] : page
   } catch (e) {
     if (n === seq) error.value = message(e)
   } finally {

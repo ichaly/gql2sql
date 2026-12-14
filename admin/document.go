@@ -284,7 +284,7 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 		}
 		cfg.Resources = rows
 	} else {
-		rows = slices.DeleteFunc(rows, func(r engine.Resource) bool { return slices.Contains(disc.Exclude, r.Table) })
+		rows = slices.DeleteFunc(rows, func(r engine.Resource) bool { return r.View == nil && slices.Contains(disc.Exclude, r.Table) })
 		for i := range rows {
 			r := &rows[i]
 			for _, items := range []*[]string{&r.Fields, &r.Writable, &r.Groups, &r.Sums} {

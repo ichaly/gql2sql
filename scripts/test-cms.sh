@@ -11,6 +11,10 @@ CMS_TEST_DB="$work/demo.db" CMS_TEST_DRIVER='' pnpm test
 if [ "$#" -eq 2 ]; then
  docker exec "$1" createdb -U postgres cms_e2e
  docker exec "$2" mysql -uroot -e 'CREATE DATABASE cms_e2e CHARACTER SET utf8mb4'
- CMS_TEST_DRIVER=pgx CMS_CONTAINER="$1" GQL2SQL_TEST_POSTGRES="postgres://postgres@$(docker port "$1" 5432/tcp)/cms_e2e?sslmode=disable" pnpm test
- CMS_TEST_DRIVER=mysql CMS_CONTAINER="$2" GQL2SQL_TEST_MYSQL="root@tcp($(docker port "$2" 3306/tcp))/cms_e2e" pnpm test
+ dsn="postgres://postgres@$(docker port "$1" 5432/tcp)/cms_e2e?sslmode=disable"
+ CMS_TEST_DRIVER=pgx CMS_CONTAINER="$1" GQL2SQL_TEST_POSTGRES="$dsn" pnpm test
+ (cd ../examples/cms && CMS_QUOTA_TEST_DRIVER=pgx CMS_QUOTA_TEST_DSN="$dsn" go test -race -count=1 -run "^Test(StorageQuota|ObjectSweep|AssetReplace)$" .)
+ dsn="root@tcp($(docker port "$2" 3306/tcp))/cms_e2e"
+ CMS_TEST_DRIVER=mysql CMS_CONTAINER="$2" GQL2SQL_TEST_MYSQL="$dsn" pnpm test
+ (cd ../examples/cms && CMS_QUOTA_TEST_DRIVER=mysql CMS_QUOTA_TEST_DSN="$dsn" go test -race -count=1 -run "^Test(StorageQuota|ObjectSweep|AssetReplace)$" .)
 fi

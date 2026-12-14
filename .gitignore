@@ -115,3 +115,5 @@ go.work.sum
 /cms/node_modules/
 /cms/dist/
 !/scripts/test-cms.sh
+!/scripts/test-s3.sh
+!/scripts/test-postgis.sh

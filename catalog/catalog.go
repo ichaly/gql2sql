@@ -8,14 +8,20 @@ import (
 )
 
 type Column struct {
-	Name, Type                            string
-	Required, Default, Primary, Generated bool
+	Name, Type                                  string
+	Required, Default, Primary, Generated, View bool
 }
 
 type Dialect interface {
 	Columns(context.Context, *sql.DB, string) ([]Column, error)
 	Quote(string) string
 	Bind(int) string
+}
+
+// ConflictGetter targets only the primary key. A driver without targeted
+// conflict SQL may instead recognize its primary-key duplicate error.
+type ConflictGetter interface {
+	ConflictGet(table, key string) (suffix string, duplicate func(error) bool)
 }
 
 // TableSQL renders a physical table, including the namespace of a scoped dialect.
@@ -43,7 +49,7 @@ func Read(ctx context.Context, db *sql.DB, query, table string) ([]Column, error
 	var columns []Column
 	for rows.Next() {
 		var c Column
-		if err := rows.Scan(&c.Name, &c.Type, &c.Required, &c.Default, &c.Primary, &c.Generated); err != nil {
+		if err := rows.Scan(&c.Name, &c.Type, &c.Required, &c.Default, &c.Primary, &c.Generated, &c.View); err != nil {
 			return nil, err
 		}
 		c.Type = strings.ToLower(c.Type)
@@ -167,6 +173,8 @@ func ReadComments(ctx context.Context, db *sql.DB, query string, args ...any) (C
 // NestedSQL renders JSON projections for a local relation. JSONList receives a
 // paginated SELECT with columns _value (projected JSON row) and _key (sort key).
 type NestedSQL interface {
+	// Discriminator enforces case-sensitive matching independent of column collation.
+	Discriminator(column string) string
 	JSONScalar(column Column, expr string) string
 	JSONRow(values []string) string
 	JSONValue(expr string) string
@@ -179,4 +187,35 @@ type NestedSQL interface {
 type JSONDates interface {
 	DateProbe(table string, column Column) string
 	DecodeDate(kind string, value any, probe any) any
+}
+
+// JSONObjects renders top-level members. Keys are validated schema identifiers,
+// never request strings. Patch values are bound, JSON-encoded scalar values.
+type JSONObjects interface {
+	JSONMember(column, key string, integer bool) string
+	JSONHas(column, key string) string
+	JSONMerge(def Column, column string, keys, values []string) string
+}
+
+// Arrays supports typed arrays using native columns or JSON storage.
+type Arrays interface {
+	ArrayStorage(kind string) bool
+	ArrayOverlap(column, param string) string
+	ArrayMember(column, key string) string
+}
+
+// FullText prepares a trusted expression once at schema construction.
+// The compiler supplies a quoted column and a bound query placeholder.
+type FullText interface {
+	FullText(context.Context, *sql.DB, string) (func(column, param string) string, error)
+}
+
+// PointBounds validates an optional database capability during schema construction.
+type PointBounds interface {
+	PointBounds(context.Context, *sql.DB, string, string) (func(string, []string) string, error)
+}
+
+// TableFunctions validates an optional database capability during schema construction.
+type TableFunctions interface {
+	TableFunction(context.Context, *sql.DB, string, string, []string) (func([]string) string, error)
 }

@@ -71,7 +71,7 @@ mutation { products(upsert: {id: 1, name: "新茶"}) { name } }
 
 ## M06 冲突取已有行 {#m06}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，仅用于带显式主键的单行新增
 
 ```graphql
 mutation { products(insert: {id: 1, name: "新茶"}, onConflict: get) { name } }
@@ -79,7 +79,8 @@ mutation { products(insert: {id: 1, name: "新茶"}, onConflict: get) { name } }
 
 - 变量 `{}`
 - 预期结果　仍返回茶，记录不变。无关唯一约束错误必须保留。
-- 执行检查　并发插入只能出现一个胜者，其余请求在授权后回读。验证 PG 快照竞争和 SQLite 并发。
+- 执行检查　并发插入只能出现一个胜者，其余请求在授权后回读。[三库竞争测试](../../conflict_test.go)使用八个并发调用者，核对不同租户、读写拒绝、其他唯一键、嵌套新增回滚和独立 SQL。PostgreSQL 额外等待数据库报告另一条 INSERT 正在被获胜事务阻塞，再提交获胜者，检查单独回读语句可见已提交的数据。
+- 边界　依赖数据库事务隔离级别。持有旧快照的外部事务需要调用方处理序列化冲突或重新开始事务。本例没有验证与并发删除交错的场景。
 - 原文与断言　[TestInsertOnConflictGetHandlesConcurrentSQLiteWinner](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L227) · [TestInsertOnConflictGetPreservesUnrelatedConstraintErrors](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L135) · [TestInsertOnConflictGetRetriesPostgresStatementSnapshotRace](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L156) · [TestInsertOnConflictGetReturnsStoredRowUnchanged](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L57)
 
 ## M07 异值批改 {#m07}

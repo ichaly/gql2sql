@@ -11,7 +11,7 @@ const repository = 'https://github.com/ichaly/gql2sql'
 const sourceRoot = repository + '/blob/main/'
 const sidebar = [
   ['开始使用', [['项目概览', '/'], ['运行示例', '/examples/README'], ['无头 CMS','cms'], ['配置控制台', 'console'], ['版本存储与接口', 'config-storage'], ['表发现与配置', 'discovery']]],
-  ['开发计划与规格', [['阶段与用例目录', 'spec/README'], ['设计基线', 'spec/00-principles'], ['命名与类型', 'spec/01-naming'], ['校验模型', 'spec/schema'], ['能力差异', 'spec/22-compatibility']]],
+  ['开发计划与规格', [['阶段与用例目录', 'spec/README'], ['设计基线', 'spec/00-principles'], ['命名与类型', 'spec/01-naming'], ['校验模型', 'spec/schema'], ['能力差异', 'spec/22-compatibility'], ['Directus 功能对照', 'spec/23-directus']]],
   ['查询与关系', [['CRUD 与分页', 'operations'], ['分组与统计', 'stats'], ['本地关联', 'relations'], ['中间表多对多', 'many'], ['关系管理接口', 'admin']]],
   ['数据库', [['数据库元数据', 'catalog'], ['PostgreSQL', 'postgres'], ['MySQL', 'mysql'], ['SQLite', 'sqlite'], ['GORM 与事务', 'transactions']]],
   ['权限与集成', [['身份与租户', 'policy'], ['Casbin 权限', 'auth'], ['扩展字段与业务动作', 'extensions'], ['HTTP 接口', 'http'], ['快照订阅', 'subscriptions'], ['网关组合', 'gateway']]],

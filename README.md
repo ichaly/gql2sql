@@ -6,6 +6,8 @@ gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通
 
 [开发计划与用例规格](docs/spec/README.md)记录下一版目标。下文描述当前版本。
 
+核心包可以单独使用。宿主按需注册[可选扩展](docs/extensions.md)，示例中的业务角色、发布流程和数据表由宿主定义。
+
 ## 快速开始
 
 使用 Go 1.27.4 或更新版本。以下样例会创建临时 SQLite 库，查询租户 A 的商品、分类、标签和价格合计：
@@ -33,7 +35,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [PostgreSQL](docs/postgres.md) · [MySQL](docs/mysql.md) · [SQLite](docs/sqlite.md) | 各数据库的连接、发现范围、类型及触发器差异 |
 | [CRUD、分页与自省](docs/operations.md) | 根操作、输入与返回值、游标、按键批量取数 |
 | [统计](docs/stats.md) | 分组、计数、平均值、求和与指标排序 |
-| [无头 CMS](docs/cms.md) | 中文优先的独立内容工作台、GraphQL 元数据和三库浏览器测试 |
+| [无头 CMS 示例](docs/cms.md) | 中文优先的独立内容工作台、GraphQL 元数据和三库浏览器测试 |
 | [可视化配置控制台](docs/console.md) | Go 挂载、桌面与移动端配置、预览发布、版本恢复及 [AI 图标补画约定](docs/console.md#用项目-skill-补画) |
 | [配置存储与 GraphQL 管理接口](docs/config-storage.md) | 单表版本历史、草稿发布、自动迁移和管理操作契约 |
 | [关系配置管理接口](docs/admin.md) | 为前后端分离的管理端提供表与列清单、关系 JSON、版本检查和单实例热加载 |

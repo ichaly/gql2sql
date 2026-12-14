@@ -48,12 +48,14 @@ func columnComparisons(t *gql.Scalar, text bool) []comparison {
 	return ops
 }
 
-func comparisonInput(name string, t *gql.Scalar, ops []comparison) *gql.InputObject {
-	fields := gql.InputObjectConfigFieldMap{}
+func comparisonInput(name string, t *gql.Scalar, ops []comparison, fields gql.InputObjectConfigFieldMap) *gql.InputObject {
+	if fields == nil {
+		fields = gql.InputObjectConfigFieldMap{}
+	}
 	for _, op := range ops {
 		var input gql.Input = t
 		switch op.sql {
-		case "IN", "NOT IN":
+		case "IN", "NOT IN", "OVERLAPS":
 			input = gql.NewList(required(t))
 		case "IS NULL":
 			input = gql.Boolean
@@ -87,6 +89,15 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 			}
 			terms = append(terms, term)
 		default:
+			if field == "inside" && t.model.inside != nil {
+				term, err := my.inside(t, alias, value)
+				if err != nil {
+					return "", err
+				}
+				used[t.model.Point] = true
+				terms = append(terms, term)
+				continue
+			}
 			if rel, exists := t.relations[field]; exists {
 				obj, _ := value.(map[string]any)
 				used[field] = true
@@ -110,6 +121,9 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 				if err != nil {
 					return "", err
 				}
+				if err := rel.checkPartition(grant, obj); err != nil {
+					return "", err
+				}
 				conditions := append([]string{link, condition}, my.scope(child, grant)...)
 				terms = append(terms, "EXISTS (SELECT 1 FROM "+catalog.TableSQL(my.dialect, rel.target.model.Table)+" "+child+" WHERE "+strings.Join(conditions, " AND ")+")")
 				continue
@@ -123,8 +137,20 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 			if !ok || !typed || len(filters) == 0 {
 				return "", fmt.Errorf("invalid filter on %s", field)
 			}
+			if key := t.model.TextInputs[field].Key; key != nil {
+				filters = maps.Clone(filters)
+				for op, v := range filters {
+					if s, ok := v.(string); ok {
+						filters[op] = key(s)
+					}
+				}
+			}
 			used[field] = true
-			term, err := my.columnPredicate(catalog.ValueSQL(my.dialect, t.model.columns[field], alias+"."+my.dialect.Quote(field)), ops, filters, depth)
+			column := t.value(my.dialect, alias, field)
+			if t.model.Arrays[field].Type != nil {
+				column = alias + "." + my.dialect.Quote(field)
+			}
+			term, err := my.columnPredicate(column, ops, filters, depth, my.memberPredicate(t, alias, field, used))
 			if err != nil {
 				return "", err
 			}
@@ -137,7 +163,7 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 	return "(" + strings.Join(terms, " AND ") + ")", nil
 }
 
-func (my *tableCompiler) columnPredicate(column string, ops []comparison, filters map[string]any, depth int) (string, error) {
+func (my *tableCompiler) columnPredicate(column string, ops []comparison, filters map[string]any, depth int, member func(string, any, int) (string, error)) (string, error) {
 	if depth > 24 || len(filters) == 0 {
 		return "", errors.New("empty or excessively nested column filter")
 	}
@@ -146,7 +172,7 @@ func (my *tableCompiler) columnPredicate(column string, ops []comparison, filter
 		switch key {
 		case "and", "or", "not":
 			term, err := booleanPredicate(key, filters[key], func(child map[string]any) (string, error) {
-				return my.columnPredicate(column, ops, child, depth+1)
+				return my.columnPredicate(column, ops, child, depth+1, member)
 			})
 			if err != nil {
 				return "", err
@@ -155,6 +181,14 @@ func (my *tableCompiler) columnPredicate(column string, ops []comparison, filter
 			continue
 		}
 		i := slices.IndexFunc(ops, func(op comparison) bool { return op.name == key })
+		if i < 0 && member != nil {
+			expr, err := member(key, filters[key], depth+1)
+			if err != nil {
+				return "", err
+			}
+			terms = append(terms, expr)
+			continue
+		}
 		if i >= 0 && filters[key] == nil {
 			switch ops[i].sql {
 			case "=":
@@ -170,6 +204,8 @@ func (my *tableCompiler) columnPredicate(column string, ops []comparison, filter
 		}
 		expr := column
 		switch key {
+		case "overlaps":
+			expr = my.dialect.(catalog.Arrays).ArrayOverlap(column, my.bindArray(filters[key]))
 		case "contains":
 			expr += " LIKE " + my.bind("%"+strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(filters[key].(string))+"%") + " ESCAPE '!'"
 		case "isNull":

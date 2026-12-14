@@ -30,6 +30,9 @@ func editableMany(ctx context.Context, db *sql.DB, d catalog.Dialect, p *model, 
 		if name != tenant && !slices.Contains(pair, name) {
 			return fmt.Errorf("%s: editable junction must contain only membership and tenant columns", p.Table)
 		}
+		if col.View {
+			return fmt.Errorf("%s: read-only view cannot be an editable junction", p.Table)
+		}
 		if !col.Required {
 			return fmt.Errorf("%s: editable junction columns must be required", p.Table)
 		}

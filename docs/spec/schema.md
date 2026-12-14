@@ -9,19 +9,21 @@ scalar JSON
 enum Direction { asc desc }
 enum Group { categoryId }
 enum Conflict { get }
-enum Key { rank title }
+enum ProductsDocKey { rank title }
+input ProductsDocInput { rank: Int title: String }
 enum Walk { parents children }
 input IntFilter { eq: Int gt: Int gte: Int lt: Int lte: Int in: [Int!] isNull: Boolean }
 input IdFilter { eq: ID in: [ID!] }
 input TextFilter { eq: String in: [String!] contains: String }
-input JsonFilter { rank: IntFilter title: TextFilter has: Key }
-input Area { west: Float! south: Float! east: Float! north: Float! }
+input JsonFilter { rank: IntFilter title: TextFilter has: ProductsDocKey isNull: Boolean }
+input ProductOptions { active: Boolean! }
+input ProductsBounds { west: Float! south: Float! east: Float! north: Float! }
 input ProductsWhere {
   id: IdFilter name: TextFilter price: IntFilter categoryId: IdFilter
   category: CategoriesWhere and: [ProductsWhere!] or: [ProductsWhere!] not: ProductsWhere
-  doc: JsonFilter tags: TagsFilter inside: Area
+  doc: JsonFilter tags: TagsFilter inside: ProductsBounds
 }
-input TagsFilter { overlaps: [String!] }
+input TagsFilter { overlaps: [String!] isNull: Boolean }
 input CategoriesWhere { name: TextFilter }
 input ProductsOrderBy {
   id: Direction price: Direction countRows: Direction
@@ -34,20 +36,27 @@ type Tags { id: ID! name: String! }
 type Categories {
   id: ID! name: String!
   products(limit: Int, orderBy: [ProductsOrderBy!], after: ID): [Products!]!
-  walk(direction: Walk!, depth: Int!): [Categories!]!
+  walk(direction: Walk!, depth: Int!, limit: Int = 50, offset: Int): [Categories!]!
 }
 type Products {
   id: ID! name: String! price: Int categoryId: ID category: Categories
-  labels: [Tags!]! tags: [String!]! doc: JSON rank: Int sumRank: String
+  labels: [Tags!]! tags: [String!] doc: JSON rank: Int title: String sumRank: String
   countRows: String! sumPrice: String discounted(percent: Int!): Int
   cursor: ID! categoryName: String
 }
 type PublicProducts { id: ID! name: String! }
 type News { id: ID! }
-type Feed { subject: Subject }
-union Subject = Products | Categories
-type CmsCollection { name: String! fields: [CmsField!]! }
-type CmsField { name: String! control: String! writable: Boolean! }
+type Feed { subject: FeedSubject }
+union FeedSubject = Products | Categories
+type CmsTransition { name: String! from: String! to: String! zh: String! en: String! }
+type CmsCollection {
+  name: String! typeName: String! fields: [CmsField!]! transitions: [CmsTransition!]!
+  stateField: String! editableState: String! publishedValue: String!
+}
+type CmsField {
+  name: String! control: String! writable: Boolean! creatable: Boolean!
+  relation: String! targets: [String!] jsonColumn: String! mergeField: String! groupable: Boolean! metrics: [String!]!
+}
 type Query {
   products(id: ID, where: ProductsWhere, orderBy: [ProductsOrderBy!],
     limit: Int = 50, offset: Int, after: ID, distinct: [Group!], search: String): [Products!]!
@@ -56,15 +65,16 @@ type Query {
   publicProducts(id: ID): [PublicProducts!]!
   news(id: ID): [News!]!
   feed: [Feed!]!
-  bestProducts(min: Int!, options: JSON): [Products!]!
+  bestProducts(min: Int!, options: ProductOptions!, where: ProductsWhere, orderBy: [ProductsOrderBy!],
+    limit: Int = 50, offset: Int, after: ID, distinct: [Group!]): [Products!]!
   cms: [CmsCollection!]!
 }
 input CategoriesInsert { id: ID! name: String! parentId: ID }
 input CategoriesLink { connect: ID insert: CategoriesInsert }
 input ProductsInsert {
-  id: ID! name: String! price: Int category: CategoriesLink tags: [String!]
+  id: ID! name: String! price: Int category: CategoriesLink tags: [String!] doc: ProductsDocInput
 }
-input ProductsPatch { name: String price: Int tags: [String!] category: CategoriesLink mergeDoc: JSON }
+input ProductsPatch { name: String price: Int tags: [String!] category: CategoriesLink mergeDoc: ProductsDocInput }
 input ProductsChange { id: ID! patch: ProductsPatch! }
 type Mutation {
   products(id: ID, where: ProductsWhere, insert: [ProductsInsert!], onConflict: Conflict,
@@ -73,6 +83,8 @@ type Mutation {
   publish(id: ID!): Boolean!
 }
 type Subscription {
+  bestProducts(min: Int!, options: ProductOptions!, where: ProductsWhere, orderBy: [ProductsOrderBy!],
+    limit: Int = 50, offset: Int, after: ID, distinct: [Group!]): [Products!]!
   products(id: ID, where: ProductsWhere, orderBy: [ProductsOrderBy!], limit: Int = 50,
     offset: Int, after: ID, distinct: [Group!], search: String): [Products!]!
 }

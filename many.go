@@ -108,7 +108,7 @@ func connectMany(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config, t
 	}
 	if c.Discovery != nil {
 		for _, r := range c.Discovery.Overrides {
-			if tables[r.Table] != nil {
+			if tables[r.Table] != nil || hidden[r.Table][""] {
 				continue
 			}
 			p := pivots[r.Table]

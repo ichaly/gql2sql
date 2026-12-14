@@ -1,7 +1,10 @@
 package gql2sql
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -184,4 +187,76 @@ func variableDefaults(doc *ast.Document, vars map[string]any) *ast.Document {
 		}
 	}
 	return out
+}
+
+// graphql-go accepts numbers as strings and booleans as integers in variables.
+// Reject those conversions before values reach predicates or write inputs.
+func (my *Engine) validateVariables(op *ast.OperationDefinition, vars map[string]any) error {
+	for _, def := range op.VariableDefinitions {
+		name := def.Variable.Name.Value
+		if !my.validInput(def.Type, vars[name]) {
+			return fmt.Errorf("invalid scalar value in $%s", name)
+		}
+	}
+	return nil
+}
+
+// Variable declarations use AST nodes, nested input fields use schema types.
+func (my *Engine) validInput(typ, v any) bool {
+	if v == nil {
+		return true
+	}
+	var elem any
+	switch t := typ.(type) {
+	case *ast.NonNull:
+		return my.validInput(t.Type, v)
+	case *ast.List:
+		elem = t.Type
+	case *ast.Named:
+		return my.validInput(my.schema.Type(t.Name.Value), v)
+	case *gql.NonNull:
+		return my.validInput(t.OfType, v)
+	case *gql.List:
+		elem = t.OfType
+	case *gql.InputObject:
+		obj, ok := v.(map[string]any)
+		if !ok {
+			return false
+		}
+		fields := t.Fields()
+		for name, value := range obj {
+			if f := fields[name]; f != nil && !my.validInput(f.Type, value) {
+				return false
+			}
+		}
+	case *gql.Scalar:
+		switch t {
+		case gql.String:
+			_, ok := v.(string)
+			return ok
+		case gql.Int:
+			switch x := v.(type) {
+			case json.Number, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+				return true
+			case float64:
+				return float64(int32(x)) == x
+			case float32:
+				return float32(int32(x)) == x
+			default:
+				return false
+			}
+		}
+	}
+	if elem != nil {
+		list := reflect.ValueOf(v)
+		if list.Kind() != reflect.Slice {
+			return my.validInput(elem, v)
+		}
+		for i := range list.Len() {
+			if !my.validInput(elem, list.Index(i).Interface()) {
+				return false
+			}
+		}
+	}
+	return true
 }

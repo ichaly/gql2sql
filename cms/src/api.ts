@@ -8,14 +8,19 @@ export interface Field {
   type: string
   control: string
   target: string
+  targets: string[] | null
   relation: string
   binding: string
+  jsonColumn: string
+  mergeField: string
   options: string[] | null
   required: boolean
   nullable: boolean
   creatable: boolean
   writable: boolean
   sortable: boolean
+  groupable: boolean
+  metrics: string[]
   operators: string[]
 }
 export interface Membership {
@@ -24,6 +29,7 @@ export interface Membership {
   set: string
 }
 export interface Collection {
+  typeName: string
   history: string
   historyKey: string
   memberships: Membership[]
@@ -32,8 +38,15 @@ export interface Collection {
   en: string
   key: string
   display: string
-  publish: string
-  publishField: string
+  transitions: {
+    name: string
+    from: string
+    to: string
+    zh: string
+    en: string
+  }[]
+  stateField: string
+  editableState: string
   publishedValue: string
   fields: Field[]
   count: boolean
@@ -41,11 +54,22 @@ export interface Collection {
   canCreate: boolean
   canDelete: boolean
   args: Record<string, string>
+  defaultView: string | null
+  uploadId?: string
+  fileImport: boolean
+  archives: boolean
+  variants: boolean
+  bookmarks: boolean
   lookup: boolean
 }
 export const endpoint = import.meta.env.VITE_GRAPHQL_ENDPOINT || '/graphql'
 const headers = (): Record<string, string> =>
   sessionStorage.cmsToken ? { Authorization: 'Bearer ' + sessionStorage.cmsToken } : {}
+export const recovery = signalRef(false),
+  factors = signalRef(false)
+export const sessionTools = signalRef(false)
+export const sessionWatch = signalRef(false)
+export const accountsEnabled = signalRef(false)
 export const sessionExpired = signalRef(0)
 // An old request must never sign out a newer session.
 async function transport(url: string, init: RequestInit) {
@@ -55,31 +79,60 @@ async function transport(url: string, init: RequestInit) {
     sessionExpired.value++
   return response
 }
-export async function request(query: string, variables: Row = {}, signal?: AbortSignal) {
+export async function request(
+  query: string,
+  variables: Row = {},
+  signal?: AbortSignal,
+  sent = sessionStorage.cmsToken,
+) {
   const res = await transport(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers() },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(sent ? { Authorization: 'Bearer ' + sent } : {}),
+    },
     body: JSON.stringify({ query, variables }),
     signal,
   })
   if (res.status === 401) throw Error('401')
   if (!res.ok) throw Error('connection')
   const body = await res.json()
+  if (
+    body.errors?.some((e: Row) => e.message === 'session expired') &&
+    sent === sessionStorage.cmsToken
+  )
+    sessionExpired.value++
   if (body.errors?.length) throw Error(body.errors[0].message)
   return body.data as Row
 }
-const stream = createClient({ url: endpoint, headers, fetchFn: transport, retryAttempts: 4 })
-export function watchRows(
+const client = (auth: typeof headers) =>
+  createClient({
+    url: endpoint,
+    headers: auth,
+    fetchFn: transport,
+    retryAttempts: 4,
+  })
+const stream = client(headers)
+export function watchRows<T = Row[]>(
   query: string,
   variables: Row,
-  onRows: (rows: Row[]) => void,
+  onRows: (rows: T) => void,
   lost: () => void,
+  token?: string,
 ) {
-  return stream.subscribe<{ rows: Row[] }>(
+  const sent = token ?? sessionStorage.cmsToken
+  return (token ? client(() => ({ Authorization: 'Bearer ' + token })) : stream).subscribe<{
+    rows: T
+  }>(
     { query, variables },
     {
       next(result) {
-        if (result.data) onRows(result.data.rows)
+        if (
+          result.errors?.some((e) => e.message === 'session expired') &&
+          sent === sessionStorage.cmsToken
+        )
+          sessionExpired.value++
+        else if (result.data) onRows(result.data.rows)
         else lost()
       },
       error: lost,
@@ -93,9 +146,27 @@ function typeName(t: Row): string {
 }
 export async function discover() {
   const { cms, __schema } = await request(`query Workspace {
- cms {name zh en key display publish publishField publishedValue canCreate canDelete count live history historyKey memberships{name target set} fields{name zh en control type target relation binding options required nullable writable creatable operators sortable}}
- __schema{queryType{fields{name args{name type{${ref}}}}} mutationType{fields{name args{name type{${ref}}}}}}
+ cms {name typeName defaultView zh en key display transitions{name from to zh en} stateField editableState publishedValue canCreate canDelete count live history historyKey memberships{name target set} fields{name zh en control type target targets relation binding jsonColumn mergeField options required nullable writable creatable operators sortable groupable metrics}}
+ __schema{subscriptionType{fields{name}} queryType{fields{name args{name type{${ref}}}}} mutationType{fields{name args{name type{${ref}}}}}}
  }`)
+  const actions = (...names: string[]) =>
+    names.every((name) => __schema.mutationType?.fields.some((f: Row) => f.name === name))
+  accountsEnabled.value = actions('login', 'acceptInvite', 'logout')
+  recovery.value = actions('passwordRequest', 'passwordReset')
+  factors.value =
+    actions('enableTwoFactor', 'disableTwoFactor', 'generateTwoFactorSecret') &&
+    __schema.queryType.fields.some((f: Row) => f.name === 'twoFactorEnabled')
+  sessionTools.value =
+    sessionStorage.cmsToken?.startsWith('gqs.') && actions('refreshSession', 'changePassword')
+  sessionWatch.value = !!__schema.subscriptionType?.fields.some(
+    (f: Row) => f.name === 'currentAccount',
+  )
+  const fileImport = actions('importFile')
+  const archives = __schema.queryType.fields.some((f: Row) => f.name === 'assetArchive')
+  const variants = __schema.queryType.fields.some((f: Row) => f.name === 'assetVariant')
+  const bookmarks =
+    __schema.queryType.fields.some((f: Row) => f.name === 'bookmarks') &&
+    actions('saveBookmark', 'deleteBookmark')
   return (cms as Collection[]).map((c) => {
     const args: Record<string, string> = {}
     for (const root of [__schema.queryType, __schema.mutationType]) {
@@ -103,24 +174,48 @@ export async function discover() {
         args[a.name] = typeName(a.type)
       if (root === __schema.queryType) c.lookup = !!args.id
     }
-    return { ...c, args }
+    const uploadId = c.fields.find(
+      (f) => f.control === 'uploadId' && f.creatable && f.operators.includes('eq'),
+    )?.name
+    const fields = c.fields.filter((f) => f.control !== 'uploadId')
+    return {
+      ...c,
+      fields,
+      uploadId,
+      args,
+      bookmarks,
+      variants,
+      archives,
+      fileImport,
+    }
   })
 }
 // Only identifiers discovered from the active schema enter operation documents.
 export function projection(c: Collection, all: Collection[], detail = false) {
   const fields = new Set([c.key, c.display])
   for (const f of c.fields) {
-    if (!detail && ['textarea', 'image'].includes(f.control)) continue
+    if (!detail && ['textarea', 'file'].includes(f.control)) continue
     fields.add(f.name)
+    if (f.targets?.length) {
+      const fragments = all
+        .filter((t) => f.targets!.includes(t.name))
+        .map((t) => `... on ${t.typeName}{${t.key} ${t.display}}`)
+      if (fragments.length) fields.add(f.relation + '{__typename ' + fragments.join(' ') + '}')
+    }
     const target = all.find((r) => r.name === f.target)
     if (target) fields.add(f.relation + '{' + target.key + ' ' + target.display + '}')
   }
   return [...fields].join(' ')
 }
-export function listOperation(c: Collection, selection: string, subscription = false) {
-  const count = !subscription && c.count ? ` total:${c.name}(where:$where){countRows}` : ''
-  return `${subscription ? 'subscription' : 'query'} Page($where:${c.args.where},$by:${c.args.orderBy},$limit:Int!,$offset:Int!){
- rows:${c.name}(where:$where,orderBy:$by,limit:$limit,offset:$offset){${selection}}${count}}`
+export function listOperations(c: Collection, selection: string, search: boolean) {
+  const defs = `$where:${c.args.where}` + (search ? ',$search:String!' : '')
+  const args = 'where:$where' + (search ? ',search:$search' : '')
+  const total = `total:${c.name}(${args}){countRows}`
+  return {
+    page: `${c.live ? 'subscription' : 'query'} Page(${defs},$by:${c.args.orderBy},$limit:Int!,$offset:Int!){
+ rows:${c.name}(${args},orderBy:$by,limit:$limit,offset:$offset){${selection}}${!c.live && c.count ? total : ''}}`,
+    count: `query Count(${defs}){${total}}`,
+  }
 }
 export async function change(
   c: Collection,
@@ -128,14 +223,17 @@ export async function change(
   value: Row | Row[],
   where?: Row,
 ) {
-  const links = c.fields.filter((f) => f.binding)
+  const links = c.fields.filter((f) => f.binding || f.jsonColumn)
   function input(row: Row) {
     if (!links.length) return row
     const data = { ...row }
     for (const f of links) {
       if (!Object.hasOwn(row, f.name)) continue
-      const id = row[f.name]
-      data[f.binding] = id == null ? null : { connect: id }
+      const value = row[f.name]
+      if (f.jsonColumn) {
+        const key = op === 'insert' ? f.jsonColumn : f.mergeField
+        ;(data[key] ??= {})[f.name] = value
+      } else data[f.binding] = value == null ? null : { connect: value }
       delete data[f.name]
     }
     return data

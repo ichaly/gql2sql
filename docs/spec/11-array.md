@@ -2,11 +2,11 @@
 
 [计划与统一数据](README.md) · [自省类型定义](schema.md) · [三库基线](../graphjin-cases.md)
 
-以下为目标规格。每例独立恢复数据，适用 P0 权限和 SQL 预算。来源链接指向原始文档、变量和断言，使用相同能力的样例共用一份目标规格。
+PostgreSQL 使用原生 text[] 和 integer[]，SQLite、MySQL 使用声明元素类型的 JSON 列。每例独立恢复数据，适用 P0 权限和 SQL 预算。来源链接指向原始文档、变量和断言，使用相同能力的样例共用一份目标规格。
 
 ## B01 数组交集 {#b01}
 
-PostgreSQL · 候选扩展，未验收
+三库 · 已接入 [TestSpecification](../../spec_test.go)
 
 ```graphql
 query Tags($v: [String!]!) { products(where: {tags: {overlaps: $v}}) { id } }
@@ -19,7 +19,7 @@ query Tags($v: [String!]!) { products(where: {tags: {overlaps: $v}}) { id } }
 
 ## B02 清空与替换 {#b02}
 
-PostgreSQL · 候选扩展，未验收
+三库 · 已接入 [TestSpecification](../../spec_test.go)
 
 ```graphql
 mutation { products(id: 1, update: {tags: []}) { tags } }
@@ -32,13 +32,13 @@ mutation { products(id: 1, update: {tags: []}) { tags } }
 
 ## B03 数组外键关系 {#b03}
 
-PostgreSQL · 候选扩展，未验收
+三库 · 已接入 [TestSpecification](../../spec_test.go)
 
 ```graphql
 { products(id: 1) { labels { id } } }
 ```
 
 - 变量 `{}`
-- 预期结果　本例改用数组键映射到标签 9，只出现一次。
+- 预期结果　本例排除中间表，将整数列 scores 的 [9,9] 映射到标签 9，只出现一次。
 - 执行检查　只替换物理关系来源，公开字段仍是 labels。关联写入沿用 N01 的授权与原子性。
 - 原文与断言　[TestInsertIntoTableAndConnectToRelatedTableWithArrayColumn](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/array_test.go#L72) · [TestQueryParentAndChildrenViaArrayColumn](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/array_test.go#L12) · [TestVeryComplexQueryWithArrayColumns](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/array_test.go#L127)

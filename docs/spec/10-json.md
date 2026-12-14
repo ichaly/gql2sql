@@ -4,6 +4,8 @@
 
 以下为目标规格。每例独立恢复数据，适用 P0 权限和 SQL 预算。来源链接指向原始文档、变量和断言，使用相同能力的样例共用一份目标规格。
 
+[运行配置](../operations.md#json-对象字段)只声明对象的顶层整数和字符串成员。J02–J05 使用同一份配置。缺键、成员类型不符、整数越界或非整数按字段空值处理，使用 `has` 区分不存在与存在但为空。
+
 ## J01 整值读取 {#j01}
 
 三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
@@ -14,12 +16,12 @@
 
 - 变量 `{}`
 - 预期结果　返回对象 {"rank":2,"title":"春"}，保留数值类型。
-- 执行检查　只读整列权限，拒绝把标量当对象选择子字段。
+- 执行检查　读取整列须允许列和所有已配置键，拒绝把标量当对象选择子字段。
 - 原文与断言　[TestQueryWithJsonColumn](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1861)
 
 ## J02 已知键过滤 {#j02}
 
-PostgreSQL · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)
 
 ```graphql
 { products(where: {doc: {has: title, rank: {in: [2,9]}}}) { id } }
@@ -32,7 +34,7 @@ PostgreSQL · 候选扩展，未验收
 
 ## J03 键排序与翻页 {#j03}
 
-PostgreSQL · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)
 
 ```graphql
 { products(orderBy: {rank: asc}, limit: 1) { id cursor } }
@@ -45,7 +47,7 @@ PostgreSQL · 候选扩展，未验收
 
 ## J04 键聚合 {#j04}
 
-PostgreSQL · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)
 
 ```graphql
 { products { sumRank } }
@@ -58,7 +60,7 @@ PostgreSQL · 候选扩展，未验收
 
 ## J05 局部合并 {#j05}
 
-PostgreSQL · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)
 
 ```graphql
 mutation { products(id: 1, update: {mergeDoc: {rank: 4}}) { doc } }

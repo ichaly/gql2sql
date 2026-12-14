@@ -40,7 +40,8 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner) ([]
 		}
 	}
 	inputs := slices.Sorted(maps.Keys(columns))
-	g, err := e.authorize(p.Context, m, Access{Action: "update", Inputs: inputs, Filters: []string{m.key}, Fields: append(slices.Clone(inputs), m.key)})
+	access := m.inputNames(inputs, patches...)
+	g, err := e.authorize(p.Context, m, Access{Action: "update", Inputs: access, Filters: []string{m.key}, Fields: append(slices.Clone(access), m.key)})
 	if err != nil {
 		return nil, err
 	}
@@ -52,9 +53,6 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner) ([]
 			return nil, err
 		}
 	}
-	if err = my.bindRows(e, p.Context, r, patches, 0); err != nil {
-		return nil, err
-	}
 	lock := statement{dialect: e.dialect}
 	lock.restrict(g.Match)
 	matchIDs(&lock, m.key, ids)
@@ -65,6 +63,24 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner) ([]
 	if len(found) != len(ids) {
 		return nil, errors.New("change target unavailable")
 	}
+	if err = my.bindRows(e, p.Context, r, patches, 0); err != nil {
+		return nil, err
+	}
+	if len(m.Derived) > 0 || len(m.TextInputs) > 0 {
+		for i, row := range patches {
+			if err = m.derive(row, g.Match); err != nil {
+				return nil, err
+			}
+			for source, d := range m.Derived {
+				if _, ok := row[source]; ok {
+					for _, f := range d.Columns {
+						columns[f] = append(columns[f], i)
+					}
+				}
+			}
+		}
+		inputs = slices.Sorted(maps.Keys(columns))
+	}
 	s := statement{dialect: e.dialect}
 	q := e.dialect.Quote
 	var sets []string
@@ -72,7 +88,7 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner) ([]
 		var b strings.Builder
 		b.WriteString(q(f) + "=CASE " + q(m.key))
 		for _, i := range columns[f] {
-			b.WriteString(" WHEN " + s.bind(ids[i]) + " THEN " + s.bind(patches[i][f]))
+			b.WriteString(" WHEN " + s.bind(ids[i]) + " THEN " + s.assignment(m, f, patches[i][f]))
 		}
 		b.WriteString(" ELSE " + q(f) + " END")
 		sets = append(sets, b.String())

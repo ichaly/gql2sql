@@ -244,7 +244,12 @@ onMounted(() =>
                 :ui="{ trigger: 'flex-none', content: 'pt-3' }">
                 <template #fields>
                   <div class="section-head">
-                    <h2>字段可见性</h2>
+                    <h2>
+                      字段可见性
+                      <UBadge v-if="current.viewKey != null" variant="subtle" color="neutral">
+                        只读视图 · {{ current.viewKey || '无唯一键' }}
+                      </UBadge>
+                    </h2>
                     <USwitch
                       size="sm"
                       label="隐藏整表"
@@ -293,7 +298,11 @@ onMounted(() =>
                           )
                         "
                         :disabled="
-                          !!(hidden(selected) || locked(selected + '.' + row.original.name))
+                          !!(
+                            hidden(selected) ||
+                            current.viewKey === row.original.name ||
+                            locked(selected + '.' + row.original.name)
+                          )
                         "
                         @update:model-value="toggle(selected + '.' + row.original.name)" />
                     </template>

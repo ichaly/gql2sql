@@ -20,7 +20,7 @@ func (my Dialect) Quote(s string) string {
 }
 func (my Dialect) Bind(int) string { return "?" }
 func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
-	return catalog.Read(ctx, db, `SELECT name,CASE WHEN lower(type) IN ('integer','int') THEN 'bigint' ELSE type END,"notnull" OR pk>0,dflt_value IS NOT NULL OR (pk>0 AND lower(type)='integer'),pk>0,hidden<>0 FROM pragma_table_xinfo(?, 'main') ORDER BY cid`, table)
+	return catalog.Read(ctx, db, `SELECT name,CASE WHEN lower(type) IN ('integer','int') THEN 'bigint' ELSE type END,"notnull" OR pk>0,dflt_value IS NOT NULL OR (pk>0 AND lower(type)='integer'),pk>0,hidden<>0,(SELECT type='view' FROM main.sqlite_schema WHERE name=?1 AND type IN ('table','view')) FROM pragma_table_xinfo(?1, 'main') ORDER BY cid`, table)
 }
 
 func (my Dialect) Triggers(table, clock, tenant string) []string {
@@ -49,6 +49,8 @@ func (my Dialect) ConfigIndex(ctx context.Context, db *sql.DB) ([]string, error)
 }
 
 func (my Dialect) JSONScalar(column catalog.Column, expr string) string { return expr }
+func (my Dialect) Discriminator(column string) string                   { return column + " COLLATE BINARY" }
+
 func (my Dialect) JSONRow(values []string) string {
 	return "json_array(" + strings.Join(values, ",") + ")"
 }
@@ -98,3 +100,34 @@ func (my Dialect) DecodeDate(kind string, v, probe any) any {
 }
 
 func (my Dialect) ReturningKey(key string) string { return " RETURNING " + my.Quote(key) }
+
+func (my Dialect) ConflictGet(_, key string) (string, func(error) bool) {
+	return " ON CONFLICT (" + my.Quote(key) + ") DO NOTHING", nil
+}
+
+func (my Dialect) JSONHas(column, key string) string {
+	return "json_type(" + column + ",'$." + key + "') IS NOT NULL"
+}
+func (my Dialect) JSONMember(column, key string, integer bool) string {
+	args := column + ",'$." + key + "')"
+	v := "json_extract(" + args
+	if !integer {
+		return "CASE WHEN json_type(" + args + "='text' THEN " + v + " END"
+	}
+	// CAST gives the expression numeric affinity for signed cursor values.
+	return "CAST(CASE WHEN json_type(" + args + " IN ('integer','real') AND " + v + " BETWEEN -2147483648 AND 2147483647 AND " + v + "=CAST(" + v + " AS INTEGER) THEN " + v + " END AS INTEGER)"
+}
+func (my Dialect) JSONMerge(def catalog.Column, column string, keys, values []string) string {
+	for i, k := range keys {
+		values[i] = "'$." + k + "',json(" + values[i] + ")"
+	}
+	return "json_set(COALESCE(" + column + ",'{}')," + strings.Join(values, ",") + ")"
+}
+
+func (my Dialect) ArrayStorage(kind string) bool { return kind == "json" }
+func (my Dialect) ArrayOverlap(column, param string) string {
+	return "CASE WHEN " + column + " IS NOT NULL THEN EXISTS(SELECT 1 FROM json_each(" + column + ") a JOIN json_each(" + param + ") b ON a.type=b.type AND a.value=b.value) END"
+}
+func (my Dialect) ArrayMember(column, key string) string {
+	return key + " IN (SELECT value FROM json_each(" + column + "))"
+}

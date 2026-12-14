@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -146,6 +147,36 @@ func TestWorkspaceVersions(t *testing.T) {
 			}
 			if !found {
 				t.Fatal("missing console_probes")
+			}
+			exec("CREATE VIEW console_readings AS SELECT id,secret FROM console_probes")
+			defer db.Exec("DROP VIEW console_readings")
+			registered := engine.Resource{Table: "console_readings", View: &engine.View{Key: "id"}, Fields: []string{"id"}}
+			viewOpts := opts
+			viewOpts.Module = "views"
+			viewOpts.Base.Resources = []engine.Resource{opts.Base.Resources[0], registered}
+			views, err := OpenWorkspace(ctx, db, tc.d, viewOpts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := ok(views, `{engineCatalog(module:"views"){name viewKey lockedFields}}`)["engineCatalog"].([]any)
+			idx := slices.IndexFunc(rows, func(x any) bool { return x.(map[string]any)["name"] == "console_readings" })
+			if idx < 0 || rows[idx].(map[string]any)["viewKey"] != "id" || fmt.Sprint(rows[idx].(map[string]any)["lockedFields"]) != "[secret]" {
+				t.Fatal(rows)
+			}
+			for _, discovery := range []bool{false, true} {
+				if discovery {
+					views.options.Base.Resources = nil
+					views.options.Base.Discovery = &engine.Discovery{Overrides: []engine.Resource{registered}}
+				}
+				for _, tables := range []string{`["console_probes"]`, `["console_readings"]`} {
+					active, err := views.candidate(ctx, []byte(`{"tables":`+tables+`}`))
+					if err != nil || slices.Contains(active.fields, "Query.consoleReadings") != strings.Contains(tables, "console_readings") {
+						t.Fatal("view allowlist", err)
+					}
+				}
+				if _, err := views.candidate(ctx, []byte(`{"resources":[{"table":"console_readings","operations":["update"]}]}`)); err == nil {
+					t.Fatal("enabled writes on view")
+				}
 			}
 			ok(a, save(0, `{exclude:["console_probes.secret"]}`))
 			ok(a, `{probes{secret}}`)
