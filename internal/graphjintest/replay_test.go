@@ -230,7 +230,7 @@ func TestExplicitOperations(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES(1,'A')"); err != nil {
+	if _, err = db.Exec("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, first_name TEXT); INSERT INTO users VALUES(1,'A',NULL)"); err != nil {
 		t.Fatal(err)
 	}
 	e, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{NumericScalars: true, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
@@ -245,14 +245,15 @@ func TestExplicitOperations(t *testing.T) {
 		doc, expected string
 		vars          map[string]any
 	}{
-		{`query { u:users(id:$k) { ...Fields } } fragment Fields on user { id name }`, `{"u":{"id":1,"name":"A"}}`, map[string]any{"k": 1}},
+		{`query { u:users(id:$k) { ...Fields } } fragment Fields on user { id name }`, `{"u":[{"id":1,"name":"A"}]}`, map[string]any{"k": 1}},
+		{`mutation{users(id:1,update:$data){first_name}}`, `{"users":[{"first_name":"John"}]}`, map[string]any{"data": map[string]any{"first_name": "John"}}},
 		{`{ users(where:{id:[1,2]}){id} }`, `{"users":[{"id":1}]}`, nil},
-		{`mutation { users(id:$k,update:{name:$name}){id name} }`, `{"users":{"id":1,"name":"B"}}`, map[string]any{"k": 1, "name": "B"}},
+		{`mutation { users(id:$k,update:{name:$name}){id name} }`, `{"users":[{"id":1,"name":"B"}]}`, map[string]any{"k": 1, "name": "B"}},
 	} {
 		if res := e.Execute(t.Context(), tc.doc, "", tc.vars); len(res.Errors) == 0 {
 			t.Fatalf("source unexpectedly passed: %s", tc.doc)
 		}
-		q, err := schema.explicit(tc.doc)
+		q, err := schema.explicit(tc.doc, tc.vars)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -272,7 +273,7 @@ func runSample(ctx context.Context, f fixture, s sample) (verdict, verdict) {
 		return f.target(c, q, s.vars, snapshot)
 	}
 	data, rawErr := run(s.query)
-	eq, eqErr := f.schema.explicit(s.query)
+	eq, eqErr := f.schema.explicit(s.query, s.vars)
 	var explicit []byte
 	if eqErr == nil {
 		explicit, eqErr = run(eq)

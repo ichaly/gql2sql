@@ -31,7 +31,7 @@ func TestTwoServices(t *testing.T) {
 		if _, err = db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY);INSERT INTO items VALUES(1)"); err != nil {
 			t.Fatal(err)
 		}
-		e, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Refresh: time.Second, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Resources: []engine.Resource{{Name: name, Table: "items", Fields: []string{"id"}}}})
+		e, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Refresh: time.Second, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Resources: []engine.Resource{{Name: name, PublicName: strings.ToLower(name) + "s", Table: "items", Fields: []string{"id"}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,14 +46,14 @@ func TestTwoServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest("POST", "/", strings.NewReader(`{"query":"{books{count_rows} products{count_rows}}"}`))
+	r := httptest.NewRequest("POST", "/", strings.NewReader(`{"query":"{books{countRows} products{countRows}}"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	var body struct {
 		Data map[string][]map[string]string
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Data["books"][0]["count_rows"] != "1" || body.Data["products"][0]["count_rows"] != "1" {
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Data["books"][0]["countRows"] != "1" || body.Data["products"][0]["countRows"] != "1" {
 		t.Fatal(w.Code, w.Body.String(), err)
 	}
 }

@@ -68,7 +68,7 @@ func TestGraphiQLWebSocket(t *testing.T) {
 		t.Fatal(got)
 	}
 	send("complete", "live", "")
-	send("subscribe", "live", "{products{count_rows}}")
+	send("subscribe", "live", "{products{countRows}}")
 	receive("next", "live")
 	receive("complete", "live")
 	send("subscribe", "bad", "{products{unknown_field}}")

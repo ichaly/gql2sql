@@ -61,25 +61,25 @@ func TestTableCompiler(t *testing.T) {
 			}, OnError: func(_ context.Context, err error) { t.Log(err) }}
 			e := setup(t, db, tc.dialect, &cfg)
 			counter := &counting{Runner: db}
-			const report = `query Report($last:ID!){products(distinct:[country_code],where:{id:{lteq:$last}},order_by:{count_id:desc}){country:country_code count_id avg_price} countries(limit:1){name first:products(limit:1,order_by:{id:desc}){id} other:products(limit:2,order_by:{id:asc}){id country{name}}}}`
+			const report = `query Report($last:ID!){products(distinct:[countryCode],where:{id:{lte:$last}},orderBy:{countId:desc}){country:countryCode countId avgPrice} countries(limit:1){name first:products(limit:1,orderBy:{id:desc}){id} other:products(limit:2,orderBy:{id:asc}){id country{name}}}}`
 			data := success(t, e.ExecuteOn(t.Context(), counter, report, "Report", map[string]any{"last": "100"}))
 			if counter.queries.Load() != 1 {
 				t.Fatalf("expected one SQL statement for both roots and their relations, got %d", counter.queries.Load())
 			}
 			groups := data["products"].([]any)
 			first := groups[0].(map[string]any)
-			if len(groups) != 2 || first["country"] != "US" || first["count_id"] != "3" {
+			if len(groups) != 2 || first["country"] != "US" || first["countId"] != "3" {
 				t.Fatal(groups)
 			}
 			var avg float64
-			if _, err := fmt.Sscan(first["avg_price"].(string), &avg); err != nil || avg != 20 {
+			if _, err := fmt.Sscan(first["avgPrice"].(string), &avg); err != nil || avg != 20 {
 				t.Fatal(first)
 			}
 			parent := data["countries"].([]any)[0].(map[string]any)
 			if parent["first"].([]any)[0].(map[string]any)["id"] != "101" || len(parent["other"].([]any)) != 2 {
 				t.Fatal(parent)
 			}
-			related := success(t, e.ExecuteOn(t.Context(), counter, `{products(where:{country:{name:{eq:"CN"}}},order_by:{id:asc}){id} countries(where:{products:{price:{gte:100}}}){name}}`, "", nil))
+			related := success(t, e.ExecuteOn(t.Context(), counter, `{products(where:{country:{name:{eq:"CN"}}},orderBy:{id:asc}){id} countries(where:{products:{price:{gte:100}}}){name}}`, "", nil))
 			if fmt.Sprint(related["products"]) != "[map[id:1] map[id:101]]" || len(related["countries"].([]any)) != 0 || counter.queries.Load() != 2 {
 				t.Fatal(related)
 			}
@@ -87,26 +87,26 @@ func TestTableCompiler(t *testing.T) {
 			numberCfg := cfg
 			numberCfg.NumericScalars, numberCfg.DefaultLimit = true, 2
 			numberEngine := setup(t, db, tc.dialect, &numberCfg)
-			numberDoc := `{products(distinct:[country_code],where:{id:{and:{greater_or_equals:1,not:{eq:100}},or:[{lt:3},{gte:101}]}},order_by:{price:desc}){id country_code country{name}} total:products{count_rows} countries{name}}`
+			numberDoc := `{products(distinct:[countryCode],where:{id:{and:{gte:1,not:{eq:100}},or:[{lt:3},{gte:101}]}},orderBy:{price:desc}){id countryCode country{name}} total:products{countRows} countries{name}}`
 			page := success(t, numberEngine.ExecuteOn(t.Context(), counter, numberDoc, "", nil))
 			result, err := json.Marshal(page)
-			if err != nil || string(result) != `{"countries":[{"name":"CN"},{"name":"US"}],"products":[{"country":{"name":"CN"},"country_code":"CN","id":101},{"country":{"name":"US"},"country_code":"US","id":2}],"total":[{"count_rows":5}]}` || counter.queries.Load() != 1 {
+			if err != nil || string(result) != `{"countries":[{"name":"CN"},{"name":"US"}],"products":[{"country":{"name":"CN"},"countryCode":"CN","id":101},{"country":{"name":"US"},"countryCode":"US","id":2}],"total":[{"countRows":5}]}` || counter.queries.Load() != 1 {
 				t.Fatal(string(result), counter.queries.Load(), err)
 			}
-			exact := success(t, numberEngine.Execute(t.Context(), `{products(where:{exact_total:{eq:1.25}}){exact_total}}`, "", nil))
+			exact := success(t, numberEngine.Execute(t.Context(), `{products(where:{exactTotal:{eq:1.25}}){exactTotal}}`, "", nil))
 			result, err = json.Marshal(exact)
-			if err != nil || string(result) != `{"products":[{"exact_total":1.25}]}` {
+			if err != nil || string(result) != `{"products":[{"exactTotal":1.25}]}` {
 				t.Fatal(string(result), err)
 			}
-			singleDoc := `mutation {products_by_id(id:101,update:{price:80}){id price} missing:products_by_id(id:499,update:{price:1}){id}}`
+			singleDoc := `mutation {products(id:101,update:{price:80}){id price} missing:products(id:499,update:{price:1}){id}}`
 			single := success(t, numberEngine.Execute(t.Context(), singleDoc, "", nil))
 			result, err = json.Marshal(single)
-			if err != nil || string(result) != `{"missing":null,"products_by_id":{"id":101,"price":80}}` {
+			if err != nil || string(result) != `{"missing":[],"products":[{"id":101,"price":80}]}` {
 				t.Fatal(string(result), err)
 			}
 			jsonValue := map[string]any{"ids": []any{json.Number("9007199254740993"), "1", nil}, "visible": false}
-			success(t, numberEngine.Execute(t.Context(), `mutation Update($v:JSON!){products_by_id(id:1,update:{payload:$v}){payload}}`, "Update", map[string]any{"v": jsonValue}))
-			for _, query := range []string{`{products(where:{id:{eq:1}}){payload}}`, `{products(where:{payload:{is_null:false}}){payload} countries(limit:1){products(limit:1){payload}}}`} {
+			success(t, numberEngine.Execute(t.Context(), `mutation Update($v:JSON!){products(id:1,update:{payload:$v}){payload}}`, "Update", map[string]any{"v": jsonValue}))
+			for _, query := range []string{`{products(where:{id:{eq:1}}){payload}}`, `{products(where:{payload:{isNull:false}}){payload} countries(limit:1){products(limit:1){payload}}}`} {
 				counter.queries.Store(0)
 				data := success(t, numberEngine.ExecuteOn(t.Context(), counter, query, "", nil))
 				body, err := json.Marshal(data["products"].([]any)[0].(map[string]any)["payload"])
@@ -120,12 +120,12 @@ func TestTableCompiler(t *testing.T) {
 					t.Fatal(string(body), got, err)
 				}
 			}
-			inline := success(t, numberEngine.Execute(t.Context(), `mutation {products_by_id(id:1,update:{payload:["42",{ok:true},null]}){payload}}`, "", nil))
+			inline := success(t, numberEngine.Execute(t.Context(), `mutation {products(id:1,update:{payload:["42",{ok:true},null]}){payload}}`, "", nil))
 			body, err := json.Marshal(inline)
-			if err != nil || string(body) != `{"products_by_id":{"payload":["42",{"ok":true},null]}}` {
+			if err != nil || string(body) != `{"products":[{"payload":["42",{"ok":true},null]}]}` {
 				t.Fatal(string(body), err)
 			}
-			shapes := success(t, numberEngine.Execute(t.Context(), `{__type(name:"Product"){fields{name type{name ofType{name}}}} __schema{queryType{fields{name args{name defaultValue}}}}}`, "", nil))
+			shapes := success(t, numberEngine.Execute(t.Context(), `{__type(name:"Products"){fields{name type{name ofType{name}}}} __schema{queryType{fields{name args{name defaultValue}}}}}`, "", nil))
 			published := false
 			for _, entry := range shapes["__type"].(map[string]any)["fields"].([]any) {
 				field := entry.(map[string]any)
@@ -145,11 +145,11 @@ func TestTableCompiler(t *testing.T) {
 			}
 			denyJoin = false
 			denyPrice = true
-			if r := e.ExecuteOn(t.Context(), counter, `{products(order_by:{avg_price:desc}){count_id}}`, "", nil); len(r.Errors) == 0 || counter.queries.Load() != 0 {
+			if r := e.ExecuteOn(t.Context(), counter, `{products(orderBy:{avgPrice:desc}){countId}}`, "", nil); len(r.Errors) == 0 || counter.queries.Load() != 0 {
 				t.Fatal(r)
 			}
 			denyPrice = false
-			for _, doc := range []string{`{products{unknown}}`, `{products(distinct:[country_code]){price count_id}}`, `{products(where:{price:{unknown:1}}){id}}`} {
+			for _, doc := range []string{`{products{unknown}}`, `{products(distinct:[countryCode]){price countId}}`, `{products(where:{price:{unknown:1}}){id}}`} {
 				if len(e.ExecuteOn(t.Context(), counter, doc, "", nil).Errors) == 0 {
 					t.Fatalf("accepted %s", doc)
 				}
@@ -183,13 +183,13 @@ func TestTableCompiler(t *testing.T) {
 				}
 			}
 			for parent, expected := range map[string][]string{
-				"Product":        {"country_code", "count_id", "avg_price", "country"},
-				"ProductWhere":   {"id", "country", "and", "or", "not"},
-				"IDComparison":   {"lteq", "in"},
-				"ProductOrderBy": {"count_id", "price"}, "ProductDistinct": {"country_code"},
-				"Query.products":    {"where", "distinct", "order_by", "limit", "after", "offset"},
+				"Products":        {"countryCode", "countId", "avgPrice", "country"},
+				"ProductsWhere":   {"id", "country", "and", "or", "not"},
+				"IDComparison":    {"lte", "in"},
+				"ProductsOrderBy": {"countId", "price"}, "ProductsDistinct": {"countryCode"},
+				"Query.products":    {"where", "distinct", "orderBy", "limit", "after", "offset"},
 				"Mutation.products": {"insert", "update", "upsert", "delete", "where"},
-				"Subscription":      {"products", "products_by_id"},
+				"Subscription":      {"products"},
 			} {
 				for _, name := range expected {
 					if !slices.Contains(docs[parent], name) {
@@ -197,12 +197,12 @@ func TestTableCompiler(t *testing.T) {
 					}
 				}
 			}
-			unknown := e.ExecuteOn(t.Context(), counter, `query Filter($w:ProductWhere!){products(where:$w){id}}`, "Filter", map[string]any{"w": map[string]any{"hidden": 1}})
+			unknown := e.ExecuteOn(t.Context(), counter, `query Filter($w:ProductsWhere!){products(where:$w){id}}`, "Filter", map[string]any{"w": map[string]any{"hidden": 1}})
 			if len(unknown.Errors) == 0 || counter.queries.Load() != 0 {
 				t.Fatal("undocumented variable field was accepted or caused SQL")
 			}
 			run := func(doc string) []any { return success(t, e.Execute(t.Context(), doc, "", nil))["products"].([]any) }
-			add := run(`mutation{products(insert:{id:110,country_code:"CA",price:25}){id price}}`)
+			add := run(`mutation{products(insert:{id:110,countryCode:"CA",price:25}){id price}}`)
 			if len(add) != 1 || add[0].(map[string]any)["id"] != "110" {
 				t.Fatal(add)
 			}
@@ -226,44 +226,44 @@ func TestTableCompiler(t *testing.T) {
 			if err := tx.Commit(); err != nil {
 				t.Fatal(err)
 			}
-			cleared := run(`mutation{products(update:{price:null},where:{id:{eq:110}}){price country_code}}`)
-			if cleared[0].(map[string]any)["price"] != nil || cleared[0].(map[string]any)["country_code"] != "CA" {
+			cleared := run(`mutation{products(update:{price:null},where:{id:{eq:110}}){price countryCode}}`)
+			if cleared[0].(map[string]any)["price"] != nil || cleared[0].(map[string]any)["countryCode"] != "CA" {
 				t.Fatal(cleared)
 			}
-			up := run(`mutation{products(upsert:{id:110,country_code:"CA",price:11}){price}}`)
+			up := run(`mutation{products(upsert:{id:110,countryCode:"CA",price:11}){price}}`)
 			if len(up) != 1 || up[0].(map[string]any)["price"] != 11 {
 				t.Fatal(up)
 			}
-			nulled := success(t, e.Execute(t.Context(), `mutation Clear($patch:ProductPatch!){products(update:$patch,where:{id:{eq:110}}){price country_code}}`, "Clear", map[string]any{"patch": map[string]any{"price": nil}}))["products"].([]any)
-			if row := nulled[0].(map[string]any); row["price"] != nil || row["country_code"] != "CA" {
+			nulled := success(t, e.Execute(t.Context(), `mutation Clear($patch:ProductsPatch!){products(update:$patch,where:{id:{eq:110}}){price countryCode}}`, "Clear", map[string]any{"patch": map[string]any{"price": nil}}))["products"].([]any)
+			if row := nulled[0].(map[string]any); row["price"] != nil || row["countryCode"] != "CA" {
 				t.Fatal(nulled)
 			}
-			if r := e.Execute(t.Context(), `mutation{a:products(update:{price:99},where:{id:{eq:110}}){id} b:products(insert:{id:110,country_code:"CA"}){id}}`, "", nil); len(r.Errors) == 0 {
+			if r := e.Execute(t.Context(), `mutation{a:products(update:{price:99},where:{id:{eq:110}}){id} b:products(insert:{id:110,countryCode:"CA"}){id}}`, "", nil); len(r.Errors) == 0 {
 				t.Fatal("expected rollback")
 			}
 			prev := run(`mutation{products(delete:true,where:{id:{eq:110}}){id price}}`)
 			if len(prev) != 1 || prev[0].(map[string]any)["price"] != nil {
 				t.Fatal(prev)
 			}
-			bulk := run(`mutation{products(insert:[{id:120,country_code:"GB"},{id:121,country_code:"GB"}]){id}}`)
+			bulk := run(`mutation{products(insert:[{id:120,countryCode:"GB"},{id:121,countryCode:"GB"}]){id}}`)
 			if len(bulk) != 2 {
 				t.Fatal(bulk)
 			}
-			if r := e.Execute(t.Context(), `mutation{products(insert:[{id:122,country_code:"GB"},{id:120,country_code:"GB"}]){id}}`, "", nil); len(r.Errors) == 0 {
+			if r := e.Execute(t.Context(), `mutation{products(insert:[{id:122,countryCode:"GB"},{id:120,countryCode:"GB"}]){id}}`, "", nil); len(r.Errors) == 0 {
 				t.Fatal("duplicate key should roll back the whole batch")
 			}
-			if got := success(t, e.Execute(t.Context(), `{products_by_id(id:122){id}}`, "", nil)); got["products_by_id"] != nil {
+			if got := success(t, e.Execute(t.Context(), `{products(id:122){id}}`, "", nil)); len(got["products"].([]any)) != 0 {
 				t.Fatal(got)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			sub, err := e.Subscribe(ctx, `subscription{products_by_id(id:1){country_code}}`, "", nil)
+			sub, err := e.Subscribe(ctx, `subscription{products(id:1){countryCode}}`, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			select {
 			case snap := <-sub:
-				if !reflect.DeepEqual(success(t, snap)["products_by_id"], map[string]any{"country_code": "CN"}) {
+				if !reflect.DeepEqual(success(t, snap)["products"], []any{map[string]any{"countryCode": "CN"}}) {
 					t.Fatal(snap)
 				}
 			case <-time.After(2 * time.Second):
@@ -314,12 +314,12 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 	if string(b) != want || counter.queries.Load() != 1 {
 		t.Fatalf("data %s, queries %d", b, counter.queries.Load())
 	}
-	updated := success(t, e.Execute(ctx, `mutation{lines_by_id(id:1,update:{shipping:4.75}){shipping}}`, "", nil))
+	updated := success(t, e.Execute(ctx, `mutation{lines(id:1,update:{shipping:4.75}){shipping}}`, "", nil))
 	value, err := json.Marshal(updated)
-	if err != nil || string(value) != `{"lines_by_id":{"shipping":4.75}}` {
+	if err != nil || string(value) != `{"lines":[{"shipping":4.75}]}` {
 		t.Fatal(updated, err)
 	}
-	for _, doc := range []string{`{offers_by_id(id:1){label}}`, `{offers(after:"1"){label}}`, `mutation{offers(delete:true){label}}`} {
+	for _, doc := range []string{`{offers(id:1){label}}`, `{offers(after:"1"){label}}`, `mutation{offers(delete:true){label}}`} {
 		if len(e.Execute(ctx, doc, "", nil).Errors) == 0 {
 			t.Fatal(doc)
 		}

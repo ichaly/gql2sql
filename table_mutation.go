@@ -32,26 +32,34 @@ func (my *tableSchema) mutation(e *Engine) *gql.Field {
 	if create {
 		row := gql.InputObjectConfigFieldMap{}
 		for _, f := range m.Writable {
-			var typ gql.Input = m.types[f]
+			name, typ := my.writeInput(f, true)
 			if c := m.columns[f]; c.Required && !c.Default {
 				typ = required(typ)
 			}
-			row[f] = &gql.InputObjectFieldConfig{Type: typ, Description: "写入 " + f + "。"}
+			row[name] = &gql.InputObjectFieldConfig{Type: typ, Description: "写入 " + f + "。"}
 		}
 		if m.types[m.key] != nil {
 			var typ gql.Input = gql.ID
 			if !canGenerateKey {
 				typ = required(typ)
 			}
-			row[m.key] = &gql.InputObjectFieldConfig{Type: typ, Description: "新记录的主键。标为可选时可由数据库生成，批量插入须逐行提供。"}
+			row[my.names[m.key]] = &gql.InputObjectFieldConfig{Type: typ, Description: "新记录的主键。标为可选时可由数据库生成，批量插入须逐行提供。"}
 		}
 		if len(row) > 0 {
-			typ := gql.NewInputObject(gql.InputObjectConfig{Name: m.Name + "InsertRow", Description: "新增记录。租户及行策略的固定值由服务端填写。", Fields: row})
+			typ := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "InsertRow", Description: "新增记录。租户及行策略的固定值由服务端填写。", Fields: row})
+			my.insert = typ
 			args["insert"] = inputArg(gql.NewList(required(typ)), "新增一条或多条记录并返回可见结果。批量插入须统一提供列并为每行提供主键，以便三库均能精确回读。")
 			if update && m.types[m.key] != nil {
 				upsertFields := maps.Clone(row)
-				upsertFields[m.key] = &gql.InputObjectFieldConfig{Type: required(gql.ID), Description: "冲突目标，必须显式提供主键。"}
-				upsert := gql.NewInputObject(gql.InputObjectConfig{Name: m.Name + "UpsertRow", Description: "按主键写入一条记录。", Fields: upsertFields})
+				for _, f := range my.writeKeys {
+					name, typ := my.writeInput(f, false)
+					if _, mandatory := row[name].Type.(*gql.NonNull); mandatory {
+						typ = required(typ)
+					}
+					upsertFields[name] = &gql.InputObjectFieldConfig{Type: typ, Description: "绑定可见的关联记录。"}
+				}
+				upsertFields[my.names[m.key]] = &gql.InputObjectFieldConfig{Type: required(gql.ID), Description: "冲突目标，必须显式提供主键。"}
+				upsert := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "UpsertRow", Description: "按主键写入一条记录。", Fields: upsertFields})
 				args["upsert"] = inputArg(upsert, "按显式主键新增或更新记录，需要同时拥有创建和更新权限。")
 			}
 		}
@@ -59,9 +67,19 @@ func (my *tableSchema) mutation(e *Engine) *gql.Field {
 	if update {
 		fields := gql.InputObjectConfigFieldMap{}
 		for _, f := range m.Writable {
-			fields[f] = &gql.InputObjectFieldConfig{Type: m.types[f], Description: "指定 " + f + " 的新值。"}
+			name, typ := my.writeInput(f, false)
+			fields[name] = &gql.InputObjectFieldConfig{Type: typ, Description: "指定 " + f + " 的新值。"}
 		}
-		args["update"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: m.Name + "Patch", Description: "只更新提供的列。可空列可显式传 null 清空。", Fields: fields}), "修改符合 where 的行；返回修改后可读的行。")
+		patch := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Patch", Description: "只更新提供的列。可空列可显式传 null 清空。", Fields: fields})
+		args["update"] = inputArg(patch, "修改匹配记录并返回可读结果。")
+		if m.types[m.key] != nil {
+			change := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Change", Fields: gql.InputObjectConfigFieldMap{
+				"id":    {Type: required(gql.ID), Description: "待更新的记录主键。"},
+				"patch": {Type: required(patch), Description: "当前记录需要更新的列。"},
+			}})
+			args["changes"] = inputArg(gql.NewList(required(change)), "按主键批量设置不同的值，最多 200 项。重复或不可用的主键使整批失败。")
+		}
+
 	}
 	if m.Delete && m.allows("delete") {
 		args["delete"] = inputArg(gql.Boolean, "传 true 删除符合 where 的行；返回删除前可读的快照。")
@@ -70,31 +88,13 @@ func (my *tableSchema) mutation(e *Engine) *gql.Field {
 		return nil
 	}
 	if args["update"] != nil || args["delete"] != nil {
-		args["where"] = inputArg(my.where, "更新、删除时必须提供有效过滤条件。")
+		args["where"] = inputArg(my.where, "更新、删除时与 id 二选一。")
+		if m.types[m.key] != nil {
+			args["id"] = inputArg(gql.ID, "按主键更新或删除，与 where 二选一。")
+		}
 	}
 	return &gql.Field{Type: required(gql.NewList(required(my.row))), Args: args, Description: "选择一种写操作并返回可读行，支持选择普通字段和关联。多个 mutation 根字段按文档顺序执行，失败一起回滚。", Resolve: func(p gql.ResolveParams) (any, error) {
 		return my.writeTable(e, p)
-	}}
-}
-
-func (my *tableSchema) mutationByID(e *Engine, collection *gql.Field) *gql.Field {
-	if collection.Args["where"] == nil || my.model.types[my.model.key] == nil {
-		return nil
-	}
-	args := gql.FieldConfigArgument{"id": inputArg(required(gql.ID), "目标记录的主键。")}
-	for _, action := range []string{"update", "delete"} {
-		if opt := collection.Args[action]; opt != nil {
-			args[action] = opt
-		}
-	}
-	return &gql.Field{Type: my.row, Args: args, Description: "按主键更新或删除一条记录，返回可读对象；无匹配记录时返回 null。", Resolve: func(p gql.ResolveParams) (any, error) {
-		p.Args = maps.Clone(p.Args)
-		p.Args["where"] = map[string]any{my.model.key: map[string]any{"eq": p.Args["id"]}}
-		rows, err := my.writeTable(e, p)
-		if err != nil || len(rows) == 0 {
-			return nil, err
-		}
-		return rows[0], nil
 	}}
 }
 
@@ -102,7 +102,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 	m := my.model
 	runner := p.Context.Value(executionKey{}).(execution).runner
 	var op string
-	for _, key := range []string{"insert", "upsert", "update", "delete"} {
+	for _, key := range []string{"insert", "upsert", "update", "changes", "delete"} {
 		if _, ok := p.Args[key]; ok {
 			if op != "" {
 				return nil, errors.New("choose exactly one mutation operation")
@@ -114,8 +114,18 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		return nil, errors.New("choose exactly one mutation operation")
 	}
 	filter, hasWhere := p.Args["where"].(map[string]any)
+	if err := checkID(p.Info, p.Args, true); err != nil {
+		return nil, err
+	}
+	if id := p.Args["id"]; id != nil {
+		filter = map[string]any{my.names[m.key]: map[string]any{"eq": id}}
+		hasWhere = true
+	}
 	if (op == "update" || op == "delete") != hasWhere {
 		return nil, errors.New("where is required only for update and delete")
+	}
+	if op == "changes" {
+		return my.changeBatch(e, p, runner)
 	}
 	var ids []any
 	if op == "insert" || op == "upsert" {
@@ -124,7 +134,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 			items = []any{p.Args[op]}
 		}
 		var err error
-		ids, err = my.insertRows(e, p.Context, runner, items, op == "upsert")
+		ids, err = my.insertRows(e, p.Context, runner, items, op == "upsert", 0)
 		if err != nil {
 			return nil, err
 		}
@@ -133,6 +143,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 			return nil, errors.New("delete must be true")
 		}
 		patch, _ := p.Args["update"].(map[string]any)
+		patch = my.inputRow(patch)
 		if op == "update" && len(patch) == 0 {
 			return nil, errors.New("empty update")
 		}
@@ -148,13 +159,23 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		if err != nil {
 			return nil, err
 		}
+		if op == "update" && len(my.selfKeys) > 0 {
+			if _, err := my.dependencies(e, p.Context, runner, []map[string]any{patch}); err != nil {
+				return nil, err
+			}
+		}
+		if op == "update" && len(my.writeKeys) > 0 {
+			if err := my.bindRows(e, p.Context, runner, []map[string]any{patch}, 0); err != nil {
+				return nil, err
+			}
+		}
 		s.conditions = []string{cond}
 		s.restrict(g.Match)
 		if data, used, err := my.directChange(e, p, runner, op, patch, g, filter); used || err != nil {
 			return data, err
 		}
 		if op == "update" && len(filter) == 1 {
-			if k, ok := filter[m.key].(map[string]any); ok && len(k) == 1 && k["eq"] != nil {
+			if k, ok := filter[my.names[m.key]].(map[string]any); ok && len(k) == 1 && k["eq"] != nil {
 				ids := []any{k["eq"]}
 				if err := my.changeRows(p.Context, e, runner, op, patch, ids, g); err != nil {
 					return nil, err
@@ -275,18 +296,30 @@ func (my *tableSchema) returnRows(e *Engine, p gql.ResolveParams, r Runner, ids 
 	return b.values[0].([]map[string]any), nil
 }
 
+func (my *tableSchema) validatePatch(rows []map[string]any, g Grant) error {
+	for _, patch := range rows {
+		for f := range patch {
+			if _, scoped := g.Match[f]; scoped {
+				return fmt.Errorf("cannot assign scoped field %s", f)
+			}
+			if !slices.Contains(my.model.Writable, f) {
+				return fmt.Errorf("field %s is not writable", f)
+			}
+			if patch[f] == nil && my.model.columns[f].Required {
+				return fmt.Errorf("field %s cannot be null", f)
+			}
+		}
+	}
+	return nil
+}
+
 func (my *tableSchema) assign(s *statement, patch map[string]any, g Grant) (string, error) {
+	if err := my.validatePatch([]map[string]any{patch}, g); err != nil {
+		return "", err
+	}
+
 	var sets []string
 	for _, f := range slices.Sorted(maps.Keys(patch)) {
-		if _, scoped := g.Match[f]; scoped {
-			return "", fmt.Errorf("cannot assign scoped field %s", f)
-		}
-		if !slices.Contains(my.model.Writable, f) {
-			return "", fmt.Errorf("field %s is not writable", f)
-		}
-		if patch[f] == nil && my.model.columns[f].Required {
-			return "", fmt.Errorf("field %s cannot be null", f)
-		}
 		sets = append(sets, s.dialect.Quote(f)+"="+s.bind(patch[f]))
 	}
 	return strings.Join(sets, ","), nil
@@ -299,7 +332,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		return nil, false, nil
 	}
 	m := my.model
-	selected := selectedFields(p.Info)
+	selected := my.selected(p.Info)
 	delete(selected, "__typename")
 	keys := slices.Sorted(maps.Keys(selected))
 	for _, f := range keys {
@@ -348,20 +381,23 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 
 // Re-identify bulk inserts by supplied keys, including on databases whose
 // driver only returns the first generated ID. Never infer consecutive IDs.
-func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, items []any, upsert bool) ([]any, error) {
+func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, items []any, upsert bool, depth int) ([]any, error) {
 	if len(items) == 0 {
 		return nil, errors.New("empty insert input")
 	}
 	m := my.model
 	var cols, tuples []string
-	var ids []any
+	ids := make([]any, len(items))
 	s := statement{dialect: e.dialect}
 	q := s.dialect.Quote
-	for _, item := range items {
+	rows := make([]map[string]any, len(items))
+	presets := make([]map[string]any, len(items))
+	for i, item := range items {
 		input, ok := item.(map[string]any)
 		if !ok {
 			return nil, errors.New("expected an input object")
 		}
+		input = my.inputRow(input)
 		if input[m.key] == nil && len(items) > 1 {
 			return nil, errors.New("each bulk insert row requires an explicit primary key")
 		}
@@ -370,20 +406,40 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, item
 		if err != nil {
 			return nil, err
 		}
-		row := maps.Clone(input)
-		for k, v := range g.Match {
-			if _, ok := row[k]; ok {
+		for k := range g.Match {
+			if _, ok := input[k]; ok {
 				return nil, fmt.Errorf("cannot assign scoped field %s", k)
 			}
-			row[k] = v
 		}
-		if upsert {
-			existing, err := my.updateExisting(e, ctx, r, input)
-			if err != nil || len(existing) > 0 {
-				return existing, err
-			}
+		presets[i] = g.Match
+		rows[i] = input
+	}
+	var order []int
+	if len(my.selfKeys) > 0 {
+		var err error
+		order, err = my.dependencies(e, ctx, r, rows)
+		if err != nil {
+			return nil, err
 		}
-		keys = slices.Sorted(maps.Keys(row))
+	}
+	if err := my.bindRows(e, ctx, r, rows, depth); err != nil {
+		return nil, err
+	}
+	if upsert {
+		existing, err := my.updateExisting(e, ctx, r, rows[0])
+		if err != nil || len(existing) > 0 {
+			return existing, err
+		}
+	}
+	for i := range rows {
+		if order != nil {
+			i = order[i]
+		}
+		row := rows[i]
+		maps.Copy(row, presets[i])
+		ids[i] = row[m.key]
+
+		keys := slices.Sorted(maps.Keys(row))
 		if cols == nil {
 			cols = keys
 		} else if !slices.Equal(cols, keys) {
@@ -394,7 +450,6 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, item
 			params[i] = s.bind(row[f])
 		}
 		tuples = append(tuples, "("+strings.Join(params, ",")+")")
-		ids = append(ids, row[m.key])
 	}
 	for i, f := range cols {
 		cols[i] = q(f)

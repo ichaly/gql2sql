@@ -46,7 +46,8 @@ type PublicProducts { id: ID! name: String! }
 type News { id: ID! }
 type Feed { subject: Subject }
 union Subject = Products | Categories
-type Editor { field: String! control: String! writable: Boolean! }
+type CmsCollection { name: String! fields: [CmsField!]! }
+type CmsField { name: String! control: String! writable: Boolean! }
 type Query {
   products(id: ID, where: ProductsWhere, orderBy: [ProductsOrderBy!],
     limit: Int = 50, offset: Int, after: ID, distinct: [Group!], search: String): [Products!]!
@@ -56,7 +57,7 @@ type Query {
   news(id: ID): [News!]!
   feed: [Feed!]!
   bestProducts(min: Int!, options: JSON): [Products!]!
-  cms(resource: String!): [Editor!]!
+  cms: [CmsCollection!]!
 }
 input CategoriesInsert { id: ID! name: String! parentId: ID }
 input CategoriesLink { connect: ID insert: CategoriesInsert }

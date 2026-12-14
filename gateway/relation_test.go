@@ -122,7 +122,7 @@ func setup(t testing.TB, multi bool) *fixture {
 	f.remoteOrders = serve("orders", f.orders)
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
 	t.Cleanup(transport.CloseIdleConnections)
-	f.config = gateway.Config{Services: []gateway.Service{{Name: "orders", Local: f.orders}, {Name: "crm", URL: crm}}, Relations: map[string]string{"orders.Order.customer": "crm.Customer.id"}, Transport: transport, Token: func(ctx context.Context, service string, schema bool) (string, error) {
+	f.config = gateway.Config{Services: []gateway.Service{{Name: "orders", Local: f.orders}, {Name: "crm", URL: crm}}, Relations: map[string]string{"orders.Orders.customer": "crm.Customers.id"}, Transport: transport, Token: func(ctx context.Context, service string, schema bool) (string, error) {
 		user, _ := ctx.Value(subject{}).(string)
 		if schema {
 			user = "schema"
@@ -155,7 +155,7 @@ func TestJoinedAccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const query = `query Page($show:Boolean!){orders:orders{ id buyer:customer @include(if:$show){ ...Contact } }} fragment Contact on Customer {label:name}`
+			const query = `query Page($show:Boolean!){orders:orders{ id buyer:customer @include(if:$show){ ...Contact } }} fragment Contact on Customers {label:name}`
 			f.selects.Store(0)
 			got := request(t, h, "staff", query, map[string]any{"show": true})
 			if strings.Contains(got, "errors") || strings.Count(got, "Alice") < 2 || strings.Contains(got, "Bob") == multi || f.httpCalls.Load() != 1 || f.selects.Load() != 2 {
@@ -180,7 +180,7 @@ func TestJoinedAccess(t *testing.T) {
 					t.Fatal(got)
 				}
 			}
-			intro := `{__type(name:"Order"){fields{name}}}`
+			intro := `{__type(name:"Orders"){fields{name}}}`
 			if !strings.Contains(request(t, h, "staff", intro, nil), `"name":"customer"`) || strings.Contains(request(t, f.orders, "staff", intro, nil), `"name":"customer"`) {
 				t.Fatal("incorrect composed introspection")
 			}
@@ -230,7 +230,7 @@ func BenchmarkJoin(b *testing.B) {
 func TestRemoteChain(t *testing.T) {
 	f := setup(t, true)
 	f.config.Services[0] = gateway.Service{Name: "orders", URL: f.remoteOrders}
-	f.config.Relations["crm.Customer.purchase"] = "orders.Order.id"
+	f.config.Relations["crm.Customers.purchase"] = "orders.Orders.id"
 	h, err := gateway.Compose(t.Context(), f.config)
 	if err != nil {
 		t.Fatal(err)
@@ -244,9 +244,9 @@ func TestRemoteChain(t *testing.T) {
 	}
 	found := false
 	for _, typ := range full.Schema.Types {
-		if typ.Name == "Order" {
+		if typ.Name == "Orders" {
 			for _, field := range typ.Fields {
-				if field.Name == "customer" && field.Type.Name == "Customer" {
+				if field.Name == "customer" && field.Type.Name == "Customers" {
 					found = true
 				}
 			}
@@ -267,7 +267,7 @@ func TestRemoteChain(t *testing.T) {
 	for _, service := range []string{"orders", "crm"} {
 		cfg := f.config
 		cfg.Relations = maps.Clone(cfg.Relations)
-		cfg.Relations["orders.Order.customer"] = service + ".Customer.bad"
+		cfg.Relations["orders.Orders.customer"] = service + ".Customers.bad"
 		if _, err := gateway.Compose(t.Context(), cfg); err == nil {
 			t.Fatal("accepted missing target key")
 		}
@@ -283,7 +283,7 @@ func TestParallelJoin(t *testing.T) {
 	for i := range 10 {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			t.Parallel()
-			got := request(t, h, "staff", "{orders_by_id(id:1){customer{joinKey:name}}}", nil)
+			got := request(t, h, "staff", "{orders(id:1){customer{joinKey:name}}}", nil)
 			if !strings.Contains(got, `"joinKey":"Alice"`) {
 				t.Fatal(got)
 			}

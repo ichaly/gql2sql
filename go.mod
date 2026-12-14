@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/coder/websocket v1.8.14
+	github.com/ettle/strcase v0.2.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/gql-go/graphql v0.16.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7

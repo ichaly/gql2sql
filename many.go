@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"github.com/jinzhu/inflection"
 )
 
 // Many connects the primary keys of two resources through a local table.
@@ -195,11 +194,10 @@ func bindMany(p *model, r Many, tables map[string]*model, hidden map[string]map[
 	attach := func(src, dst *model, from, to End, set string) error {
 		field := from.Field
 		if field == "" {
-			name := inflection.Plural(dst.Name)
-			field = strings.ToLower(name[:1]) + name[1:]
+			field = dst.PublicName
 		}
 		ref, _ := strings.CutSuffix(field, "Key")
-		if !identifier.MatchString(field) || src.types[src.key] == nil || src.columns[field].Name != "" || src.links[field].target != nil || src.Loaders[field].Load != nil || src.References[ref] != "" || src.References[field] != "" || src.many[field].target != nil {
+		if !publicField(field) || src.types[src.key] == nil || src.columns[field].Name != "" || src.links[field].target != nil || src.Loaders[field].Load != nil || src.References[ref] != "" || src.References[field] != "" || src.many[field].target != nil {
 			return fmt.Errorf("%s.%s: conflicting collection name or hidden primary key; configure Many fields", src.Name, field)
 		}
 		if src.many == nil {

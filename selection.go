@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"errors"
 	gql "github.com/gql-go/graphql"
 	"github.com/gql-go/graphql/language/ast"
 )
@@ -121,4 +122,30 @@ func inputLiteral(v ast.Value, t gql.Input, vars map[string]any) (any, bool) {
 		return d.ParseLiteral(v), true
 	}
 	return nil, false
+}
+
+// Some coercion paths omit null arguments. A requested lookup must never
+// silently become an unbounded read or a predicate-based write.
+func checkID(info gql.ResolveInfo, args map[string]any, write bool) error {
+	for _, field := range info.FieldASTs {
+		for _, arg := range field.Arguments {
+			if arg.Name.Value != "id" {
+				continue
+			}
+			if args["id"] == nil {
+				return errors.New("id cannot be null or missing")
+			}
+			if !write && len(field.Arguments) != 1 {
+				return errors.New("id cannot be combined with other arguments")
+			}
+			if write {
+				for _, other := range field.Arguments {
+					if other.Name.Value == "where" {
+						return errors.New("id and where are mutually exclusive")
+					}
+				}
+			}
+		}
+	}
+	return nil
 }

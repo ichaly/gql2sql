@@ -171,14 +171,14 @@ func TestDialects(t *testing.T) {
 				t.Fatal(empty)
 			}
 
-			stats := success(t, e.Execute(ctx, "{summary:products(distinct:[name]){name count:count_rows sum_quantity}}", "", nil))
-			if groups := stats["summary"].([]any); len(groups) != 2 || groups[0].(map[string]any)["sum_quantity"] != "0" {
+			stats := success(t, e.Execute(ctx, "{summary:products(distinct:[name]){name count:countRows sumQuantity}}", "", nil))
+			if groups := stats["summary"].([]any); len(groups) != 2 || groups[0].(map[string]any)["sumQuantity"] != "0" {
 				t.Fatal(stats)
 			}
-			listing := `query {products{...Fields} totals:products{count_rows}} fragment Fields on Product{id name label}`
+			listing := `query {products{...Fields} totals:products{countRows}} fragment Fields on Products{id name label}`
 			r := success(t, e.Execute(ctx, listing, "", nil))
 			rows := r["products"].([]any)
-			if len(rows) != 2 || r["totals"].([]any)[0].(map[string]any)["count_rows"] != "2" || calls.Load() != 1 {
+			if len(rows) != 2 || r["totals"].([]any)[0].(map[string]any)["countRows"] != "2" || calls.Load() != 1 {
 				t.Fatalf("result=%v batches=%d", r, calls.Load())
 			}
 			id := rows[0].(map[string]any)["id"]
@@ -195,13 +195,13 @@ func TestDialects(t *testing.T) {
 				t.Fatal(err)
 			}
 			success(t, e.ExecuteOn(ctx, tx, del, "", map[string]any{"id": id}))
-			if success(t, e.ExecuteOn(ctx, tx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "1" {
+			if success(t, e.ExecuteOn(ctx, tx, "{totals:products{countRows}}", "", nil))["totals"].([]any)[0].(map[string]any)["countRows"] != "1" {
 				t.Fatal("read your writes")
 			}
 			if err := tx.Rollback(); err != nil {
 				t.Fatal(err)
 			}
-			if success(t, e.Execute(ctx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "2" {
+			if success(t, e.Execute(ctx, "{totals:products{countRows}}", "", nil))["totals"].([]any)[0].(map[string]any)["countRows"] != "2" {
 				t.Fatal("rollback")
 			}
 			success(t, e.Execute(ctx, `{__schema{queryType{name} mutationType{name}}}`, "", nil))

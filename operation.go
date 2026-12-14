@@ -2,6 +2,7 @@ package gql2sql
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	gql "github.com/gql-go/graphql"
@@ -139,4 +140,48 @@ func checkTokens(doc string) error {
 		}
 	}
 	return errors.New("too many tokens")
+}
+
+// gql-go rejects T! with a default and applies nullable defaults even to an
+// explicit null. For missing values its validator treats T = value as T!.
+// Copy only the affected branch, keeping cached documents request-independent.
+func variableDefaults(doc *ast.Document, vars map[string]any) *ast.Document {
+	out := doc
+	for i, def := range doc.Definitions {
+		op, ok := def.(*ast.OperationDefinition)
+		if !ok {
+			continue
+		}
+		next := op
+		for j, v := range op.VariableDefinitions {
+			if v.DefaultValue == nil {
+				continue
+			}
+			value, given := vars[v.Variable.Name.Value]
+			modified := *v
+			typ, required := v.Type.(*ast.NonNull)
+			_, null := v.DefaultValue.(*ast.NullValue)
+			switch {
+			case given && value == nil:
+				modified.DefaultValue = nil
+			case !given && required && !null:
+				modified.Type = typ.Type
+			default:
+				continue
+			}
+			if out == doc {
+				cp := *doc
+				cp.Definitions = slices.Clone(doc.Definitions)
+				out = &cp
+			}
+			if next == op {
+				cp := *op
+				cp.VariableDefinitions = slices.Clone(op.VariableDefinitions)
+				next = &cp
+				out.Definitions[i] = next
+			}
+			next.VariableDefinitions[j] = &modified
+		}
+	}
+	return out
 }

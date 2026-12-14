@@ -60,7 +60,7 @@ func TestWorkspaceComposition(t *testing.T) {
 	}
 	execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"0",document:{gateway:{services:["crm"]}}}){revision}}`, true)
 	execute(`mutation{publishEngineConfig(input:{module:"orders",expectedRevision:"1",sourceRevision:"1"}){revision}}`, true)
-	execute(`{customers{count_rows} orders{count_rows} engineConfig(module:"orders"){loadedRevision}}`, true)
+	execute(`{customers{countRows} orders{countRows} engineConfig(module:"orders"){loadedRevision}}`, true)
 	execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"2",document:{}}){revision} customers(delete:true,where:{id:{eq:1}}){__typename}}`, false)
 	if got := execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"0",document:{}}){revision}}`, false); !strings.Contains(got, "CONFIG_CONFLICT") {
 		t.Fatal(got)

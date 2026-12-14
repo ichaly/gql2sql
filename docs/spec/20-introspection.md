@@ -6,7 +6,7 @@
 
 ## I01 根类型与宿主自省文件 {#i01}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { __schema { queryType { name } mutationType { name } subscriptionType { name } } }
@@ -19,7 +19,7 @@
 
 ## I02 列表包装与参数 {#i02}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { __type(name: "Query") { fields { name args { name description } type { kind ofType { kind ofType { kind ofType { name } } } } } } }
@@ -32,7 +32,7 @@
 
 ## I03 输入白名单与指令 {#i03}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { __type(name: "ProductsWhere") { inputFields { name } } __schema { directives { name locations } } }
@@ -45,7 +45,7 @@
 
 ## I04 表前缀和公开字段映射 {#i04}
 
-三库 · 目标设计，待实现
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 本例把订单行物理表改名为 `sales.biz_shop_order_items`，无独立 schema 的库只使用表名部分。采用[前缀示例](01-naming.md)，复合键仍为 `order_id` 和 `line`。
 

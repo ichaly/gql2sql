@@ -6,7 +6,7 @@
 
 ## O01 动态多列排序 {#o01}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Sort($by: [ProductsOrderBy!]!) { products(orderBy: $by) { id } }
@@ -19,7 +19,7 @@ query Sort($by: [ProductsOrderBy!]!) { products(orderBy: $by) { id } }
 
 ## O02 关联列排序 {#o02}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(orderBy: {category: {name: asc}}) { id } }

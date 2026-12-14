@@ -18,7 +18,7 @@ type lockingDialect interface{ LockRows() string }
 func editableMany(ctx context.Context, db *sql.DB, d catalog.Dialect, p *model, r Many) error {
 	keys, ok := d.(catalog.UniqueKeys)
 	_, locks := d.(lockingDialect)
-	if !ok || !locks || !identifier.MatchString(r.Set) || strings.HasPrefix(r.Set, "__") {
+	if !ok || !locks || !publicField(r.Set) {
 		return errors.New("invalid membership mutation or unsupported dialect")
 	}
 	tenant := p.Tenant
@@ -69,15 +69,7 @@ func (my *Engine) setField(src *model, field string, c collection) *gql.Field {
 		}
 		ctx := p.Context
 		db := ctx.Value(executionKey{}).(execution).runner
-		parent, err := my.authorize(ctx, src, Access{Action: c.set, Custom: true, Fields: []string{src.key, field}, Filters: []string{src.key}, Inputs: []string{field}})
-		if err != nil {
-			return nil, err
-		}
-		target, err := my.authorize(ctx, c.target, Access{Action: "list", Fields: []string{c.target.key}, Reads: []string{c.target.key}, Filters: []string{c.target.key}})
-		if err != nil {
-			return nil, err
-		}
-		scope, err := my.membershipScope(ctx, c)
+		parent, target, scope, err := my.membershipGrants(ctx, src, field, c)
 		if err != nil {
 			return nil, err
 		}
@@ -204,4 +196,20 @@ func (my *Engine) lockedKeys(ctx context.Context, db Runner, table, column strin
 		out[fmt.Sprint(row[column])] = true
 	}
 	return out, nil
+}
+
+func (my *Engine) membershipGrants(ctx context.Context, src *model, field string, c collection) (Grant, Grant, map[string]any, error) {
+	parent, err := my.authorize(ctx, src, Access{Action: c.set, Custom: true, Fields: []string{src.key, field}, Filters: []string{src.key}, Inputs: []string{field}})
+	if err != nil {
+		return Grant{}, Grant{}, nil, err
+	}
+	target, err := my.targetGrant(ctx, c.target)
+	if err != nil {
+		return Grant{}, Grant{}, nil, err
+	}
+	scope, err := my.membershipScope(ctx, c)
+	if err != nil {
+		return Grant{}, Grant{}, nil, err
+	}
+	return parent, target, scope, nil
 }

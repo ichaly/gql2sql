@@ -6,7 +6,7 @@
 
 ## P01 页长和偏移 {#p01}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Page($n: Int!) { products(limit: $n, offset: 1) { id } }
@@ -19,7 +19,7 @@ query Page($n: Int!) { products(limit: $n, offset: 1) { id } }
 
 ## P02 主键续页 {#p02}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Next($last: ID!) { products(after: $last, limit: 2) { id } }
@@ -32,7 +32,7 @@ query Next($last: ID!) { products(after: $last, limit: 2) { id } }
 
 ## P03 复合排序的续读位置 {#p03}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(orderBy: {price: desc}, limit: 1) { id cursor } }
@@ -45,7 +45,7 @@ query Next($last: ID!) { products(after: $last, limit: 2) { id } }
 
 ## P04 嵌套独立翻页 {#p04}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { categories { id products(after: 1, limit: 1) { id } } }

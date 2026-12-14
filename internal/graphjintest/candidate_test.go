@@ -152,7 +152,7 @@ func (my *candidate) prepare(ctx context.Context, q string, vars json.RawMessage
 		}
 	}
 	if os.Getenv("GRAPHJIN_CASE_LANE") == "explicit" {
-		x, err := my.schema.explicit(q)
+		x, err := my.schema.explicit(q, v)
 		if err != nil {
 			return "", nil, err
 		}

@@ -67,7 +67,7 @@ func TestHTTPActionAndLive(t *testing.T) {
 	}
 	defer r.Body.Close()
 	body, _ := io.ReadAll(r.Body)
-	if r.StatusCode != 200 || !bytes.Contains(body, []byte(`"products":[{"__typename":"Product"}]`)) {
+	if r.StatusCode != 200 || !bytes.Contains(body, []byte(`"products":[{"__typename":"Products"}]`)) {
 		t.Fatal(r.StatusCode, string(body))
 	}
 	if len(receive()) != 1 {
@@ -77,7 +77,7 @@ func TestHTTPActionAndLive(t *testing.T) {
 	if len(result.Errors) == 0 {
 		t.Fatal("expected rollback")
 	}
-	if success(t, e.Execute(ctx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "1" {
+	if success(t, e.Execute(ctx, "{totals:products{countRows}}", "", nil))["totals"].([]any)[0].(map[string]any)["countRows"] != "1" {
 		t.Fatal("failed action committed")
 	}
 	cancel()
@@ -142,7 +142,7 @@ func TestConcurrentCacheAndFragments(t *testing.T) {
 	}
 	c.Revision = clock.Revision
 	e := setup(t, db, sqlite.Dialect{}, c)
-	const query = `query($show:Boolean!){products{...Names @include(if:$show) id}} fragment Names on Product{label:name second:name}`
+	const query = `query($show:Boolean!){products{...Names @include(if:$show) id}} fragment Names on Products{label:name second:name}`
 	var wg sync.WaitGroup
 	for i := range 12 {
 		wg.Add(1)
@@ -173,9 +173,9 @@ func TestScopedStats(t *testing.T) {
 		return engine.Grant{Tenant: "A", Match: map[string]any{"owner": "alice"}}, nil
 	}
 	e := setup(t, db, sqlite.Dialect{}, c)
-	r := success(t, e.Execute(t.Context(), "{summary:products(distinct:[name]){name count:count_rows sum_amount} products_by_id(id:2){name}}", "", nil))
+	r := success(t, e.Execute(t.Context(), "{summary:products(distinct:[name]){name count:countRows sumAmount} products(id:2){name}}", "", nil))
 	group := r["summary"].([]any)[0].(map[string]any)
-	if group["count"] != "2" || group["sum_amount"] != "9" || r["products_by_id"] != nil {
+	if group["count"] != "2" || group["sumAmount"] != "9" || len(r["products"].([]any)) != 0 {
 		t.Fatal(r)
 	}
 	if rows := success(t, e.Execute(t.Context(), "mutation{products(delete:true,where:{id:{eq:2}}){__typename}}", "", nil))["products"].([]any); len(rows) != 0 {
@@ -237,7 +237,7 @@ func TestAtomicMutation(t *testing.T) {
 	if len(r.Errors) == 0 || r.Data != nil {
 		t.Fatal(r)
 	}
-	if success(t, e.Execute(ctx, "{totals:products{count_rows}}", "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "0" {
+	if success(t, e.Execute(ctx, "{totals:products{countRows}}", "", nil))["totals"].([]any)[0].(map[string]any)["countRows"] != "0" {
 		t.Fatal("partial commit")
 	}
 }
@@ -262,8 +262,8 @@ func TestClockMoveRollbackAndRecovery(t *testing.T) {
 	ctxB := context.WithValue(t.Context(), identity{}, "B")
 	count := func(e *engine.Engine, ctx context.Context, want string) {
 		t.Helper()
-		r := success(t, e.Execute(ctx, "{totals:products{count_rows} products{id}}", "", nil))
-		if r["totals"].([]any)[0].(map[string]any)["count_rows"] != want {
+		r := success(t, e.Execute(ctx, "{totals:products{countRows} products{id}}", "", nil))
+		if r["totals"].([]any)[0].(map[string]any)["countRows"] != want {
 			t.Fatal(r, want)
 		}
 	}
@@ -309,7 +309,7 @@ func TestRegisteredDocumentsAndIntrospection(t *testing.T) {
 	}
 	c.Documents = nil
 	e = setup(t, db, sqlite.Dialect{}, c)
-	if len(e.Execute(t.Context(), "{totals:products{count_rows}}", "", nil).Errors) == 0 {
+	if len(e.Execute(t.Context(), "{totals:products{countRows}}", "", nil).Errors) == 0 {
 		t.Fatal("undocumented capability")
 	}
 }
@@ -321,14 +321,14 @@ func TestSQLiteIntegerPrecision(t *testing.T) {
 	c.Resources[0].Fields = append(c.Resources[0].Fields, "amount")
 	e := setup(t, db, sqlite.Dialect{}, c)
 	ctx := context.WithValue(t.Context(), identity{}, "A")
-	r := success(t, e.Execute(ctx, "{products_by_id(id:1){amount}}", "", nil))
-	if r["products_by_id"].(map[string]any)["amount"] != "9007199254740993" {
+	r := success(t, e.Execute(ctx, "{products(id:1){amount}}", "", nil))
+	if r["products"].([]any)[0].(map[string]any)["amount"] != "9007199254740993" {
 		t.Fatal(r)
 	}
 	c.NumericScalars = true
 	e = setup(t, db, sqlite.Dialect{}, c)
-	body, err := json.Marshal(success(t, e.Execute(ctx, "{products_by_id(id:1){amount}}", "", nil)))
-	if err != nil || string(body) != `{"products_by_id":{"amount":9007199254740993}}` {
+	body, err := json.Marshal(success(t, e.Execute(ctx, "{products(id:1){amount}}", "", nil)))
+	if err != nil || string(body) != `{"products":[{"amount":9007199254740993}]}` {
 		t.Fatal(string(body), err)
 	}
 
@@ -348,13 +348,13 @@ func TestRevisionFailureReadsThrough(t *testing.T) {
 	c.OnError = func(context.Context, error) { reports.Add(1) }
 	e := setup(t, db, sqlite.Dialect{}, c)
 	ctx := context.WithValue(t.Context(), identity{}, "A")
-	query := "{totals:products{count_rows}}"
-	if success(t, e.Execute(ctx, query, "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "0" {
+	query := "{totals:products{countRows}}"
+	if success(t, e.Execute(ctx, query, "", nil))["totals"].([]any)[0].(map[string]any)["countRows"] != "0" {
 		t.Fatal("initial count")
 	}
 	offline.Store(true)
 	exec(t, db, "INSERT INTO products VALUES(1,'A','external')")
-	if success(t, e.Execute(ctx, query, "", nil))["totals"].([]any)[0].(map[string]any)["count_rows"] != "1" || reports.Load() != 1 {
+	if success(t, e.Execute(ctx, query, "", nil))["totals"].([]any)[0].(map[string]any)["countRows"] != "1" || reports.Load() != 1 {
 		t.Fatal("stale fallback")
 	}
 }

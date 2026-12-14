@@ -23,43 +23,28 @@ var comparisons = []comparison{
 	{"neq", "<>", "不等于给定值，null 匹配非空列。"},
 	{"gt", ">", "大于给定值。"},
 	{"gte", ">=", "大于或等于给定值。"},
-	{"gteq", ">=", "大于或等于给定值。"},
 	{"lt", "<", "小于给定值。"},
 	{"lte", "<=", "小于或等于给定值。"},
-	{"lteq", "<=", "小于或等于给定值。"},
 	{"in", "IN", "匹配集合中的任意值。空集合不匹配任何行。"},
-	{"nin", "NOT IN", "排除集合中的值。空集合不排除任何行。"},
-	{"is_null", "IS NULL", "true 匹配空值，false 匹配非空值。"},
+	{"notIn", "NOT IN", "排除集合中的值。空集合不排除任何行。"},
+	{"isNull", "IS NULL", "true 匹配空值，false 匹配非空值。"},
 	{"contains", "LIKE", "匹配文字子串，百分号和下划线也按字面值处理。"},
 	{"like", "LIKE", "使用 SQL LIKE 模式匹配，% 表示任意长度，_ 表示一个字符。"},
-}
-
-// The long and short names are aliases of the same typed SQL comparison.
-var comparisonAliases = map[string][]string{
-	"eq": {"equals"}, "neq": {"not_equals", "notEquals"},
-	"lt": {"lesser_than", "lesserThan"}, "gt": {"greater_than", "greaterThan"},
-	"lte": {"lesser_or_equals", "lesserOrEquals"}, "gte": {"greater_or_equals", "greaterOrEquals"},
-	"nin": {"not_in", "notIn"},
 }
 
 func columnComparisons(t *gql.Scalar, text bool) []comparison {
 	ops := slices.DeleteFunc(slices.Clone(comparisons), func(op comparison) bool {
 		if t == jsonColumn {
-			return op.name != "is_null"
+			return op.name != "isNull"
 		}
 		switch op.name {
 		case "like", "contains":
 			return !text
-		case "gt", "gte", "gteq", "lt", "lte", "lteq":
+		case "gt", "gte", "lt", "lte":
 			return t == gql.Boolean
 		}
 		return false
 	})
-	for _, op := range ops {
-		for _, name := range comparisonAliases[op.name] {
-			ops = append(ops, comparison{name, op.sql, op.description})
-		}
-	}
 	return ops
 }
 
@@ -129,10 +114,11 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 				terms = append(terms, "EXISTS (SELECT 1 FROM "+catalog.TableSQL(my.dialect, rel.target.model.Table)+" "+child+" WHERE "+strings.Join(conditions, " AND ")+")")
 				continue
 			}
+			field = t.column(field)
 			ops, ok := t.comparisons[field]
 			filters, typed := value.(map[string]any)
 			if ok && value == nil {
-				filters, typed = map[string]any{"is_null": true}, true
+				filters, typed = map[string]any{"isNull": true}, true
 			}
 			if !ok || !typed || len(filters) == 0 {
 				return "", fmt.Errorf("invalid filter on %s", field)
@@ -186,13 +172,13 @@ func (my *tableCompiler) columnPredicate(column string, ops []comparison, filter
 		switch key {
 		case "contains":
 			expr += " LIKE " + my.bind("%"+strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(filters[key].(string))+"%") + " ESCAPE '!'"
-		case "is_null":
+		case "isNull":
 			if filters[key] == true {
 				expr += " IS NULL"
 			} else {
 				expr += " IS NOT NULL"
 			}
-		case "in", "nin", "notIn", "not_in":
+		case "in", "notIn":
 			items, ok := filters[key].([]any)
 			if !ok {
 				return "", errors.New("expected a list")

@@ -75,7 +75,7 @@ func TestCasbinPolicy(t *testing.T) {
  INSERT INTO orders VALUES(1,'A','alice',1,5),(2,'A','other',2,5),(3,'B','alice',2,5)`, engine.Resource{Name: "Order", Table: "orders", Tenant: "tenant", Fields: []string{"id", "amount"}, Writable: []string{"amount"}, Sums: []string{"amount"}, References: map[string]string{"customer": "customer_id"}})
 	crm := build("crm", `CREATE TABLE customers(id INTEGER PRIMARY KEY, tenant TEXT, name TEXT);
  INSERT INTO customers VALUES(1,'A','visible'),(2,'A','hidden')`, engine.Resource{Name: "Customer", Table: "customers", Tenant: "tenant", Fields: []string{"id", "name"}})
-	h, err := gateway.Compose(ctx, gateway.Config{Services: []gateway.Service{{Name: "orders", Local: orders}, {Name: "crm", Local: crm}}, Relations: map[string]string{"orders.Order.customer": "crm.Customer.id"}})
+	h, err := gateway.Compose(ctx, gateway.Config{Services: []gateway.Service{{Name: "orders", Local: orders}, {Name: "crm", Local: crm}}, Relations: map[string]string{"orders.Orders.customer": "crm.Customers.id"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,10 +101,10 @@ func TestCasbinPolicy(t *testing.T) {
 	allow("orders.Order.amount", "filter")
 	check("{orders(where:{amount:{eq:5}}){__typename}}", true)
 	check("{orders(where:{amount:{eq:5}}){amount}}", false)
-	check("{orders{sum_amount}}", false)
+	check("{orders{sumAmount}}", false)
 	check("mutation{orders(update:{amount:7},where:{id:{eq:1}}){__typename}}", false)
 	allow("orders.Order.amount", "aggregate")
-	check("{orders{sum_amount}}", true)
+	check("{orders{sumAmount}}", true)
 	allow("orders.Order.amount", "write")
 	check("mutation{orders(update:{amount:7},where:{id:{eq:1}}){__typename}}", true)
 	p, _ := c.Policy("orders")

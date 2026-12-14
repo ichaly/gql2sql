@@ -34,6 +34,7 @@ func (my *Engine) Subscribe(ctx context.Context, doc, name string, vars map[stri
 	default:
 		return nil, errors.New("subscription capacity reached")
 	}
+	parsed = variableDefaults(parsed, vars)
 	stream := make(chan *gql.Result)
 	ctx = context.WithValue(ctx, executionKey{}, execution{my.db, true})
 	go func() {

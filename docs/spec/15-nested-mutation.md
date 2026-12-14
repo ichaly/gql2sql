@@ -6,7 +6,7 @@
 
 ## N01 连接已有记录 {#n01}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(insert: {id: 4, name: "水", category: {connect: 7}}) { category { id } } }
@@ -19,7 +19,7 @@ mutation { products(insert: {id: 4, name: "水", category: {connect: 7}}) { cate
 
 ## N02 创建关联记录 {#n02}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(insert: {id: 4, name: "米", category: {insert: {id: 9, name: "粮食"}}}) { category { name } } }
@@ -32,7 +32,7 @@ mutation { products(insert: {id: 4, name: "米", category: {insert: {id: 9, name
 
 ## N03 递归写入 {#n03}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { categories(insert: [{id: 9, name: "茶类", parentId: 7}, {id: 10, name: "绿茶", parentId: 9}]) { id } }
@@ -45,7 +45,7 @@ mutation { categories(insert: [{id: 9, name: "茶类", parentId: 7}, {id: 10, na
 
 ## N04 修改关联 {#n04}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(id: 1, update: {category: {connect: 8}}) { category { name } } }

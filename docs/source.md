@@ -5,7 +5,7 @@
 ## 跟读一次查询
 
 ```sh
-go run ./examples -query '{ products(limit: 2) { name category { name } tags { name } } summary:products { count_rows sum_price } }'
+go run ./examples -query '{ products(limit: 2) { name category { name } tags { name } } summary:products { countRows sumPrice } }'
 ```
 
 1. [engine.go](../engine.go) 从数据库读取列、键、关系和资源配置。

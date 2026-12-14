@@ -91,7 +91,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 			field = ref.Column + "Ref"
 		}
 		if discovery != nil && discovery.TableRelationNames && counts[ref.Table] == 1 && my.columns[ref.Table].Name == "" && ref.Table != my.Table {
-			field = ref.Table
+			field = target.PublicName
 		}
 		if my.Joins[field].Column != "" || my.References[field] != "" {
 			continue
@@ -128,8 +128,8 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 			if len(keys) != len(refs) {
 				continue
 			}
-			field := target.Table
-			if counts[field] > 1 || my.columns[field].Name != "" || my.links[field].target != nil {
+			field := target.PublicName
+			if counts[target.Table] > 1 || my.columns[field].Name != "" || my.links[field].target != nil {
 				parts := make([]string, len(keys))
 				for i, key := range keys {
 					parts[i] = key.parent

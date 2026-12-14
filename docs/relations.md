@@ -1,6 +1,6 @@
 # 本地多对一关联
 
-以 `products.category_id → categories.id` 为例，两个表进入同一引擎后，单列物理外键可直接生成 `Product.category`。数据库拆分前没有建外键，也可以在自动发现的基础上补一条逻辑关联：
+以 `products.category_id → categories.id` 为例，两个表进入同一引擎后，单列物理外键可直接生成 `Products.category`。数据库拆分前没有建外键，也可以在自动发现的基础上补一条逻辑关联：
 
 ```go
 Discovery: &gql2sql.Discovery{Overrides: []gql2sql.Resource{{

@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	gitee.com/ichaly/gql2sql v0.0.0
 	github.com/dosco/graphjin/core/v3 v3.28.38
+	github.com/ettle/strcase v0.2.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/gql-go/graphql v0.16.0
 	github.com/jackc/pgx/v5 v5.13.0

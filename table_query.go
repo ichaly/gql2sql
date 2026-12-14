@@ -22,6 +22,7 @@ type querySlot struct {
 	list       bool
 }
 type tableProjection struct {
+	cursor   *pageCursor
 	slots    []querySlot
 	model    *model
 	selected map[string][]*ast.Field
@@ -58,7 +59,6 @@ func (my *Engine) readContext(ctx context.Context) context.Context {
 func (my *readBatch) resolve(t *tableSchema, p gql.ResolveParams) (any, error) {
 	c := my.compiler
 	before, probe, related := len(c.args), c.probe, c.related
-	_, single := p.Info.ReturnType.(*gql.Object)
 	root, err := c.selectRows(t, p, p.Args, 0, nil)
 	if err != nil {
 		c.args, c.probe, c.related = c.args[:before], probe, related
@@ -73,13 +73,6 @@ func (my *readBatch) resolve(t *tableSchema, p gql.ResolveParams) (any, error) {
 		}
 		if my.err != nil {
 			return nil, my.err
-		}
-		if single {
-			rows := my.values[i].([]map[string]any)
-			if len(rows) == 0 {
-				return nil, nil
-			}
-			return rows[0], nil
 		}
 		return my.values[i], nil
 	}, nil
@@ -246,7 +239,13 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	alias := "_t" + strconv.Itoa(depth)
 	q := my.dialect.Quote
 	col := func(f string) string { return catalog.ValueSQL(my.dialect, m.columns[f], alias+"."+q(f)) }
+	var sortLinks map[string][]string
 	expression := func(f string) string {
+		if len(sortLinks) > 0 {
+			if name, column, ok := strings.Cut(f, "."); ok {
+				return catalog.ValueSQL(my.dialect, t.relations[name].target.model.columns[column], "_sort_"+name+"."+q(column))
+			}
+		}
 		if x, ok := t.measures[f]; ok {
 			if x.column == "*" {
 				return "COUNT(*)"
@@ -255,7 +254,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 		return col(f)
 	}
-	selected := selectedFields(p.Info)
+	selected := t.selected(p.Info)
 	root.projection.selected = selected
 	groups := []string{}
 	if values, ok := args["distinct"].([]any); ok {
@@ -275,13 +274,32 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	orders := []string{}
 	directions := []string{}
 	addOrder := func(f, dir string) { orders = append(orders, f); directions = append(directions, dir) }
-	if list, ok := args["order_by"].([]any); ok {
+	if list, ok := args["orderBy"].([]any); ok {
 		for _, item := range list {
 			sort, ok := item.(map[string]any)
 			if !ok || len(sort) != 1 {
-				return root, errors.New("each order_by entry requires one field")
+				return root, errors.New("each orderBy entry requires one field")
 			}
-			for f, v := range sort {
+			for name, v := range sort {
+				f := t.column(name)
+				rel := t.relations[name]
+				if rel.target != nil {
+					columns, ok := v.(map[string]any)
+					if !ok || len(columns) != 1 || rel.list {
+						return root, errors.New("orderBy requires one related column")
+					}
+					if sortLinks == nil {
+						sortLinks = map[string][]string{}
+					}
+					for column, value := range columns {
+						physical := rel.target.physical[column]
+						if physical == "" {
+							return root, errors.New("invalid related sort column")
+						}
+						sortLinks[name] = append(sortLinks[name], physical)
+						f, v = name+"."+physical, value
+					}
+				}
 				dir, _ := v.(string)
 				dir = strings.ToUpper(dir)
 				if dir != "ASC" && dir != "DESC" {
@@ -290,6 +308,8 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 				if x, ok := t.measures[f]; ok {
 					grouped = true
 					measures[x.column] = true
+				} else if rel.target != nil {
+					filters[name] = true
 				} else if m.types[f] != nil {
 					filters[f] = true
 				} else {
@@ -308,6 +328,11 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	countOnly := grouped && len(groups) == 0 && len(measures) == 1 && measures["*"]
 	delete(measures, "*")
 	byID := args["id"] != nil
+	if !my.affected || depth > 0 {
+		if err := checkID(p.Info, args, false); err != nil {
+			return root, err
+		}
+	}
 	if (grouped || len(groups) > 0) && (byID || my.affected && depth == 0) {
 		return root, errors.New("primary-key lookups and mutation results require row fields")
 	}
@@ -332,6 +357,22 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 					filters[key] = true
 				}
 				addOrder(key, "ASC")
+			}
+		}
+	}
+	_, cursorSelected := selected["cursor"]
+	cursorSelected = cursorSelected && m.allows("list") && m.types[m.key] != nil
+	after, _ := args["after"].(string)
+	token, signed := strings.CutPrefix(after, cursorPrefix)
+	if cursorSelected || signed {
+		if depth != 0 || my.affected || byID || grouped || len(groups) > 0 || len(sortLinks) > 0 || len(orders) > 12 || len(token) > 11000 {
+			return root, errors.New("cursor requires an ungrouped root list ordered by up to 12 local columns")
+		}
+		delete(selected, "cursor")
+		for _, f := range orders {
+			reads[f] = true
+			if cursorSelected {
+				selected[f] = nil
 			}
 		}
 	}
@@ -430,11 +471,36 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 		add(querySlot{name: f, kind: def.Type}, my.json.JSONScalar(def, col(f)), false)
 	}
+	// Bind join scopes after projection arguments and before WHERE, including
+	// for positional placeholders. Keep hidden targets out of the join only.
+	var joins string
+	if len(sortLinks) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(sortLinks)) {
+			rel := t.relations[name]
+			fields := sortLinks[name]
+			for _, k := range rel.keys {
+				filters[k.parent] = true
+				fields = append(fields, k.child)
+			}
+			target := rel.target.model
+			grant, err := my.engine.authorize(p.Context, target, Access{Action: "list", Fields: fields, Filters: fields})
+			if err != nil {
+				return root, err
+			}
+			child := "_sort_" + name
+			link, err := my.join(p.Context, rel, alias, child)
+			if err != nil {
+				return root, err
+			}
+			conditions := append([]string{link}, my.scope(child, grant)...)
+			joins += " LEFT JOIN " + catalog.TableSQL(my.dialect, target.Table) + " " + child + " ON " + strings.Join(conditions, " AND ")
+		}
+	}
 	var conditions []string
 	if byID {
 		conditions = append(conditions, col(m.key)+"="+my.bind(args["id"]))
 	}
-	if after := args["after"]; after != nil {
+	if after := args["after"]; after != nil && !signed {
 		offset, _ := args["offset"].(int)
 		if grouped || len(groups) > 0 || offset != 0 || len(orders) != 1 || orders[0] != m.key || directions[0] != "ASC" {
 			return root, errors.New("after requires ascending primary-key order without offset")
@@ -475,6 +541,25 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		return root, err
 	}
 	root.grant = grant
+	if cursorSelected || signed {
+		cursor, err := my.engine.pageCursor(m.Table, orders, directions, args["where"], grant)
+		if err != nil {
+			return root, err
+		}
+		if cursorSelected {
+			root.projection.cursor = cursor
+		}
+		if signed {
+			if offset, _ := args["offset"].(int); offset != 0 {
+				return root, errors.New("after cannot be combined with offset")
+			}
+			clause, err := cursor.seek(my, token, directions, col)
+			if err != nil {
+				return root, err
+			}
+			conditions = append(conditions, clause)
+		}
+	}
 	conditions = append(conditions, my.scope(alias, grant)...)
 	if !grouped && len(groups) > 0 {
 		// Selecting a representative row requires both list and grouping access.
@@ -499,7 +584,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	if len(projections) == 0 {
 		projections = append(projections, "1 AS _unit")
 	}
-	from := " FROM " + catalog.TableSQL(my.dialect, m.Table) + " " + alias
+	from := " FROM " + catalog.TableSQL(my.dialect, m.Table) + " " + alias + joins
 	if len(conditions) > 0 {
 		from += " WHERE " + strings.Join(conditions, " AND ")
 	}
@@ -569,6 +654,11 @@ func (my *tableCompiler) scope(alias string, g Grant) []string {
 }
 
 func (my *tableProjection) complete(e *Engine, ctx context.Context, r Runner) error {
+	if my.cursor != nil {
+		if err := my.cursor.fill(my.rows); err != nil {
+			return err
+		}
+	}
 	for _, slot := range my.slots {
 		if slot.child != nil {
 			if err := slot.child.complete(e, ctx, r); err != nil {

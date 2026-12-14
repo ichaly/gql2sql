@@ -6,7 +6,7 @@
 
 ## F01 同列范围 {#f01}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(where: {price: {gte: 10, lt: 20}}) { id } }
@@ -19,7 +19,7 @@
 
 ## F02 重复键改为布尔列表 {#f02}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(where: {or: [{price: {lt: 11}}, {price: {gt: 19}}]}) { id } }
@@ -32,7 +32,7 @@
 
 ## F03 集合变量 {#f03}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Names($names: [String!]!) { products(where: {name: {in: $names}}) { id } }
@@ -45,7 +45,7 @@ query Names($names: [String!]!) { products(where: {name: {in: $names}}) { id } }
 
 ## F04 NULL 与否定 {#f04}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(where: {not: {price: {isNull: true}}}) { id } }
@@ -58,7 +58,7 @@ query Names($names: [String!]!) { products(where: {name: {in: $names}}) { id } }
 
 ## F05 多个关联条件 {#f05}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(where: {category: {name: {eq: "饮品"}}}) { id } }

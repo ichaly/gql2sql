@@ -6,7 +6,7 @@
 
 ## L01 按键快照 {#l01}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 subscription Watch($id: ID!) { products(id: $id) { id price } }
@@ -19,7 +19,7 @@ subscription Watch($id: ID!) { products(id: $id) { id price } }
 
 ## L02 游标续读 {#l02}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 subscription Tail($last: ID!) { products(after: $last, limit: 1) { id cursor } }
@@ -32,7 +32,7 @@ subscription Tail($last: ID!) { products(after: $last, limit: 1) { id cursor } }
 
 ## L03 多客户端隔离 {#l03}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 subscription Pair($ids: [ID!]!) { products(where: {id: {in: $ids}}) { id } }

@@ -56,6 +56,7 @@ func BenchmarkConcurrentPage(b *testing.B) {
 			}
 			c := configured()
 			c.Resources[0].Table = "bench_products"
+			c.StripTablePrefixes = []string{"bench_"}
 			e := setup(b, db, test.d, c)
 			db.SetMaxOpenConns(8)
 			ctx := context.WithValue(b.Context(), identity{}, "tenant1")

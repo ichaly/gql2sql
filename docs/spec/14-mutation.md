@@ -6,7 +6,7 @@
 
 ## M01 单条与批量新增 {#m01}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(insert: [{id: 4, name: "水"}, {id: 5, name: "奶"}]) { id } }
@@ -19,7 +19,7 @@ mutation { products(insert: [{id: 4, name: "水"}, {id: 5, name: "奶"}]) { id }
 
 ## M02 输入校验和预设值 {#m02}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(insert: {id: 4, name: "水"}) { id } }
@@ -32,7 +32,7 @@ mutation { products(insert: {id: 4, name: "水"}) { id } }
 
 ## M03 主键更新 {#m03}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation Rename($id: ID!) { products(id: $id, update: {name: "绿茶"}) { id name } }
@@ -45,7 +45,7 @@ mutation Rename($id: ID!) { products(id: $id, update: {name: "绿茶"}) { id nam
 
 ## M04 条件修改与保护 {#m04}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(where: {price: {lt: 15}}, update: {price: 12}) { id price } }
@@ -58,7 +58,7 @@ mutation { products(where: {price: {lt: 15}}, update: {price: 12}) { id price } 
 
 ## M05 按主键写入或更新 {#m05}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(upsert: {id: 1, name: "新茶"}) { name } }
@@ -84,7 +84,7 @@ mutation { products(insert: {id: 1, name: "新茶"}, onConflict: get) { name } }
 
 ## M07 异值批改 {#m07}
 
-三库 · 候选扩展，未验收
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(changes: [{id: 1, patch: {price: 11}}, {id: 2, patch: {price: 22}}]) { id price } }
@@ -97,7 +97,7 @@ mutation { products(changes: [{id: 1, patch: {price: 11}}, {id: 2, patch: {price
 
 ## M08 多根删除 {#m08}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { first: products(id: 1, delete: true) { name } second: products(id: 2, delete: true) { name } }
@@ -110,7 +110,7 @@ mutation { first: products(id: 1, delete: true) { name } second: products(id: 2,
 
 ## M09 多根顺序与回滚 {#m09}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { a: products(where: {id: {eq: 1}}, update: {price: 11}) { price } b: products(where: {id: {eq: 1}}, update: {price: 12}) { price } }

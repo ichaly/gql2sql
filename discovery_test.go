@@ -47,17 +47,17 @@ func TestDiscovery(t *testing.T) {
 			cfg := engine.Config{Policy: policy}
 			first := setup(t, db, d.dialect, &cfg)
 			success(t, first.Execute(ctx, "mutation{tickets(insert:{}){id}}", "", nil))
-			data := success(t, first.Execute(ctx, "{products{category{label} price} totals:private_notes{count_rows} summary:products{sum_price}}", "", nil))
-			if len(data["products"].([]any)) != 1 || data["summary"].([]any)[0].(map[string]any)["sum_price"] != "3" {
+			data := success(t, first.Execute(ctx, "{products{category{label} price} totals:privateNotes{countRows} summary:products{sumPrice}}", "", nil))
+			if len(data["products"].([]any)) != 1 || data["summary"].([]any)[0].(map[string]any)["sumPrice"] != "3" {
 				t.Fatal(data)
 			}
 			cfg.Discovery = &engine.Discovery{Exclude: []string{"private_notes", "products.secret"}, Overrides: []engine.Resource{{Table: "products", Joins: map[string]engine.Join{"reviewer": {Column: "reviewer_id", Table: "categories"}}}}}
 			e := setup(t, db, d.dialect, &cfg)
-			data = success(t, e.Execute(ctx, "{products_by_id(id:1){reviewer{label} category{label}}}", "", nil))
-			if data["products_by_id"].(map[string]any)["reviewer"].(map[string]any)["label"] != "visible" {
+			data = success(t, e.Execute(ctx, "{products(id:1){reviewer{label} category{label}}}", "", nil))
+			if data["products"].([]any)[0].(map[string]any)["reviewer"].(map[string]any)["label"] != "visible" {
 				t.Fatal(data)
 			}
-			for _, q := range []string{"{totals:private_notes{count_rows}}", "{totals:ledger{count_rows}}", "{products{secret}}", "{products{tenant_id}}", "{products(where:{secret:{eq:\"x\"}}){count_rows}}", "{products(distinct:[secret]){count_rows}}", "mutation{products(update:{secret:\"x\"},where:{id:{eq:1}}){__typename}}"} {
+			for _, q := range []string{"{totals:privateNotes{countRows}}", "{totals:ledger{countRows}}", "{products{secret}}", "{products{tenant_id}}", "{products(where:{secret:{eq:\"x\"}}){countRows}}", "{products(distinct:[secret]){countRows}}", "mutation{products(update:{secret:\"x\"},where:{id:{eq:1}}){__typename}}"} {
 				if len(e.Execute(ctx, q, "", nil).Errors) == 0 {
 					t.Fatal("unexpected schema capability", q)
 				}
@@ -69,14 +69,14 @@ func TestDiscovery(t *testing.T) {
 			}
 			success(t, e.Execute(ctx, ins, "", nil))
 			success(t, e.Execute(ctx, "mutation{products(update:{price:4},where:{id:{eq:3}}){__typename}}", "", nil))
-			if got := success(t, e.Execute(ctx, "{products_by_id(id:3){price}}", "", nil))["products_by_id"]; got == nil {
+			if got := success(t, e.Execute(ctx, "{products(id:3){price}}", "", nil))["products"]; len(got.([]any)) != 1 {
 				t.Fatal("created row outside tenant")
 			}
 			success(t, e.Execute(ctx, "mutation{products(delete:true,where:{id:{eq:3}}){__typename}}", "", nil))
 			table("purchase_orders", "id INTEGER PRIMARY KEY,title VARCHAR(20)")
 			rebuilt := setup(t, db, d.dialect, &cfg)
-			success(t, rebuilt.Execute(ctx, "{totals:purchase_orders{count_rows}}", "", nil))
-			intro := success(t, rebuilt.Execute(ctx, `{__type(name:"Product"){fields{name}}}`, "", nil))
+			success(t, rebuilt.Execute(ctx, "{totals:purchaseOrders{countRows}}", "", nil))
+			intro := success(t, rebuilt.Execute(ctx, `{__type(name:"Products"){fields{name}}}`, "", nil))
 			b, _ := json.Marshal(intro)
 			if strings.Contains(string(b), "secret") || !strings.Contains(string(b), "reviewer") {
 				t.Fatal(string(b))
@@ -93,7 +93,7 @@ func TestDiscoveryExclusions(t *testing.T) {
 	cfg := engine.Config{Policy: policy, Discovery: &engine.Discovery{Exclude: []string{"notes.user_id", "notes.secret"}}}
 	e := setup(t, db, sqlite.Dialect{}, &cfg)
 	ctx := context.WithValue(t.Context(), identity{}, "A")
-	success(t, e.Execute(ctx, "{notes{body derived} totals:users{count_rows}}", "", nil))
+	success(t, e.Execute(ctx, "{notes{body derived} totals:users{countRows}}", "", nil))
 	success(t, e.Execute(ctx, `mutation{notes(update:{body:"ok"},where:{id:{eq:1}}){__typename}}`, "", nil))
 	for _, doc := range []string{"{notes{user{id}}}", "{note_view{secret}}", `mutation{notes(insert:{body:"x"}){__typename}}`, `mutation{notes(update:{derived:"x"},where:{id:{eq:1}}){__typename}}`} {
 		if len(e.Execute(ctx, doc, "", nil).Errors) == 0 {

@@ -3,6 +3,7 @@ package gql2sql
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -14,12 +15,12 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
+	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
 	"github.com/gql-go/graphql/gqlerrors"
 	"github.com/gql-go/graphql/language/ast"
 	"github.com/gql-go/graphql/language/parser"
 	lru "github.com/hashicorp/golang-lru/v2"
-	"github.com/jinzhu/inflection"
 )
 
 // Runner is implemented by database/sql pools and transactions, and by
@@ -37,6 +38,7 @@ type Resource struct {
 	// Joins declares local many-to-one relations without a physical foreign key.
 	Joins               map[string]Join
 	Name, Table, Tenant string
+	PublicName          string
 	Fields, Writable    []string
 	Groups, Sums        []string
 	Operations          []string
@@ -75,6 +77,10 @@ type Grant struct {
 }
 type Policy func(context.Context, Access) (Grant, error)
 type Config struct {
+	// CMS exposes authorized presentation metadata for selected physical tables.
+	CMS map[string]CMSCollection
+	// StripTablePrefixes removes the longest matching physical prefix once.
+	StripTablePrefixes []string
 	// NumericScalars exposes numeric primary keys, exact numeric columns and
 	// aggregate values as JSON numbers. Exact numeric columns also accept numeric
 	// input. Primary-key lookup arguments continue to use GraphQL ID.
@@ -98,6 +104,7 @@ type Config struct {
 	Documents []string
 }
 type Engine struct {
+	cursorKey [32]byte
 	resources []PublicResource
 	managed   bool
 	streams   chan struct{}
@@ -115,6 +122,7 @@ type Engine struct {
 type model struct {
 	Resource
 	discovered bool
+	typeName   string
 	key        string // Set only for a single-column primary key.
 	keys       []string
 	columns    map[string]catalog.Column
@@ -132,6 +140,10 @@ type executionKey struct{}
 
 var identifier = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
+func publicField(name string) bool {
+	return identifier.MatchString(name) && name == strcase.ToCamel(name)
+}
+
 func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*Engine, error) {
 	if db == nil || dialect == nil || c.Policy == nil {
 		return nil, errors.New("database, dialect and policy are required")
@@ -145,16 +157,36 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	parsed, _ := lru.New[string, *ast.Document](256)
 	results, _ := lru.New[[sha256.Size]byte, string](256)
 	e := &Engine{streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results, documents: map[string]bool{}}
+	rand.Read(e.cursorKey[:])
 	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
 	models := map[string]*model{}
 	tables := map[string]*model{}
 	pivots := map[string]*model{}
 	auto := c.Resources == nil
+	if slices.Contains(c.StripTablePrefixes, "") {
+		return nil, errors.New("empty table prefix")
+	}
+	public := map[string]string{}
 	resources, hidden, err := resourcesFor(ctx, db, dialect, c)
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range resources {
+		if r.PublicName == "" {
+			prefix := ""
+			for _, v := range c.StripTablePrefixes {
+				if len(v) > len(prefix) && strings.HasPrefix(r.Table, v) {
+					prefix = v
+				}
+			}
+			r.PublicName = strcase.ToCamel(strings.TrimPrefix(r.Table, prefix))
+		}
+		if !publicField(r.PublicName) {
+			return nil, fmt.Errorf("invalid public name for %s: %q", r.Table, r.PublicName)
+		}
+		if r.Name == "" {
+			r.Name = resourceName(r.Table)
+		}
 		cols, err := dialect.Columns(ctx, db, r.Table)
 		if err != nil {
 			return nil, err
@@ -183,6 +215,11 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		if err != nil {
 			return nil, err
 		}
+		m.typeName = strcase.ToPascal(r.PublicName)
+		if old := public[m.typeName]; old != "" {
+			return nil, fmt.Errorf("public name collision %s: %s and %s", r.PublicName, old, r.Table)
+		}
+		public[m.typeName] = r.Table
 		m.discovered = auto
 		models[r.Name] = m
 		tables[r.Table] = m
@@ -193,6 +230,16 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	for _, m := range models {
 		if err := m.link(ctx, db, dialect, tables, c.Discovery); err != nil {
 			return nil, err
+		}
+		// A visible foreign key that references an ID has the same GraphQL
+		// input type on every dialect, including in composite primary keys.
+		for _, rel := range m.links {
+			if len(rel.keys) == 1 {
+				k := rel.keys[0]
+				if k.child == rel.target.key && m.types[k.parent] != nil {
+					m.types[k.parent] = gql.ID
+				}
+			}
 		}
 	}
 	if err := connectMany(ctx, db, dialect, c, tables, pivots, hidden); err != nil {
@@ -247,32 +294,17 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	}
 	for _, t := range compiledTables {
 		m := t.model
-		name := m.Table
-		if m.Name != resourceName(m.Table) {
-			name = inflection.Plural(strings.ToLower(m.Name[:1]) + m.Name[1:])
+		name := m.PublicName
+		args := t.args
+		collection := m.allows("list") || m.allows("count") || m.allows("stats")
+		if !collection && args["id"] != nil {
+			args = gql.FieldConfigArgument{"id": inputArg(required(gql.ID), "主键。")}
 		}
-		if queries[name] != nil || mutations[name] != nil {
-			return nil, fmt.Errorf("duplicate public table name %s", name)
-		}
-		if m.allows("list") || m.allows("count") || m.allows("stats") {
-			addRead(name, t, required(gql.NewList(required(t.row))), t.args, "查询 "+name+" 的记录或分组。同库根字段与关系共用一条数据 SQL。")
-		}
-		if m.allows("get") && m.types[m.key] != nil {
-			key := name + "_by_id"
-			if queries[key] != nil || compiledTables[key] != nil {
-				return nil, fmt.Errorf("query name collision: %s", key)
-			}
-			addRead(key, t, t.row, gql.FieldConfigArgument{"id": inputArg(required(gql.ID), "记录主键。")}, "按主键返回单个对象，可选择行字段及关联。不存在或不可见时返回 null。")
+		if collection || args["id"] != nil {
+			addRead(name, t, required(gql.NewList(required(t.row))), args, "查询 "+name+" 的记录或分组。按主键返回零或一行。")
 		}
 		if mutation := t.mutation(e); mutation != nil {
 			mutations[name] = mutation
-			if one := t.mutationByID(e, mutation); one != nil {
-				key := name + "_by_id"
-				if mutations[key] != nil || compiledTables[key] != nil {
-					return nil, fmt.Errorf("mutation name collision: %s", key)
-				}
-				mutations[key] = one
-			}
 		}
 	}
 	for _, m := range models {
@@ -287,10 +319,19 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 	}
 	for name, action := range c.Actions {
-		if !identifier.MatchString(name) || mutations[name] != nil || models[action.Resource] == nil || action.Run == nil || action.Type == nil {
+		if !publicField(name) || mutations[name] != nil || models[action.Resource] == nil || action.Run == nil || action.Type == nil {
 			return nil, fmt.Errorf("invalid action %q", name)
 		}
 		mutations[name] = e.action(name, models[action.Resource], action)
+	}
+	if len(c.CMS) > 0 {
+		if queries["cms"] != nil {
+			return nil, errors.New("cms query name collision")
+		}
+		queries["cms"], err = e.cmsField(c.CMS, compiledTables, mutations, c.Actions)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if c.Management != nil {
 		for _, pair := range []struct{ roots, extra gql.Fields }{{queries, c.Management.Queries}, {mutations, c.Management.Mutations}} {
@@ -373,7 +414,7 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 		}
 	}
 	for name, l := range r.Loaders {
-		if !identifier.MatchString(name) || m.columns[name].Name != "" || m.types[l.Key] == nil || l.Load == nil {
+		if !publicField(name) || m.columns[name].Name != "" || m.types[l.Key] == nil || l.Load == nil {
 			return nil, fmt.Errorf("%s: invalid loader %q", r.Name, name)
 		}
 	}
@@ -383,7 +424,7 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 	for name, column := range r.References {
 		key := name + "Key"
 		typ := scalar(m.columns[column].Type)
-		if !identifier.MatchString(name) || !identifier.MatchString(column) || column == m.Tenant ||
+		if !publicField(name) || !identifier.MatchString(column) || column == m.Tenant ||
 			(typ != gql.Int && typ != gql.String) || occupied(name) || occupied(key) || r.References[key] != "" {
 			return nil, fmt.Errorf("%s: invalid reference %q", r.Name, name)
 		}
@@ -435,7 +476,7 @@ func (my *Engine) prepare(doc string) (*ast.Document, []gqlerrors.FormattedError
 	if err := budget(parsed); err != nil {
 		return nil, gqlerrors.FormatErrors(err)
 	}
-	valid := gql.ValidateDocument(&my.schema, parsed, nil)
+	valid := gql.ValidateDocument(&my.schema, variableDefaults(parsed, nil), nil)
 	if !valid.IsValid {
 		return nil, valid.Errors
 	}
@@ -488,7 +529,7 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 		defer tx.Rollback()
 		scope = execution{runner: tx}
 	}
-	result := gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: parsed, OperationName: name, Args: variables, Context: my.readContext(context.WithValue(ctx, executionKey{}, scope))})
+	result := gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: variableDefaults(parsed, variables), OperationName: name, Args: variables, Context: my.readContext(context.WithValue(ctx, executionKey{}, scope))})
 	if tx != nil {
 		if len(result.Errors) > 0 {
 			result.Data = nil

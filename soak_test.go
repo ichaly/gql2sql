@@ -40,6 +40,7 @@ func TestPostgresSoak(t *testing.T) {
 	c := configured()
 	c.OnError = func(_ context.Context, err error) { t.Log(err) }
 	c.Resources[0].Table = "soak_products"
+	c.StripTablePrefixes = []string{"soak_"}
 	e := setup(t, db, postgres.Dialect{}, c)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identity{}, r.Header.Get("X-Test-Tenant"))))

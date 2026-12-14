@@ -90,6 +90,9 @@ func (my Dialect) Quote(s string) string {
 	const quote = "\""
 	return quote + strings.ReplaceAll(s, quote, quote+quote) + quote
 }
+
+// NullsHigh reports PostgreSQL's default null order for keyset pagination.
+func (my Dialect) NullsHigh() bool   { return true }
 func (my Dialect) Bind(n int) string { return "$" + strconv.Itoa(n) }
 func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
 	if my.schemas != nil && my.schemas[table] == "" {

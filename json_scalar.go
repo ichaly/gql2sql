@@ -11,7 +11,7 @@ import (
 // Bind JSON as text to preserve the distinction between a JSON string and an
 // object across database/sql drivers. Nested SQL projections also use JSON text.
 var jsonColumn = gql.NewScalar(gql.ScalarConfig{
-	Name: "JSON", Description: "完整的 JSON 值。支持对象、数组、字符串、数字和布尔值。变量应传原生 JSON 值。列过滤支持 is_null。",
+	Name: "JSON", Description: "完整的 JSON 值。支持对象、数组、字符串、数字和布尔值。变量应传原生 JSON 值。列过滤支持 isNull。",
 	Serialize: func(value any) any {
 		data := json.RawMessage(fmt.Sprint(value))
 		if !json.Valid(data) {

@@ -6,7 +6,7 @@
 
 ## Q01 按主键定位 {#q01}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Read($id: ID!) { products(id: $id) { id name } }
@@ -19,7 +19,7 @@ query Read($id: ID!) { products(id: $id) { id name } }
 
 ## Q02 表名与响应别名 {#q02}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { list: products { __typename id } news(id: 1) { id } }
@@ -32,7 +32,7 @@ query Read($id: ID!) { products(id: $id) { id name } }
 
 ## Q03 多根查询与空集 {#q03}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { a: products(id: 1) { id } b: products(id: 99) { id } }
@@ -45,7 +45,7 @@ query Read($id: ID!) { products(id: $id) { id name } }
 
 ## Q04 复合主键与确定顺序 {#q04}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { orderItems(where: {orderId: {eq: 7}, line: {eq: 2}}) { line } }
@@ -71,7 +71,7 @@ query Read($id: ID!) { products(id: $id) { id name } }
 
 ## Q06 事务中的查询 {#q06}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(id: 1) { price } }

@@ -1,0 +1,16 @@
+#!/bin/sh
+# 复用三库测试脚本创建的隔离容器。独立运行时只使用临时 SQLite。
+set -eu
+cd "$(dirname "$0")/../cms"
+pnpm install --frozen-lockfile
+pnpm build
+pnpm exec playwright install chromium
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+CMS_TEST_DB="$work/demo.db" CMS_TEST_DRIVER='' pnpm test
+if [ "$#" -eq 2 ]; then
+ docker exec "$1" createdb -U postgres cms_e2e
+ docker exec "$2" mysql -uroot -e 'CREATE DATABASE cms_e2e CHARACTER SET utf8mb4'
+ CMS_TEST_DRIVER=pgx CMS_CONTAINER="$1" GQL2SQL_TEST_POSTGRES="postgres://postgres@$(docker port "$1" 5432/tcp)/cms_e2e?sslmode=disable" pnpm test
+ CMS_TEST_DRIVER=mysql CMS_CONTAINER="$2" GQL2SQL_TEST_MYSQL="root@tcp($(docker port "$2" 3306/tcp))/cms_e2e" pnpm test
+fi

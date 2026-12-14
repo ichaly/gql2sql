@@ -1,0 +1,46 @@
+{
+  "name": "gql2sql-cms",
+  "private": true,
+  "packageManager": "pnpm@12.25.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && vue-tsc --noEmit",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@iconify/vue": "^5.0.6",
+    "@nuxt/ui": "^4.13.1",
+    "graphql": "16.15.0",
+    "graphql-sse": "^2.6.0",
+    "papaparse": "^5.7.1",
+    "tailwindcss": "^4.3.5",
+    "vue": "^3.5.0",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@iconify-json/lucide": "^1.2.165",
+    "@playwright/test": "1.61.1",
+    "@types/node": "^22.20.7",
+    "@types/papaparse": "^5.5.2",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "prettier": "^3.10.2",
+    "typescript": "~5.9.0",
+    "vite": "^8.4.2",
+    "vue-tsc": "^3.0.0"
+  },
+  "prettier": {
+    "overrides": [
+      {
+        "files": "*.vue",
+        "options": {
+          "htmlWhitespaceSensitivity": "ignore",
+          "bracketSameLine": true,
+          "printWidth": 100,
+          "singleQuote": true,
+          "semi": false
+        }
+      }
+    ]
+  }
+}

@@ -23,6 +23,7 @@ pgport=$(docker port "$pg" 5432/tcp)
 myport=$(docker port "$mysql" 3306/tcp)
 export GQL2SQL_TEST_POSTGRES="postgres://postgres@$pgport/postgres?sslmode=disable"
 export GQL2SQL_TEST_MYSQL="root@tcp($myport)/engine"
+if [ "${GQL2SQL_CMS_E2E:-}" = "1" ]; then ./scripts/test-cms.sh "$pg" "$mysql"; fi
 soak_duration=${GQL2SQL_SOAK:-}
 unset GQL2SQL_SOAK
 go test -race -count=1 ./...

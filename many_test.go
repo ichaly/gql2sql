@@ -61,12 +61,12 @@ func TestMany(t *testing.T) {
 				t.Fatalf("SQL=%d rows=%v", counter.queries.Load(), rows)
 			}
 			counter.queries.Store(0)
-			data = success(t, e.ExecuteOn(t.Context(), counter, `{members_by_id(id:1){a:badges(limit:1){label} b:badges(after:1){id members{id}}}}`, "", nil))
-			if fmt.Sprint(data["members_by_id"]) != "map[a:[map[label:one]] b:[map[id:2 members:[map[id:1] map[id:2]]]]]" || counter.queries.Load() != 1 {
+			data = success(t, e.ExecuteOn(t.Context(), counter, `{members(id:1){a:badges(limit:1){label} b:badges(after:1){id members{id}}}}`, "", nil))
+			if fmt.Sprint(data["members"]) != "[map[a:[map[label:one]] b:[map[id:2 members:[map[id:1] map[id:2]]]]]]" || counter.queries.Load() != 1 {
 				t.Fatal(data)
 			}
 			counter.queries.Store(0)
-			data = success(t, e.ExecuteOn(t.Context(), counter, `{members(order_by:{id:desc}, limit:1, offset:1){badges(limit:1){members(limit:1){badges(limit:1){label}}}}}`, "", nil))
+			data = success(t, e.ExecuteOn(t.Context(), counter, `{members(orderBy:{id:desc}, limit:1, offset:1){badges(limit:1){members(limit:1){badges(limit:1){label}}}}}`, "", nil))
 			if fmt.Sprint(data["members"]) != "[map[badges:[map[members:[map[badges:[map[label:one]]]]]]]]" || counter.queries.Load() != 1 {
 				t.Fatalf("nested collections: SQL=%d data=%v", counter.queries.Load(), data)
 			}
@@ -89,8 +89,8 @@ func TestMany(t *testing.T) {
 			cfg.Many = []engine.Many{{Table: "member_badges", From: engine.End{Table: "members", Column: "member_id"}, To: engine.End{Table: "badges", Column: "badge_id"}}}
 			manual := setup(t, db, d.dialect, &cfg)
 			counter.queries.Store(0)
-			data = success(t, manual.ExecuteOn(t.Context(), counter, "{members_by_id(id:1){badges{id}}}", "", nil))
-			if fmt.Sprint(data["members_by_id"]) != "map[badges:[map[id:1]]]" || counter.queries.Load() != 1 {
+			data = success(t, manual.ExecuteOn(t.Context(), counter, "{members(id:1){badges{id}}}", "", nil))
+			if fmt.Sprint(data["members"]) != "[map[badges:[map[id:1]]]]" || counter.queries.Load() != 1 {
 				t.Fatal(data, counter.queries.Load())
 			}
 			cfg.Many = nil
@@ -102,7 +102,7 @@ func TestMany(t *testing.T) {
 			exec(t, db, "CREATE TABLE member_badges(id INTEGER PRIMARY KEY,member_id INTEGER NOT NULL,badge_id INTEGER NOT NULL,UNIQUE(badge_id,member_id), FOREIGN KEY(member_id) REFERENCES members(id), FOREIGN KEY(badge_id) REFERENCES badges(id))")
 			exec(t, db, "INSERT INTO member_badges VALUES(1,1,2)")
 			cfg.Policy = func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{Tenant: "A"}, nil }
-			data = success(t, setup(t, db, d.dialect, &cfg).Execute(t.Context(), "{member_badges{id} members_by_id(id:1){badges{id}}}", "", nil))
+			data = success(t, setup(t, db, d.dialect, &cfg).Execute(t.Context(), "{memberBadges{id} members(id:1){badges{id}}}", "", nil))
 			if !strings.Contains(fmt.Sprint(data), "badges:[map[id:2]]") {
 				t.Fatal(data)
 			}
@@ -118,8 +118,8 @@ func TestManualFollowers(t *testing.T) {
 	exec(t, db, "INSERT INTO follows VALUES('alice','Bob'),('Alice','bob')")
 	cfg := engine.Config{Policy: policy, Many: []engine.Many{{Table: "follows", From: engine.End{Table: "users", Column: "follower", Field: "following"}, To: engine.End{Table: "users", Column: "followed", Field: "followers"}}}}
 	e := setup(t, db, sqlite.Dialect{}, &cfg)
-	data := success(t, e.Execute(context.WithValue(t.Context(), identity{}, "A"), `{users_by_id(id:"Alice"){following{id followers{id}}}}`, "", nil))
-	if fmt.Sprint(data["users_by_id"]) != "map[following:[map[followers:[map[id:Alice]] id:Bob]]]" {
+	data := success(t, e.Execute(context.WithValue(t.Context(), identity{}, "A"), `{users(id:"Alice"){following{id followers{id}}}}`, "", nil))
+	if fmt.Sprint(data["users"]) != "[map[following:[map[followers:[map[id:Alice]] id:Bob]]]]" {
 		t.Fatal(data)
 	}
 }

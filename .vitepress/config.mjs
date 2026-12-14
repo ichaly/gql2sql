@@ -10,7 +10,7 @@ const base = '/gql2sql/'
 const repository = 'https://github.com/ichaly/gql2sql'
 const sourceRoot = repository + '/blob/main/'
 const sidebar = [
-  ['开始使用', [['项目概览', '/'], ['运行示例', '/examples/README'], ['配置控制台', 'console'], ['版本存储与接口', 'config-storage'], ['表发现与配置', 'discovery']]],
+  ['开始使用', [['项目概览', '/'], ['运行示例', '/examples/README'], ['无头 CMS','cms'], ['配置控制台', 'console'], ['版本存储与接口', 'config-storage'], ['表发现与配置', 'discovery']]],
   ['开发计划与规格', [['阶段与用例目录', 'spec/README'], ['设计基线', 'spec/00-principles'], ['命名与类型', 'spec/01-naming'], ['校验模型', 'spec/schema'], ['能力差异', 'spec/22-compatibility']]],
   ['查询与关系', [['CRUD 与分页', 'operations'], ['分组与统计', 'stats'], ['本地关联', 'relations'], ['中间表多对多', 'many'], ['关系管理接口', 'admin']]],
   ['数据库', [['数据库元数据', 'catalog'], ['PostgreSQL', 'postgres'], ['MySQL', 'mysql'], ['SQLite', 'sqlite'], ['GORM 与事务', 'transactions']]],
@@ -28,7 +28,7 @@ export default defineConfig({
   base,
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: base.slice(0, -1) + logoPath }]],
   vite: { optimizeDeps: { entries: [] } },
-  srcExclude: ['AGENTS.md', 'console/**'],
+  srcExclude: ['AGENTS.md', 'console/**', 'cms/**'],
   rewrites: { 'README.md': 'index.md' },
   markdown: {
     config(md) {
@@ -41,7 +41,7 @@ export default defineConfig({
           const file = new URL(href, sourceRoot + env.relativePath)
           if (file.origin + file.pathname === sourceRoot + 'README.md') {
             token.attrSet('href', '/' + file.hash)
-          } else if (/\.(go|sh|conf|svg|py|tsv|graphql)$/.test(file.pathname)) {
+          } else if (/\.(go|sh|conf|svg|py|tsv|graphql|vue|ts)$/.test(file.pathname)) {
             token.attrSet('href', file.href)
           }
         }

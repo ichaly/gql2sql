@@ -6,7 +6,7 @@
 
 ## H01 角色合并与行范围 {#h01}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products { id } }
@@ -19,7 +19,7 @@
 
 ## H02 来源与嵌套授权 {#h02}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { categories { id products { id } } }
@@ -32,7 +32,7 @@
 
 ## H03 只读资源 {#h03}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 mutation { products(where: {id: {eq: 1}}, delete: true) { id } }
@@ -45,7 +45,7 @@ mutation { products(where: {id: {eq: 1}}, delete: true) { id } }
 
 ## H04 文档白名单与持久化 {#h04}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Allowed { products { id } }
@@ -71,7 +71,7 @@ query Allowed { products { id } }
 
 ## H06 并发与配置复用 {#h06}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Shared($id: ID!) { products(id: $id) { id } }

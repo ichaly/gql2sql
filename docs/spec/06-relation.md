@@ -6,7 +6,7 @@
 
 ## R01 单值及跨层关联 {#r01}
 
-三库 · 已有部分能力，覆盖待核
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { orderItems { line product { name category { name } } } }
@@ -19,7 +19,7 @@
 
 ## R02 反向集合与多分支 {#r02}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { categories { id products(limit: 1, orderBy: {price: desc}) { id } } }
@@ -32,7 +32,7 @@
 
 ## R03 中间表多对多 {#r03}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(id: 1) { labels { name } } }

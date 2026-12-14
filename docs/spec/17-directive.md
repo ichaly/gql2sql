@@ -6,7 +6,7 @@
 
 ## D01 标准条件选择 {#d01}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Visible($show: Boolean!) { products { id price @include(if: $show) name @skip(if: $show) } }
@@ -19,7 +19,7 @@ query Visible($show: Boolean!) { products { id price @include(if: $show) name @s
 
 ## D02 角色条件 {#d02}
 
-三库 · 现有行为或上游写法需调整
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products { id price } }

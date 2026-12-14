@@ -72,7 +72,7 @@ func TestWorkspaceVersions(t *testing.T) {
 					return "", errors.New("deny")
 				}
 				return "alice", nil
-			}, Base: engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Resources: []engine.Resource{{Name: "Probe", Table: "console_probes", Fields: []string{"id", "secret"}}}}}
+			}, Base: engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Resources: []engine.Resource{{Name: "Probe", PublicName: "probes", Table: "console_probes", Fields: []string{"id", "secret"}}}}}
 			if tc.name == "file" {
 				opts.File = filepath.Join(tmp, "settings.json")
 			} else {
@@ -216,7 +216,7 @@ func TestWorkspaceVersions(t *testing.T) {
 func TestHostLimits(t *testing.T) {
 	cfg := engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) {
 		return engine.Grant{Tenant: "A", Match: map[string]any{"owner": 5}}, nil
-	}, Resources: []engine.Resource{{Name: "Probe", Table: "probes", Fields: []string{"id", "name"}}}, Documents: []string{"{totals:probes{count_rows}}"}}
+	}, Resources: []engine.Resource{{Name: "Probe", Table: "probes", Fields: []string{"id", "name"}}}, Documents: []string{"{totals:probes{countRows}}"}}
 	for _, doc := range []Document{{Resources: []Resource{{Table: "probes", Writable: []string{"name"}}}}, {Documents: []string{}}, {Resources: []Resource{{Table: "probes", Fields: []string{"hidden"}}}}, {Actions: []string{"unregistered"}}} {
 		if _, err := doc.apply(cfg, Registry{}); err == nil {
 			t.Fatalf("widened host permissions: %+v", doc)

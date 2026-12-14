@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"github.com/ettle/strcase"
 	"github.com/gql-go/graphql/language/ast"
 	"github.com/gql-go/graphql/language/parser"
 	"github.com/gql-go/graphql/language/printer"
@@ -80,9 +81,38 @@ func findField(fields []schemaField, name string) (schemaField, bool) {
 }
 
 // Only map a spelling when the target input is declared by the live schema.
-var names = map[string]string{"equals": "eq", "not_equals": "neq", "greater_than": "gt", "greater_or_equals": "gte", "lesser_than": "lt", "less_than": "lt", "lesser_or_equals": "lte", "less_or_equals": "lte", "not_in": "nin"}
+var names = map[string]string{"equals": "eq", "not_equals": "neq", "greater_than": "gt", "greater_or_equals": "gte", "lesser_than": "lt", "less_than": "lt", "lesser_or_equals": "lte", "less_or_equals": "lte", "not_in": "notIn", "nin": "notIn", "gteq": "gte", "lteq": "lte"}
 
-func (my clientSchema) explicit(doc string) (string, error) {
+// Translate only schema-declared input fields. JSON scalar contents stay intact.
+func (my clientSchema) inputKeys(value any, name string) any {
+	fields := my[name].InputFields
+	if len(fields) == 0 {
+		return value
+	}
+	switch x := value.(type) {
+	case []any:
+		out := make([]any, len(x))
+		for i, v := range x {
+			out[i] = my.inputKeys(v, name)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for key, v := range x {
+			if f, ok := findField(fields, strcase.ToCamel(key)); ok {
+				if _, conflict := x[f.Name]; !conflict || key == f.Name {
+					key = f.Name
+					v = my.inputKeys(v, f.Type.base())
+				}
+			}
+			out[key] = v
+		}
+		return out
+	}
+	return value
+}
+
+func (my clientSchema) explicit(doc string, values map[string]any) (string, error) {
 	d, err := parser.Parse(parser.ParseParams{Source: doc})
 	if err != nil {
 		return "", err
@@ -94,7 +124,10 @@ func (my clientSchema) explicit(doc string) (string, error) {
 	condition := func(t *ast.Named) string {
 		name := t.Name.Value
 		if _, exists := my[name]; !exists && name != "" {
-			title := strings.ToUpper(name[:1]) + name[1:]
+			title := strcase.ToPascal(name)
+			if _, found := my[title]; !found {
+				title = inflection.Plural(title)
+			}
 			if _, found := my[title]; found {
 				t.Name = ast.NewName(&ast.Name{Value: title})
 			}
@@ -121,6 +154,9 @@ func (my clientSchema) explicit(doc string) (string, error) {
 				if old := vars[name]; old != "" && old != typ.String() {
 					return fmt.Errorf("conflicting variable types for %s", name)
 				}
+				if value, ok := values[name]; ok && vars[name] == "" {
+					values[name] = my.inputKeys(value, typ.base())
+				}
 				vars[name] = typ.String()
 			case *ast.ObjectValue:
 				fields := my[typ.base()].InputFields
@@ -128,15 +164,19 @@ func (my clientSchema) explicit(doc string) (string, error) {
 					if _, null := item.Value.(*ast.NullValue); null && strings.HasSuffix(typ.base(), "Comparison") {
 						switch item.Name.Value {
 						case "eq", "equals", "neq", "not_equals", "notEquals":
-							if _, ok := findField(fields, "is_null"); ok {
+							if _, ok := findField(fields, "isNull"); ok {
 								item.Value = ast.NewBooleanValue(&ast.BooleanValue{Value: item.Name.Value == "eq" || item.Name.Value == "equals"})
-								item.Name = ast.NewName(&ast.Name{Value: "is_null"})
+								item.Name = ast.NewName(&ast.Name{Value: "isNull"})
 							}
 						}
 					}
 					f, ok := findField(fields, item.Name.Value)
 					if !ok {
-						if f, ok = findField(fields, names[item.Name.Value]); ok {
+						name := names[item.Name.Value]
+						if name == "" {
+							name = strcase.ToCamel(item.Name.Value)
+						}
+						if f, ok = findField(fields, name); ok {
 							item.Name = ast.NewName(&ast.Name{Value: f.Name})
 						}
 					}
@@ -156,7 +196,7 @@ func (my clientSchema) explicit(doc string) (string, error) {
 							case *ast.ListValue:
 								op = "in"
 							case *ast.NullValue:
-								op = "is_null"
+								op = "isNull"
 								item.Value = ast.NewBooleanValue(&ast.BooleanValue{Value: true})
 							case *ast.IntValue, *ast.FloatValue, *ast.BooleanValue, *ast.StringValue:
 								op = "eq"
@@ -210,29 +250,21 @@ func (my clientSchema) explicit(doc string) (string, error) {
 					}
 				case *ast.Field:
 					key := f.Name.Value
-					byID := len(f.Arguments) == 1 && f.Arguments[0].Name.Value == "id" && (parent == "Query" || parent == "Subscription")
-					if parent == "Mutation" && slices.ContainsFunc(f.Arguments, func(a *ast.Argument) bool { return a.Name.Value == "id" }) {
-						byID = slices.ContainsFunc(f.Arguments, func(a *ast.Argument) bool { return a.Name.Value == "update" || a.Name.Value == "delete" })
-					}
-					if byID {
-						want := key + "_by_id"
-						if _, ok := findField(my[parent].Fields, want); !ok {
-							want = inflection.Plural(key) + "_by_id"
-						}
-						if _, ok := findField(my[parent].Fields, want); ok {
+					field, ok := findField(my[parent].Fields, key)
+					if !ok {
+						if field, ok = findField(my[parent].Fields, strcase.ToCamel(key)); ok {
 							if f.Alias == nil {
-								f.Alias = ast.NewName(&ast.Name{Value: key})
+								f.Alias = f.Name
 							}
-							f.Name = ast.NewName(&ast.Name{Value: want})
+							f.Name = ast.NewName(&ast.Name{Value: field.Name})
 						}
 					}
-					field, ok := findField(my[parent].Fields, f.Name.Value)
 					if !ok && parent != "Query" && parent != "Subscription" && parent != "Mutation" && f.SelectionSet != nil {
 						// A physical table name can identify one advertised relationship.
 						// Leave multiple foreign keys ambiguous.
 						var matches []schemaField
 						for _, rel := range my[parent].Fields {
-							if strings.EqualFold(rel.Type.base(), inflection.Singular(key)) {
+							if strings.EqualFold(rel.Type.base(), strcase.ToPascal(key)) {
 								matches = append(matches, rel)
 							}
 						}
@@ -253,8 +285,9 @@ func (my clientSchema) explicit(doc string) (string, error) {
 						}
 					}
 					for _, arg := range f.Arguments {
-						if a, ok := findField(field.Args, arg.Name.Value); ok {
-							if obj, ok := arg.Value.(*ast.ObjectValue); ok && arg.Name.Value == "order_by" && a.Type.Kind == "LIST" && len(obj.Fields) > 1 {
+						if a, ok := findField(field.Args, strcase.ToCamel(arg.Name.Value)); ok {
+							arg.Name = ast.NewName(&ast.Name{Value: a.Name})
+							if obj, ok := arg.Value.(*ast.ObjectValue); ok && arg.Name.Value == "orderBy" && a.Type.Kind == "LIST" && len(obj.Fields) > 1 {
 								items := make([]ast.Value, len(obj.Fields))
 								for i, entry := range obj.Fields {
 									items[i] = ast.NewObjectValue(&ast.ObjectValue{Fields: []*ast.ObjectField{entry}})
@@ -302,7 +335,7 @@ func (my clientSchema) grouping(set *ast.SelectionSet, row, distinct string) *as
 		if !ok || field.SelectionSet != nil || len(field.Directives) > 0 {
 			return nil
 		}
-		name := field.Name.Value
+		name := strcase.ToCamel(field.Name.Value)
 		if _, ok := findField(my[distinct].EnumValues, name); ok {
 			if !seen[name] {
 				keys = append(keys, ast.NewEnumValue(&ast.EnumValue{Value: name}))
@@ -313,7 +346,7 @@ func (my clientSchema) grouping(set *ast.SelectionSet, row, distinct string) *as
 		if _, ok := findField(my[row].Fields, name); !ok {
 			return nil
 		}
-		prefix, _, _ := strings.Cut(name, "_")
+		prefix, _, _ := strings.Cut(strcase.ToSnake(name), "_")
 		switch prefix {
 		case "count", "sum", "avg", "min", "max":
 			aggregate = true

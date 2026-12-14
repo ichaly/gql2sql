@@ -98,3 +98,20 @@ go.work.sum
 !/internal/graphjintest/testdata/adventureworks/NOTICE
 !/internal/graphjintest/catalog.html
 !/internal/graphjintest/validate.cjs
+
+# 独立无头 CMS
+!/cms/package.json
+!/cms/pnpm-lock.yaml
+!/cms/pnpm-workspace.yaml
+!/cms/tsconfig.json
+!/cms/*.ts
+!/cms/index.html
+!/cms/src/**/*.vue
+!/cms/src/**/*.ts
+!/cms/src/**/*.css
+!/cms/tests/*.ts
+/cms/components.d.ts
+/cms/auto-imports.d.ts
+/cms/node_modules/
+/cms/dist/
+!/scripts/test-cms.sh

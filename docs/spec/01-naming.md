@@ -18,7 +18,7 @@
 
 ## 去掉表前缀
 
-目标配置为每个引擎实例一个 `stripTablePrefixes` 字符串列表（Go 字段 `Config.StripTablePrefixes`）。自动发现和显式资源共用此规则。以下是设计示例，当前引擎尚未实现该选项。
+配置为每个引擎实例一个 `stripTablePrefixes` 字符串列表（Go 字段 `Config.StripTablePrefixes`）。自动发现和显式资源共用此规则。以下是示例。
 
 ```json
 {

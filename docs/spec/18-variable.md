@@ -6,7 +6,7 @@
 
 ## V01 默认变量与覆盖 {#v01}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Detail($id: ID! = "1") { products(id: $id) { name } }
@@ -19,7 +19,7 @@ query Detail($id: ID! = "1") { products(id: $id) { name } }
 
 ## V02 片段复用 {#v02}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 query Both { a: products(id: 1) { ...Card } b: products(id: 2) { ...Card } } fragment Card on Products { id name }

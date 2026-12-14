@@ -6,7 +6,7 @@
 
 ## A01 全局统计 {#a01}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products { countRows sumPrice } }
@@ -19,7 +19,7 @@
 
 ## A02 显式分组与排名 {#a02}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(distinct: [categoryId], orderBy: {countRows: desc}) { categoryId countRows } }
@@ -32,7 +32,7 @@
 
 ## A03 按组取首行 {#a03}
 
-三库 · 已有相关实现，待按目标复验
+三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
 ```graphql
 { products(distinct: [categoryId], orderBy: {price: desc}, limit: 1) { id } }

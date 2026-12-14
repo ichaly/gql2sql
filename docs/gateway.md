@@ -2,7 +2,7 @@
 
 单独提供服务时直接挂载 Engine。可选的 `gateway` 模块复用 Nautilus 发现各服务的 Schema，组合 Query 和 Mutation。重复根字段会阻止启动。订阅使用引擎直连入口，跨服务写入由各服务分别提交事务。
 
-例如在订单资源上登记 `References: map[string]string{"customer": "customer_id"}`。订单服务会生成可授权的 `customerKey: ID` 字段，底层列可以留在公开字段白名单之外。使用以下配置在组合入口生成可自省的 `Order.customer: Customer`：
+例如在订单资源上登记 `References: map[string]string{"customer": "customer_id"}`。订单服务会生成可授权的 `customerKey: ID` 字段，底层列可以留在公开字段白名单之外。使用以下配置在组合入口生成可自省的 `Orders.customer: Customers`：
 
 ```go
 handler, err := gateway.Compose(ctx, gateway.Config{
@@ -10,7 +10,7 @@ handler, err := gateway.Compose(ctx, gateway.Config{
         {Name: "orders", Local: orders},
         {Name: "crm", URL: crmURL},
     },
-    Relations: map[string]string{"orders.Order.customer": "crm.Customer.id"},
+    Relations: map[string]string{"orders.Orders.customer": "crm.Customers.id"},
     Token: downstreamToken,
 })
 if err != nil { return err }
