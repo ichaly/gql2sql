@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { defineConfig } from 'vitepress'
+import { withMermaid } from 'vitepress-plugin-mermaid'
 
 const logoFile = readFileSync(new URL('../public/gql2sql.svg', import.meta.url))
 const logoVersion = createHash('sha256').update(logoFile).digest('hex').slice(0, 12)
@@ -21,13 +21,14 @@ const sidebar = [
   items: pages.map(([text, link]) => ({ text, link: link.startsWith('/') ? link : '/docs/' + link }))
 }))
 
-export default defineConfig({
+export default withMermaid({
+  mermaid: { htmlLabels: false, flowchart: { nodeSpacing: 18, rankSpacing: 32, padding: 10 } },
   title: 'gql2sql',
   description: '从已有数据库生成 GraphQL schema 的 Go 引擎',
   lang: 'zh-CN',
   base,
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: base.slice(0, -1) + logoPath }]],
-  vite: { optimizeDeps: { entries: [] } },
+  vite: { optimizeDeps: { entries: [], include: ['mermaid'] } },
   srcExclude: ['AGENTS.md', 'console/**', 'cms/**'],
   rewrites: { 'README.md': 'index.md' },
   markdown: {

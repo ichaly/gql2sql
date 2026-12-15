@@ -1,42 +1,75 @@
 # 无头 CMS 与 gql2sql 设计参考
 
-**建议保留两个前端入口，划分三个工作区。** 编辑和模型设计者共用业务后台，按权限看到「内容管理」和「模型设计」。开发者通过独立的 gql2sql Console 配置、查阅和调试 GraphQL 接口。新增一个业务模型时，尽量让设计者在业务后台完成全部操作。
+**业务模型、角色与权限、运营配置和日常运营共用一个业务管理后台。** 用户登录一次，在同一套导航中按权限使用各模块。gql2sql Console 独立提供 GraphQL 可视化配置，后续可在其中加入接口文档与调试。关闭 Console 后，编辑仍可在业务后台维护内容，模型设计者仍可使用已开放的接口设计表单。
 
 > 本文保留前期设计建议。当前实现见[无头 CMS 示例](cms.md)，开发与验收以[设计基线](spec/00-principles.md)和[CMS 规格](spec/21-cms.md)为准。当前 Console 只负责引擎配置，CMS 可独立运行。下文的内置调试页和对象存储直传是候选方案，现有示例通过 `assets.fileData` 上传。
 
 独立的 gql2sql 负责通用 GraphQL 能力，CMS 是第一个验证这些能力的业务服务。后续商城、CRM 可以复用模型设计、管理界面和引擎，独立实现各自的业务规则。下文的 CMS 路由均为建议。
 
-## 1. 前端页面归属
+## 1. 可视化页面归属
 
-建议按下面的结构组织业务后台侧栏。模型发布后，设计者可将它加入内容菜单，菜单项指向同一个通用列表页。后续接入商城时，「商城」与「内容管理」同级，商品模型仍在「模型设计」维护。
+下图按负责实现和维护页面的前端分区。蓝色是业务后台（`cms/`），绿色是 gql2sql 的开发者工具（`console/`）。两个分区相互独立，图中只展示页面归属，不表示操作顺序。
 
-```text
-业务后台                         gql2sql Console
-├─ 内容管理                      ├─ 资源
-│  ├─ 文章、公告（按模型生成）    ├─ 关系
-│  ├─ 审核队列                   ├─ 设置
-│  ├─ 栏目                       ├─ 历史
-│  └─ 媒体库                     └─ API 文档与调试
-├─ 模型设计
-│  └─ 模型列表 → 模型详情
-├─ 系统设置
-│  └─ 角色与权限
-└─ 开发工具
-   └─ GraphQL 控制台 ↗
+```mermaid
+%%{init: {"flowchart": {"subGraphTitleMargin": {"top": 9, "bottom": 13}, "rankSpacing": 24}}}%%
+flowchart TB
+    subgraph admin["`**业务管理后台 · 按角色显示菜单**`"]
+        direction LR
+        content("`**日常运营**
+文章与媒体
+审核与发布`")
+        operations("`**运营配置**
+管理栏目
+绑定可用模型`")
+        models("`**业务模型设计**
+定义字段与关联
+设计表单与列表`")
+        settings("`**角色与权限**
+分配业务角色
+设置数据访问范围`")
+        content ~~~ operations ~~~ models ~~~ settings
+    end
+
+    subgraph console["`**gql2sql Console · GraphQL 接口管理**`"]
+        direction LR
+        config("`**GraphQL 可视化配置**
+资源配置与引擎设置
+版本历史`")
+        api("`**API 文档与调试（拟新增）**
+浏览自省文档
+执行 GraphQL 操作`")
+        config ~~~ api
+    end
+
+    admin ~~~ console
+    classDef business fill:#fff,stroke:#bccdf8,color:#233e83,rx:8,ry:8
+    classDef engine fill:#fff,stroke:#96d6cb,color:#105d56,rx:8,ry:8
+    class content,operations,models,settings business
+    class config,api engine
+    style admin fill:#608efa,fill-opacity:0.11,stroke:#98b6ef,rx:14,ry:14
+    style console fill:#22b696,fill-opacity:0.10,stroke:#83cfbf,rx:14,ry:14
 ```
 
-| 入口及使用者 | 页面与建议路径 | 在这里完成的操作 | 生效范围 |
+**以文章关联作者为例**　设计者在业务后台设置「作者」为单选、显示昵称。模块管理员在 Console 配置文章表的 `author_id` 如何关联作者表的 `id`，以及接口允许读取哪些字段。接口已提供这条关系时，调整选择器只需修改业务后台。
+
+| 所属前端与使用者 | 页面与建议路径 | 在这里完成的操作 | 生效范围 |
 | --- | --- | --- | --- |
 | 业务后台 · 编辑 | 内容列表、编辑、预览 `/admin/content/:model` | 按模型生成列表和表单，筛选、保存草稿、提交审核、查看版本 | 当前站点的内容记录 |
 | 业务后台 · 审核员 | 审核队列 `/admin/reviews` | 比较版本、退回、发布、下线 | 指定内容版本 |
-| 业务后台 · 运营 | 栏目、媒体库 `/admin/channels`、`/admin/media` | 管理栏目树、绑定可用模型、维护素材 | 当前站点 |
+| 业务后台 · 运营 | 日常运营 → 媒体库 `/admin/media` | 上传、选择和维护素材 | 当前站点 |
+| 业务后台 · 运营管理员 | 运营配置 → 栏目 `/admin/channels` | 管理栏目树，为栏目选择已发布的业务模型 | 当前站点 |
 | 业务后台 · 模型设计者 | 模型列表与详情 `/admin/models/:key` | 定义文章、作者等对象，配置字段、关联、表单、列表和可用动作 | 当前租户的模型版本 |
 | 业务后台 · 租户管理员 | 角色与权限 `/admin/roles` | 分配模型设计权、记录范围、字段读写权和审核发布权 | 当前租户 |
-| gql2sql Console · 模块管理员 | 资源、关系 | 配置表与列映射、GraphQL 名称、可读写字段、操作、聚合、租户列及关联键 | 整个模块 |
-| gql2sql Console · 模块管理员 | 设置、发布、历史 | 绑定已注册的策略与扩展，预览 schema 差异，发布或恢复配置 | 整个模块的所有租户 |
+| gql2sql Console · 模块管理员 | 资源配置 | 选择数据表，在「字段」「关系」「规则」页签中配置公开字段、表间关联和允许的操作 | 整个模块 |
+| gql2sql Console · 模块管理员 | 引擎设置 | 绑定宿主已注册的权限策略和业务动作，配置订阅刷新、文档白名单等 | 整个模块 |
+| gql2sql Console · 模块管理员 | 版本历史 | 查看引擎配置快照、操作者和发布时间，恢复已发布配置 | 整个模块的所有租户 |
 | gql2sql Console · 授权开发者 | API 文档与调试（拟新增） | 浏览当前 schema，编写和执行 GraphQL 操作 | 当前模块，按请求身份授权 |
 
-**导航与部署**　业务后台共用登录、租户切换和导航。编辑默认进入内容列表，模型设计者从列表的「配置模型」进入对应模型。「开发工具 → GraphQL 控制台」跳转到独立挂载的 Console，例如 `/tools/gql/console/`。仅有调试权限的开发者直接进入「API 文档与调试」，模块管理员还可进入配置页。宿主分别校验工具访问权和模块管理权。
+**菜单与授权**　以「新闻」栏目为例，模型设计者定义文章字段和表单，运营管理员把文章模型绑定到栏目，租户管理员授权编辑投稿、审核员发布。兼任多个角色的用户可直接使用对应菜单。只有具备模型设计权限的用户才能从内容列表进入「配置模型」。服务端对每次操作独立鉴权。
+
+**导航与部署**　GraphQL 控制台由 gql2sql 独立提供，例如挂载在 `/tools/gql/console/`。若业务后台需要快捷入口，只向有权限的用户显示外链。宿主在服务端校验 Console 访问权限，配置管理权与拟新增的接口调试权分开授予。
+
+**配置发布**　「资源配置」和「引擎设置」共用保存草稿、预览和发布操作。「版本历史」记录模块的 GraphQL 配置，文章修订和业务模型版本由业务后台分别管理。
 
 **代码归属**　Console 继续由 gql2sql 的 `console/` 维护。业务后台第一期在同一个前端工程中分开维护模型设计器、通用列表与表单组件、CMS 专用页面。设计预览和实际编辑共用一套渲染组件。商城和 CRM 接入后可复用前两部分，各自提供订单、商机等页面。
 
@@ -198,3 +231,13 @@ mutation ConfirmUpload($uploadId: ID!) {
 | 芋道 | 数据库、缓存、消息和定时任务如何隔离租户，商城和 IoT 如何拆分 | [租户设计](https://doc.iocoder.cn/saas-tenant/) · [业务模块](https://github.com/YunaiV/ruoyi-vue-pro) |
 
 复用源码前留意许可差异。华炎魔方[平台主体](https://github.com/steedos/steedos-platform/blob/3.0/LICENSE.txt)为 AGPL-3.0，[CRM 示例](https://github.com/steedos/steedos-app-crm/blob/master/LICENSE)为 MIT。
+
+<style scoped>
+/* 窄屏可横向查看完整流程，避免节点文字随图缩小。 */
+:deep(.mermaid) {
+  overflow-x: auto;
+}
+:deep(.mermaid svg) {
+  min-width: 620px;
+}
+</style>
