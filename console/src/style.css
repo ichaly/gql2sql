@@ -224,7 +224,18 @@ footer > span,
   overflow-wrap: anywhere;
 }
 .fields {
+  --ui-border: #e7edec;
+  --ui-border-accented: var(--line);
   max-width: 100%;
+}
+@container (width > 600px) {
+  .fields table {
+    width: 100%;
+    table-layout: fixed;
+  }
+  .fields th:first-child { width: 40%; }
+  .fields th:nth-child(2) { width: 30%; }
+  .fields th:nth-child(3) { width: 20%; }
 }
 .fields thead {
   background: var(--canvas);
@@ -236,11 +247,51 @@ footer > span,
 }
 .fields td {
   overflow-wrap: anywhere;
-  padding-block: 14px;
+  padding-block: 11px;
   white-space: normal;
 }
 .fields code {
   font-size: 13px;
+}
+.field-type {
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 5px;
+  padding: 1px 7px;
+  background: #eff3f4;
+  color: #455960;
+}
+.field-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: .8125rem;
+  white-space: nowrap;
+}
+.field-status.public {
+  color: var(--ui-primary);
+}
+.field-status:is(.public, .private)::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.field-status.private::before {
+  background: #829297;
+}
+@media (hover: hover) {
+  .fields tbody tr:hover {
+    background: color-mix(in srgb, var(--ui-primary) 4%, white);
+  }
+  .panel [role="switch"]:enabled:hover {
+    cursor: pointer;
+    background-color: #5c727c;
+  }
+  .panel [role="switch"][aria-checked="true"]:enabled:hover {
+    background-color: color-mix(in srgb, var(--ui-primary) 82%, black);
+  }
 }
 .form-grid {
   display: grid;
@@ -359,7 +410,7 @@ html {
   .panel [role="tab"] { flex: 1; padding-inline: 4px; }
   .section-head { flex-wrap: wrap; }
   .fields th, .fields td { padding: 10px 6px; font-size: .75rem; }
-  .fields code { font-size: .8125rem; }
+  .field-status { font-size: .75rem; gap: 5px; }
   .fields :is(th, td):nth-child(2) { display: none; }
   .compact-type { display: block; }
   .fields :is(th, td):nth-child(3) { width: 5rem; }

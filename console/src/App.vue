@@ -58,7 +58,7 @@ const fieldColumns = [
   { accessorKey: 'name', header: '字段名' },
   { accessorKey: 'type', header: '数据库类型' },
   { id: 'status', header: '当前状态' },
-  { id: 'hidden', header: '隐藏', meta: { class: { th: 'w-16 px-3', td: 'px-3' } } },
+  { id: 'hidden', header: '隐藏', meta: { class: { th: 'text-center px-2', td: 'px-2' } } },
 ]
 async function run(work: () => Promise<void>) {
   if (busy.value) return
@@ -287,25 +287,23 @@ onMounted(() =>
                       </span>
                     </template>
                     <template #type-cell="{ row }">
-                      <code class="muted">{{ row.original.type }}</code>
+                      <code class="field-type">{{ row.original.type }}</code>
                     </template>
                     <template #status-cell="{ row }">
-                      <UBadge
-                        :color="
-                          effective?.fields?.includes(row.original.name) ? 'primary' : 'neutral'
-                        "
-                        variant="soft">
-                        {{
-                          locked(selected + '.' + row.original.name)
-                            ? '宿主锁定'
-                            : effective?.fields?.includes(row.original.name)
-                              ? '已公开'
-                              : '未公开'
-                        }}
-                      </UBadge>
+                      <span v-if="locked(selected + '.' + row.original.name)" class="field-status">
+                        <UIcon name="i-lucide-lock-keyhole" aria-hidden="true" class="size-3.5" />
+                        宿主锁定
+                      </span>
+                      <span
+                        v-else-if="effective?.fields?.includes(row.original.name)"
+                        class="field-status public">
+                        已公开
+                      </span>
+                      <span v-else class="field-status private">未公开</span>
                     </template>
                     <template #hidden-cell="{ row }">
                       <USwitch
+                        class="justify-center"
                         size="sm"
                         :aria-label="'隐藏 ' + row.original.name"
                         :model-value="
