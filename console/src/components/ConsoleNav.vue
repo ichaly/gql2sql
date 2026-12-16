@@ -27,7 +27,8 @@ const nav = [
         v-for="n in nav"
         :key="n.name"
         :icon="n.icon"
-        :ui="{ leadingIcon: 'size-6' }"
+        :ui="{ leadingIcon: 'size-5' }"
+        :aria-current="section === n.name ? 'page' : undefined"
         :active="section === n.name"
         active-color="primary"
         active-variant="soft"
@@ -38,12 +39,12 @@ const nav = [
     <template v-if="section === '资源配置'">
       <div class="rail-title">
         数据表
-        <span>{{ tables.length }}</span>
+        <span class="count">{{ tables.length }}</span>
       </div>
       <UInput
         class="search"
         icon="i-lucide-search"
-        :ui="{ leading: 'ps-3', leadingIcon: 'size-6', base: 'ps-11' }"
+        :ui="{ leading: 'ps-3', leadingIcon: 'size-5', base: 'ps-10' }"
         aria-label="筛选数据表"
         placeholder="筛选数据表"
         v-model="search" />
@@ -56,22 +57,29 @@ const nav = [
         :title="t.comment ? t.name + ' · ' + t.comment : t.name"
         class="table-link"
         icon="i-lucide-sheet"
-        :ui="{ leadingIcon: 'size-6' }"
+        :ui="{ leadingIcon: 'size-5' }"
+        :aria-current="selected === t.name ? 'true' : undefined"
         :active="selected === t.name"
         active-color="primary"
         active-variant="soft"
         @click="emit('pick', t.name)">
         <span class="min-w-0 text-left">
-          <span class="block truncate">{{ t.name }}</span>
+          <span class="block wrap-anywhere whitespace-normal">{{ t.name }}</span>
           <span
             aria-hidden="true"
             v-if="t.comment"
-            class="block truncate font-sans text-xs text-muted">
+            class="block wrap-anywhere whitespace-normal font-sans text-xs text-muted">
             {{ t.comment }}
           </span>
         </span>
         <small v-if="exclude.includes(t.name)">隐藏</small>
       </UButton>
+      <div role="status">
+        <div v-if="search && !visible.length" class="empty">
+          <p>没有匹配的数据表</p>
+          <UButton variant="ghost" label="清除筛选" @click="search = ''" />
+        </div>
+      </div>
     </template>
   </div>
 </template>

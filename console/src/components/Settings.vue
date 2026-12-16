@@ -62,8 +62,11 @@ function link() {
 </script>
 <template>
   <section class="panel">
-    <h2>模块配置</h2>
-    <div class="form-grid">
+    <h2>
+      <UIcon name="i-lucide-sliders-horizontal" />
+      模块配置
+    </h2>
+    <div class="form-grid module-grid">
       <label>
         表发现模式
         <USelect
@@ -74,14 +77,6 @@ function link() {
             { label: '指定表清单', value: 'select' },
           ]"
           @update:model-value="emit('patch', { tables: $event === 'auto' ? undefined : [] })" />
-      </label>
-      <label v-if="Array.isArray(doc.tables)">
-        表清单
-        <USelectMenu
-          multiple
-          :model-value="doc.tables"
-          :items="tables"
-          @update:model-value="emit('patch', { tables: $event })" />
       </label>
       <label>
         订阅刷新间隔（毫秒）
@@ -122,12 +117,29 @@ function link() {
         业务动作绑定
         <USelectMenu
           multiple
+          aria-label="业务动作绑定"
+          :placeholder="bindings.actions?.length ? '选择业务动作' : '暂无可用动作'"
           :model-value="doc.actions ?? []"
           :items="bindings.actions ?? []"
           @update:model-value="emit('patch', { actions: $event })" />
       </label>
+      <label v-if="Array.isArray(doc.tables)" class="wide">
+        表清单
+        <USelectMenu
+          multiple
+          aria-label="表清单"
+          placeholder="选择数据表"
+          :model-value="doc.tables"
+          :items="tables"
+          @update:model-value="emit('patch', { tables: $event })" />
+      </label>
     </div>
-    <h3>注册的 GraphQL 文档</h3>
+  </section>
+  <section class="panel secondary">
+    <h2>
+      <UIcon name="i-lucide-file-code-2" />
+      GraphQL 文档
+    </h2>
     <div class="entry" v-for="(d, i) in doc.documents">
       <code>{{ d }}</code>
       <UButton
@@ -136,26 +148,37 @@ function link() {
         移除
       </UButton>
     </div>
-    <form @submit.prevent="addDocument">
+    <form class="mt-4" @submit.prevent="addDocument">
       <UTextarea
-        class="w-full font-mono"
+        class="w-full"
+        :ui="{ base: 'font-mono bg-slate-50 leading-6' }"
         :rows="3"
         v-model="clientDoc"
         required
         placeholder="query { … }"
         aria-label="注册文档" />
       <div class="actions">
-        <UButton variant="outline" color="primary" type="submit" label="添加文档" />
+        <UButton
+          variant="outline"
+          color="primary"
+          type="submit"
+          icon="i-lucide-plus"
+          label="添加文档" />
       </div>
     </form>
   </section>
   <section class="panel secondary">
-    <h2>网关组合</h2>
+    <h2>
+      <UIcon name="i-lucide-network" />
+      网关组合
+    </h2>
     <p v-if="!bindings.services?.length">宿主尚未注册下游服务。</p>
-    <label v-else>
+    <label v-else class="mt-4 grid gap-2">
       下游服务
       <USelectMenu
         multiple
+        aria-label="下游服务"
+        placeholder="选择下游服务"
         :items="bindings.services"
         :model-value="gateway.services ?? []"
         @update:model-value="emit('patch', { gateway: { ...gateway, services: $event } })" />
@@ -187,18 +210,46 @@ function link() {
     </form>
   </section>
   <section class="panel secondary">
-    <h2>配置文件</h2>
-    <p>导入内容进入本地编辑区，发布后生效。</p>
-    <UFileUpload
-      accept="application/json,.json"
-      aria-label="导入 JSON"
-      reset
-      @update:model-value="importFile">
-      <template #default="{ open }">
-        <UButton variant="outline" label="导入 JSON" @click="open()" />
-      </template>
-    </UFileUpload>
-    <p v-if="importError" role="alert">{{ importError }}</p>
-    <div class="actions"><UButton variant="ghost" label="导出当前配置" @click="download" /></div>
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h2>
+          <UIcon name="i-lucide-file-json" />
+          配置文件
+        </h2>
+        <p>导入内容进入本地编辑区，发布后生效。</p>
+      </div>
+      <div class="ms-auto flex flex-wrap justify-end gap-2">
+        <UFileUpload
+          class="w-auto"
+          accept="application/json,.json"
+          aria-label="导入 JSON"
+          reset
+          @update:model-value="importFile">
+          <template #default="{ open }">
+            <UButton variant="outline" icon="i-lucide-upload" label="导入 JSON" @click="open()" />
+          </template>
+        </UFileUpload>
+        <UButton variant="ghost" icon="i-lucide-download" label="导出当前配置" @click="download" />
+      </div>
+    </div>
+    <p v-if="importError" role="alert" class="alert">{{ importError }}</p>
   </section>
 </template>
+
+<style scoped>
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+h2 :deep(.iconify) {
+  color: var(--ui-primary);
+  font-size: 1.125rem;
+}
+@container (min-width: 56rem) {
+  .module-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 24px;
+  }
+}
+</style>

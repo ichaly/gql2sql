@@ -17,9 +17,9 @@ const ResourceRules = defineAsyncComponent(() => import('./components/ResourceRu
 const router = useRouter(),
   route = useRoute()
 const resourceTabs = [
-  { label: '字段', value: '字段', slot: 'fields' },
-  { label: '关系', value: '关系', slot: 'relations' },
-  { label: '规则', value: '规则', slot: 'rules' },
+  { icon: 'i-lucide-columns-3', label: '字段', value: '字段', slot: 'fields' },
+  { icon: 'i-lucide-workflow', label: '关系', value: '关系', slot: 'relations' },
+  { icon: 'i-lucide-list-filter', label: '规则', value: '规则', slot: 'rules' },
 ]
 const pages: Record<string, string> = {
   resources: '资源配置',
@@ -180,11 +180,22 @@ onMounted(() =>
   <UApp :locale="zh_cn" :toaster="null">
     <div class="shell">
       <header>
+        <UButton
+          class="mobile-menu"
+          color="neutral"
+          variant="ghost"
+          aria-label="导航与数据表"
+          icon="i-lucide-menu"
+          @click="drawer = true" />
         <div class="brand">
-          <img class="brand-icon" :src="logo" alt="GQL2SQL" />
+          <img class="brand-icon" :src="logo" alt="" />
+          GQL2SQL
         </div>
         <span class="brand-caption">配置控制台</span>
-        <UBadge color="neutral" variant="subtle" class="module">{{ moduleName }}</UBadge>
+        <span class="module">
+          <UIcon name="i-lucide-database" class="size-4 shrink-0" />
+          {{ moduleName }}
+        </span>
       </header>
       <UDashboardGroup
         class="layout static inset-auto overflow-visible"
@@ -198,7 +209,7 @@ onMounted(() =>
           :min-size="180"
           :max-size="720"
           resizable
-          :ui="{ body: 'p-0', handle: 'rail-handle' }">
+          :ui="{ body: 'px-3 py-5 scroll-py-2', handle: 'rail-handle' }">
           <ConsoleNav v-bind="navigation" @pick="pick" @navigate="navigate" />
         </UDashboardSidebar>
         <USlideover
@@ -211,30 +222,34 @@ onMounted(() =>
           </template>
         </USlideover>
         <main>
-          <div class="mobile-menu">
-            <UButton
-              variant="soft"
-              label="导航与数据表"
-              icon="i-lucide-menu"
-              @click="drawer = !drawer" />
-          </div>
           <div class="heading">
-            <div>
-              <div class="crumb">{{ moduleName }} / {{ section }}</div>
+            <div class="min-w-0">
+              <div class="crumb" v-if="section === '资源配置'">
+                资源配置
+                <UIcon name="i-lucide-chevron-right" />
+                数据表
+              </div>
               <h1>{{ section === '资源配置' ? selected || '数据表' : section }}</h1>
               <p v-if="section === '资源配置' && current?.comment" class="catalog-comment">
                 {{ current.comment }}
               </p>
             </div>
             <div class="status" v-if="state">
-              已加载 v{{ state.loadedRevision || '—' }} · 已发布 v{{ state.publishedRevision }}
+              <span>已加载 {{ state.loadedRevision ? 'v' + state.loadedRevision : '—' }}</span>
+              <span>已发布 v{{ state.publishedRevision }}</span>
             </div>
           </div>
           <div v-if="error" role="alert" class="alert">
             {{ error }}
             <UButton variant="ghost" label="重新载入" @click="run(reload)" />
           </div>
-          <p class="notice" role="status" v-if="notice">{{ notice }}</p>
+          <div role="status">
+            <p v-if="notice" class="notice">{{ notice }}</p>
+            <p v-else-if="busy && !state" class="muted">正在加载配置…</p>
+          </div>
+          <p v-if="state && !current && section === '资源配置'" class="panel">
+            未发现数据表，请检查引擎设置中的表发现模式。
+          </p>
           <template v-if="section === '资源配置' && current">
             <div class="panel">
               <UTabs
@@ -246,6 +261,7 @@ onMounted(() =>
                   <div class="section-head">
                     <h2>
                       字段可见性
+                      <span class="count">{{ current.columns.length }}</span>
                       <UBadge v-if="current.viewKey != null" variant="subtle" color="neutral">
                         只读视图 · {{ current.viewKey || '无唯一键' }}
                       </UBadge>
@@ -259,10 +275,11 @@ onMounted(() =>
                   </div>
                   <UTable class="fields" :data="current.columns" :columns="fieldColumns">
                     <template #name-cell="{ row }">
-                      <span class="inline-flex items-center gap-2">
+                      <span class="flex items-center gap-2">
                         <FieldIcon :column="row.original" />
                         <span class="min-w-0">
-                          <code>{{ row.original.name }}</code>
+                          <code class="field-name">{{ row.original.name }}</code>
+                          <code class="compact-type muted">{{ row.original.type }}</code>
                           <span v-if="row.original.comment" class="catalog-comment">
                             {{ row.original.comment }}
                           </span>
@@ -277,7 +294,7 @@ onMounted(() =>
                         :color="
                           effective?.fields?.includes(row.original.name) ? 'primary' : 'neutral'
                         "
-                        variant="subtle">
+                        variant="soft">
                         {{
                           locked(selected + '.' + row.original.name)
                             ? '宿主锁定'
@@ -332,8 +349,11 @@ onMounted(() =>
             @patch="Object.assign(doc, $event)"
             @replace="doc = $event" />
           <section v-if="section === '版本历史'" class="panel">
-            <h2>版本历史</h2>
-            <p v-if="!versions.length">尚无保存记录。</p>
+            <div v-if="!versions.length && !error" class="empty" role="status">
+              <UIcon name="i-lucide-history" class="size-8 text-muted" />
+              <h2>{{ busy ? '正在加载版本…' : '暂无版本记录' }}</h2>
+              <p v-if="!busy">保存草稿或发布配置后，可在这里查看记录。</p>
+            </div>
             <div class="entry" v-for="v in versions" :key="v.revision">
               <span>
                 <b>v{{ v.revision }}</b>
@@ -356,16 +376,21 @@ onMounted(() =>
               @click="run(() => listHistory(true))" />
           </section>
           <footer v-if="state && section !== '版本历史'">
-            <span>{{ dirty ? '有未保存的修改' : '编辑版本 v' + state.revision }}</span>
+            <span role="status" :class="{ dirty }">
+              <UIcon :name="dirty ? 'i-lucide-pencil-line' : 'i-lucide-git-branch'" />
+              {{ dirty ? '有未保存的修改' : '编辑版本 v' + state.revision }}
+            </span>
             <UButton
-              variant="ghost"
-              color="primary"
+              variant="outline"
+              color="neutral"
+              icon="i-lucide-save"
               label="保存草稿"
               :disabled="busy || !dirty"
               @click="save" />
             <UButton
               variant="solid"
               color="primary"
+              icon="i-lucide-eye"
               label="预览发布"
               :disabled="busy"
               @click="review()" />
@@ -400,7 +425,7 @@ onMounted(() =>
       <template #footer>
         <div class="ml-auto flex gap-2">
           <UButton variant="ghost" color="neutral" label="取消" @click="confirm = false" />
-          <UButton label="确认发布" :loading="busy" @click="publish" />
+          <UButton :label="restore ? '确认回滚' : '确认发布'" :loading="busy" @click="publish" />
         </div>
       </template>
     </UModal>
