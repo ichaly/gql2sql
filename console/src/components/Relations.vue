@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import RemoveRelation from './RemoveRelation.vue'
+import RemoveAction from './RemoveAction.vue'
 import type { Table, Resource, Many, Config } from '../api'
 const props = defineProps<{
   table: Table
@@ -122,7 +122,7 @@ function add() {
           公开字段
           <code>{{ r.name }}</code>
         </span>
-        <RemoveRelation
+        <RemoveAction
           :label="relationTypes[key] + '「' + r.name + '」'"
           @confirm="emit('resource', { [key]: resource?.[key]?.filter((_, j) => i !== j) })" />
       </div>
@@ -144,7 +144,7 @@ function add() {
         中间表名
         <code>{{ r.table }}</code>
       </span>
-      <RemoveRelation
+      <RemoveAction
         :label="'多对多关系「' + r.from.table + ' ↔ ' + r.to.table + '」（中间表 ' + r.table + '）'"
         @confirm="
           emit(
@@ -154,7 +154,10 @@ function add() {
         " />
     </div>
   </section>
-  <h2>关系声明</h2>
+  <h2>
+    <UIcon name="i-lucide-workflow" />
+    关系声明
+  </h2>
   <form
     class="form-grid relation-form"
     :class="{ 'object-form': mode === '对象关联' }"
@@ -233,12 +236,12 @@ function add() {
           @update:model-value="tenant = typeof $event === 'string' ? $event : ''" />
       </label>
     </template>
-    <div class="submit-row">
+    <div class="action-bar submit-row">
       <UButton
         type="submit"
         icon="i-lucide-plus"
         variant="outline"
-        color="primary"
+        color="neutral"
         label="添加关系" />
     </div>
   </form>
@@ -341,18 +344,10 @@ code {
   }
 }
 .submit-row {
-  display: flex;
-  justify-content: flex-end;
   align-items: flex-end;
   grid-column-end: -1;
 }
-.submit-row button {
-  min-height: 38px;
-}
 @container (min-width: 56rem) {
-  .relation-form {
-    column-gap: 24px;
-  }
   .relation-form:not(.object-form) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }

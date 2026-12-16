@@ -260,6 +260,7 @@ onMounted(() =>
                 <template #fields>
                   <div class="section-head">
                     <h2>
+                      <UIcon name="i-lucide-columns-3" />
                       字段可见性
                       <span class="count">{{ current.columns.length }}</span>
                       <UBadge v-if="current.viewKey != null" variant="subtle" color="neutral">
@@ -359,19 +360,29 @@ onMounted(() =>
                 <br />
                 <small>{{ v.actor }} · {{ v.createdAt }}</small>
               </span>
-              <UButton variant="ghost" label="查看配置" @click="inspect(v.revision)" />
-              <UButton
-                v-if="v.kind === 'publish'"
-                variant="ghost"
-                color="primary"
-                label="回滚到此版"
-                @click="review(v.revision)" />
+              <div class="action-bar ms-auto">
+                <UButton
+                  variant="outline"
+                  color="neutral"
+                  icon="i-lucide-file-code-2"
+                  label="查看配置"
+                  @click="inspect(v.revision)" />
+                <UButton
+                  v-if="v.kind === 'publish'"
+                  variant="outline"
+                  color="neutral"
+                  icon="i-lucide-history"
+                  label="回滚到此版"
+                  @click="review(v.revision)" />
+              </div>
             </div>
-            <UButton
-              v-if="!historyEnd"
-              variant="ghost"
-              label="加载更多"
-              @click="run(() => listHistory(true))" />
+            <div v-if="!historyEnd" class="action-bar mt-4">
+              <UButton
+                variant="outline"
+                color="neutral"
+                label="加载更多"
+                @click="run(() => listHistory(true))" />
+            </div>
           </section>
           <footer v-if="state && section !== '版本历史'">
             <span role="status" :class="{ dirty }">
@@ -406,7 +417,9 @@ onMounted(() =>
         }}</pre>
       </template>
       <template #footer>
-        <UButton class="ml-auto" variant="ghost" label="关闭" @click="inspecting = undefined" />
+        <div class="action-bar ms-auto">
+          <UButton color="neutral" variant="ghost" label="关闭" @click="inspecting = undefined" />
+        </div>
       </template>
     </UModal>
     <UModal v-model:open="confirm" :title="restore ? '预览回滚' : '预览发布'">
@@ -421,7 +434,7 @@ onMounted(() =>
         <p v-if="error" role="alert" class="alert">{{ error }}</p>
       </template>
       <template #footer>
-        <div class="ml-auto flex gap-2">
+        <div class="action-bar ms-auto">
           <UButton variant="ghost" color="neutral" label="取消" @click="confirm = false" />
           <UButton :label="restore ? '确认回滚' : '确认发布'" :loading="busy" @click="publish" />
         </div>

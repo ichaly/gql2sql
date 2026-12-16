@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import RemoveAction from './RemoveAction.vue'
 import type { Config, Bindings, Resource } from '../api'
 const props = defineProps<{ doc: Config; bindings: Bindings; tables: string[] }>()
 const emit = defineEmits<{ patch: [value: Partial<Config>]; replace: [value: Config] }>()
@@ -140,27 +141,26 @@ function link() {
       <UIcon name="i-lucide-file-code-2" />
       GraphQL 文档
     </h2>
-    <div class="entry" v-for="(d, i) in doc.documents">
+    <div class="entry removable" v-for="(d, i) in doc.documents">
       <code>{{ d }}</code>
-      <UButton
-        variant="ghost"
-        @click="emit('patch', { documents: doc.documents?.filter((_, j) => i !== j) })">
-        移除
-      </UButton>
+      <RemoveAction
+        subject="文档"
+        :label="'GraphQL 文档 ' + (i + 1)"
+        @confirm="emit('patch', { documents: doc.documents?.filter((_, j) => i !== j) })" />
     </div>
     <form class="mt-4" @submit.prevent="addDocument">
       <UTextarea
         class="w-full"
-        :ui="{ base: 'font-mono bg-slate-50 leading-6' }"
+        :ui="{ base: 'font-mono bg-(--canvas) leading-6' }"
         :rows="3"
         v-model="clientDoc"
         required
         placeholder="query { … }"
         aria-label="注册文档" />
-      <div class="actions">
+      <div class="action-bar mt-4">
         <UButton
           variant="outline"
-          color="primary"
+          color="neutral"
           type="submit"
           icon="i-lucide-plus"
           label="添加文档" />
@@ -173,27 +173,31 @@ function link() {
       网关组合
     </h2>
     <p v-if="!bindings.services?.length">宿主尚未注册下游服务。</p>
-    <label v-else class="mt-4 grid gap-2">
-      下游服务
-      <USelectMenu
-        multiple
-        aria-label="下游服务"
-        placeholder="选择下游服务"
-        :items="bindings.services"
-        :model-value="gateway.services ?? []"
-        @update:model-value="emit('patch', { gateway: { ...gateway, services: $event } })" />
-    </label>
-    <div class="entry" v-for="(r, i) in gateway.relations">
-      <span>{{ r.from }} → {{ r.to }}</span>
-      <UButton
-        variant="ghost"
-        @click="
+    <div v-else class="form-grid">
+      <label class="wide">
+        下游服务
+        <USelectMenu
+          multiple
+          aria-label="下游服务"
+          placeholder="选择下游服务"
+          :items="bindings.services"
+          :model-value="gateway.services ?? []"
+          @update:model-value="emit('patch', { gateway: { ...gateway, services: $event } })" />
+      </label>
+    </div>
+    <div class="entry removable" v-for="(r, i) in gateway.relations">
+      <code>
+        {{ r.from }}
+        <UIcon name="i-lucide-move-right" class="size-4 align-middle text-muted" />
+        {{ r.to }}
+      </code>
+      <RemoveAction
+        :label="r.from + ' 到 ' + r.to + ' 的关系'"
+        @confirm="
           emit('patch', {
             gateway: { ...gateway, relations: gateway.relations?.filter((_, j) => j !== i) },
           })
-        ">
-        移除
-      </UButton>
+        " />
     </div>
     <form v-if="bindings.services?.length" class="form-grid" @submit.prevent="link">
       <label>
@@ -204,8 +208,13 @@ function link() {
         目标主键
         <UInput required placeholder="crm.Customer.id" v-model="to" />
       </label>
-      <div class="actions">
-        <UButton variant="outline" type="submit" color="primary" label="添加跨模块关系" />
+      <div class="action-bar wide">
+        <UButton
+          variant="outline"
+          type="submit"
+          color="neutral"
+          icon="i-lucide-plus"
+          label="添加跨模块关系" />
       </div>
     </form>
   </section>
@@ -218,7 +227,7 @@ function link() {
         </h2>
         <p>导入内容进入本地编辑区，发布后生效。</p>
       </div>
-      <div class="ms-auto flex flex-wrap justify-end gap-2">
+      <div class="action-bar ms-auto">
         <UFileUpload
           class="w-auto"
           accept="application/json,.json"
@@ -226,10 +235,20 @@ function link() {
           reset
           @update:model-value="importFile">
           <template #default="{ open }">
-            <UButton variant="outline" icon="i-lucide-upload" label="导入 JSON" @click="open()" />
+            <UButton
+              variant="outline"
+              color="neutral"
+              icon="i-lucide-upload"
+              label="导入 JSON"
+              @click="open()" />
           </template>
         </UFileUpload>
-        <UButton variant="ghost" icon="i-lucide-download" label="导出当前配置" @click="download" />
+        <UButton
+          variant="outline"
+          color="neutral"
+          icon="i-lucide-download"
+          label="导出当前配置"
+          @click="download" />
       </div>
     </div>
     <p v-if="importError" role="alert" class="alert">{{ importError }}</p>
@@ -237,19 +256,9 @@ function link() {
 </template>
 
 <style scoped>
-h2 {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-h2 :deep(.iconify) {
-  color: var(--ui-primary);
-  font-size: 1.125rem;
-}
 @container (min-width: 56rem) {
   .module-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    column-gap: 24px;
   }
 }
 </style>

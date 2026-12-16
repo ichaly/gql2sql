@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-const props = defineProps<{ label: string }>()
+const props = defineProps<{ label: string; subject?: string }>()
 const content = computed(
   () =>
     ({
@@ -18,7 +18,7 @@ function confirm() {
 </script>
 
 <template>
-  <div class="remove">
+  <div class="remove shrink-0">
     <UPopover v-model:open="open" arrow :content="content">
       <UTooltip text="移除" :disabled="open">
         <UButton
@@ -33,7 +33,7 @@ function confirm() {
         <div class="p-4">
           <p class="flex items-center gap-2 text-sm font-medium">
             <UIcon name="i-lucide-circle-alert" class="size-4 text-red-400" />
-            确认移除此关系？
+            确认移除此{{ subject ?? '关系' }}？
           </p>
           <div class="mt-3 flex justify-end gap-2">
             <UButton variant="ghost" color="neutral" size="sm" label="取消" @click="open = false" />

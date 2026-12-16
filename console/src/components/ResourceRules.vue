@@ -38,7 +38,10 @@ const caps: Record<Lists, { label: string; icon: string }> = {
         @update:model-value="emit('patch', { tenant: typeof $event === 'string' ? $event : '' })" />
     </label>
   </div>
-  <h2>资源规则</h2>
+  <h2>
+    <UIcon name="i-lucide-list-filter" />
+    资源规则
+  </h2>
   <div class="rules">
     <div
       v-for="({ label, icon }, k) in caps"
@@ -90,12 +93,8 @@ const caps: Record<Lists, { label: string; icon: string }> = {
 <style scoped>
 .basics {
   margin-block: 0 18px;
-  column-gap: 24px;
   padding-bottom: 20px;
   border-bottom: 1px solid var(--line);
-}
-.basics span {
-  font-weight: 500;
 }
 .rules {
   margin-top: 8px;
@@ -115,7 +114,7 @@ const caps: Record<Lists, { label: string; icon: string }> = {
   display: grid;
   grid-template-columns: 1fr 1fr;
   padding: 2px;
-  background: #eff3f4;
+  background: var(--ui-bg-elevated);
   border-radius: 6px;
 }
 .modes label {
@@ -140,15 +139,15 @@ const caps: Record<Lists, { label: string; icon: string }> = {
   min-width: 0;
   width: 100%;
   max-width: 100%;
-  min-height: 36px;
+  min-height: var(--control-height);
 }
 .inherited {
   padding-inline-start: 10px;
 }
 code {
   padding: 2px 8px;
-  background: #eaf5f1;
-  color: #146453;
+  background: var(--accent-soft);
+  color: var(--ui-primary);
   border-radius: 5px;
   font-size: 0.8125rem;
   white-space: normal;

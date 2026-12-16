@@ -7,7 +7,14 @@
   --ui-primary: #006d5c;
   --ui-text-muted: #53676b;
   --ui-text-dimmed: #607177;
+  --ui-text: #30474a;
+  --ui-text-highlighted: #172d31;
+  --ui-bg-elevated: #eff3f4;
+  --ui-border: var(--line);
+  --ui-border-accented: #c6d4d3;
   --line: #dce5e4;
+  --accent-soft: color-mix(in srgb, var(--ui-primary) 8%, white);
+  --control-height: 36px;
   --canvas: #f5f8f8;
   --header: 60px;
   --ui-radius: 0.3125rem;
@@ -15,7 +22,7 @@
 body {
   margin: 0;
   background: var(--canvas);
-  color: #172d31;
+  color: var(--ui-text-highlighted);
 }
 .shell > header {
   display: flex;
@@ -43,7 +50,7 @@ body {
   white-space: nowrap;
   padding-left: 18px;
   border-left: 1px solid var(--line);
-  color: #5b716a;
+  color: var(--ui-text-muted);
   font-size: 14px;
 }
 .module {
@@ -100,7 +107,7 @@ body {
   border-top: 1px solid var(--line);
   font-size: 13px;
   line-height: 20px;
-  color: #51685f;
+  color: var(--ui-text-muted);
 }
 .search {
   width: 100%;
@@ -123,9 +130,7 @@ main {
 }
 .heading,
 .section-head,
-.entry,
-footer,
-.actions {
+.entry {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -142,11 +147,20 @@ h1 {
   margin-top: 6px;
 }
 h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   font-size: 1rem;
   font-weight: 650;
 }
+h2 > .iconify {
+  color: var(--ui-primary);
+  font-size: 1.125rem;
+  flex-shrink: 0;
+}
 h3 {
-  font-size: 15px;
+  font-size: .875rem;
   font-weight: 650;
   margin: 18px 0 9px;
 }
@@ -178,7 +192,7 @@ footer > span,
   padding: 0 7px;
   font: 500 .75rem/1.65 ui-monospace, monospace;
   color: var(--ui-text-muted);
-  background: #edf2f3;
+  background: var(--ui-bg-elevated);
 }
 .panel {
   background: white;
@@ -224,7 +238,6 @@ footer > span,
   overflow-wrap: anywhere;
 }
 .fields {
-  --ui-border: #e7edec;
   --ui-border-accented: var(--line);
   max-width: 100%;
 }
@@ -258,8 +271,8 @@ footer > span,
   max-width: 100%;
   border-radius: 5px;
   padding: 1px 7px;
-  background: #eff3f4;
-  color: #455960;
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-muted);
 }
 .field-status {
   display: inline-flex;
@@ -296,10 +309,11 @@ footer > span,
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin-top: 18px;
+  gap: 16px 24px;
+  margin-top: 16px;
 }
 .form-grid > label {
+  font-weight: 500;
   display: grid;
   min-width: 0;
   align-content: start;
@@ -307,21 +321,33 @@ footer > span,
 }
 .form-grid .select-trigger,
 .form-grid input[data-slot='base'] {
-  min-height: 38px;
+  min-height: var(--control-height);
+  font-weight: 400;
 }
 .entry {
   flex-wrap: wrap;
   padding: 12px 0;
-  border-bottom: 1px solid #e1eae6;
+  border-bottom: 1px solid var(--line);
 }
-.wide,
-.actions {
+.entry.removable {
+  flex-wrap: nowrap;
+}
+.entry code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font-size: .8125rem;
+}
+.wide {
   grid-column: 1/-1;
 }
-.actions,
+.action-bar,
 footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  margin-top: 18px;
+  gap: 8px;
 }
 footer > span {
   margin-right: auto;
@@ -330,6 +356,8 @@ footer > span {
 .snapshot {
   overflow: auto;
   max-height: 55vh;
+  font-size: .8125rem;
+  line-height: 1.6;
   overflow-wrap: anywhere;
   font-family: ui-monospace, monospace;
 }
@@ -356,14 +384,9 @@ footer > span {
 .secondary {
   margin-top: 16px;
 }
-.entry code {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 footer {
   z-index: 2;
   bottom: 0;
-  flex-wrap: wrap;
   padding: 14px 0 max(14px, env(safe-area-inset-bottom));
   margin-top: 6px;
   background: var(--canvas);
@@ -371,9 +394,15 @@ footer {
 @media (min-height: 480px) {
   footer { position: sticky; }
 }
-footer button {
-  min-height: 36px;
-  padding-inline: 14px;
+:is(.action-bar, footer) button {
+  min-height: var(--control-height);
+  padding-inline: 12px;
+  justify-content: center;
+}
+:is(.action-bar, footer) button .iconify {
+  font-size: 1rem;
+  width: 1rem;
+  height: 1rem;
 }
 footer .dirty {
   color: #92400e;
@@ -389,6 +418,7 @@ html {
   }
 }
 @media (max-width: 750px) {
+  :root { --control-height: 40px; }
   .shell > header { padding: 0 12px; gap: 8px; }
   .brand-caption, .rail, .rail-handle { display: none; }
   .brand { font-size: 1rem; gap: 6px; }
@@ -421,7 +451,7 @@ html {
     position: absolute;
     inset: -12px -6px;
   }
-  footer { gap: 8px; margin-top: 0; }
-  footer button { min-height: 40px; flex: 1; justify-content: center; }
+  footer { margin-top: 0; }
+  footer button { flex: 1; }
   footer > span { width: 100%; }
 }
