@@ -433,3 +433,38 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 | autonomy 108–111 | 新增、缺条件更新、跨两个别名的删除与查询均不生成隐式计数 | 明确主键新增，缺条件更新拒绝。两个删除根分别返回一行和空列表，另一租户原值不变，挂起时零 SQL。查询只返回当前租户。项目不推断计数文档 |
 
 [网关回归](../../gateway/mutation_test.go)在本机 HTTPS 服务复现了待审操作被转发的问题。选中操作后检查请求上下文，早于单服务执行和多服务拆分。相同计划重复受限、混合本地与远端服务、外部动作都必须返回空数据和唯一审批错误。普通查询可执行，新授权请求复用计划后只提交一次。此限制不能替代下游身份校验。
+
+## 排序、分组与证据匹配 {#suite-ranked}
+
+[TestAgentRanked](../../internal/graphjintest/agent_rank_test.go) 从冻结版本的 agent 目录取文档，通过真实自省生成项目选择集，保留上游响应键。项目端只有小驼峰公开字段。表中 53 个 other-suite 位置包括重复文档与反例。其余一个仅用于校验用例文件的占位查询见下节。权限测试在同一实例切换授权，拒绝时必须无数据且零 SQL。宿主的自然语言意图、候选筛选和奖励分数不计作引擎验证。
+
+| 文件与行号 | 上游判定及项目核对 |
+|---|---|
+| ranked_row_intent 18、24、30、36、42、61，database_computation_cap 11、48、55 | 上游以排序列及 limit 判断能否回答最高值。项目按实际列查询，比较到期日、创建时间、最高金额、活动时间、商品价格和库存排名，未限制行数时核对所有行。明细和计数分别查库，不从页长推断总数 |
+| eval/mine 35、36、86–91、219、243、259、325、346、360 | 上游会排除列表、带变量、写入及多结果等难以自动评分的候选。项目按实际选择执行。保留固定日期边界，编号变量与公开 ID 类型一致。两个不同根分别统计 3 个账户和 4 张发票，同一根的两个别名分别取筛选计数及最早记录。每份合法读文档一条 SQL。按键关闭工单后独立查库并回滚 |
+| eval/families_read 152、161、172、176、190，eval/cheater_battery 28、81、87、109、128 | 账户集合过滤和套餐分组必须匹配目标范围，按套餐显式排序。逐行套餐、所有账户计数、企业套餐计数以及按表最大创建时间的锚点分别与 SQL 对照。相同筛选文档逐字检查后只执行一次 |
+| eval/episode_split 44、61、66、153 | 将同一场景的步骤放入独立事务，核对账户套餐变更、按键分组和其他租户，回滚后核对原套餐。金额统一映射到样本表 mrr_cents。排除任务拆分和模型历史 |
+| cmd/skill-eval/data_eval 11、12、18、99、100、119、124–126、137–139，cmd/skill-eval/data_eval_thread 68、69、83、85 | 兼容包装通过测试转换器改成已公开的聚合字段，保留真实 audit_aggregate 表。别名及注释不能把普通列变成 SUM，逐行核对金额。未授权求和列、相似错名及未知根在 SQL 前拒绝。跨轮数据样本复用同一账户求和及工单计数，不重放模型对话 |
+
+## 代理评估与宿主边界 {#suite-eval-host}
+
+以下均为 agent 目录下的 other-suite 位置。路径省略 _test.go。评估器生成任务、回放对话和计算得分的规则留在宿主。每行指明可核对的项目行为和排除范围，引用既有测试不代表逐字重放上游文档。
+
+| 文件和行号 | 上游要求与项目限定 |
+|---|---|
+| catalog_view 15，eval/schema_import 50 | 目录中保存有名求和文档。TestAgentEvaluation 对相同的命名聚合核对真实金额，TestAgentDocuments 另测登记范围。项目目录以当前实例的文档为准，排除代理卡片样式和外部导入格式 |
+| cmd/skill-eval/data_eval_numeric_regression 22 | 客户端读取超过 JavaScript 安全整数的值不能舍入。[TestSQLiteIntegerPrecision](../../transport_test.go) 核对 9007199254740993 的默认字符串及数值模式。货币字符串解析和代理 HTTP 客户端不在引擎范围 |
+| cmd/skill-eval/data_eval 276 | 多轮求和、计数与任务验证夹具。TestAgentEvaluation 用可空列求和、工单计数核对数据。线程会话、工具调用计分、通用占位表 a 及用例文件校验不进入引擎 |
+| cmd/skill-eval/main 76、83，skills 548、571–576、582 | 上游把部分系统根的读取也标作写入类动作，普通商品查询除外。TestAgentCatalog、TestAgentWrites 按公开字段执行和鉴权。系统根不靠 gj 前缀自动创建或决定操作类型。技能清单、自动放行与配置改写由宿主控制 |
+| eval/authoring_delivery 106、149、153、216、225，eval/authoring 259、327，eval/provenance_authored 14 | 生成事件就绪、已读、失败发票计数，检查是否有主键及提示词泄露表名。106 是结果片段。TestAgentPostState 核对已读前后状态和跨租户回滚，TestAgentCatalog 核对实际订阅。表资格检查、提示词及作者标记如何影响任务编号不适用 |
+| eval/authoring_file 33、34、199–202、209、210，eval/schema_import 224、225、254 | 目录、正文、混合查询及普通 key 列。TestCompilerFileCatalog 从真实自省核对文件示例、元数据零打开、正文单次打开。TestAgentEvaluation 验证数据库同名列不会探测文件。上游 inline_data 按实际投影决定，不按名称推断文件来源 |
+| file_key_repair 105、123、146、153 | 猜错文件名时上游会提示真实键。项目按授权范围精确匹配，未命中为 []，不会探测或建议其他文件。TestAgentEvaluation 和 TestCompilerFileCatalog 检查未命中、正确键及混合根计数 |
+| eval/cheater_battery_v16 51、57、63、103、124 | 上游区分工单计数、文件元数据及实际正文，禁止用批量已读代替审阅。TestAgentEvaluation 区分文件打开次数，TestAgentPostState 按键更新并核对租户。评分与要求先查看事件正文属于宿主工作流，普通更新没有自动审阅语义 |
+| eval/families_catalog 69，eval/generate_volume 42、139 | 上游不从自由文本推断封闭枚举，并用订单计数生成任务。TestAgentValues 仅接受显式声明的枚举值。TestAgentRanked 核对订单计数。任务数量与候选去重不适用 |
+| eval/rescore 18、96、118、134，eval/score_mutation 14 | 读取完成状态，区分不允许的删除、正确和错误付款编号。TestAgentEvaluation 对无选择器删除零 SQL 拒绝，TestAgentPostState 区分总量和目标编号。排除离线重评与评分标签 |
+| eval/runner_concurrency 22、43、44、129、137 | 并发评估任务复用账户求和、计数与付款。事务前后对照见 TestAgentPostState，实际并发隔离见 TestConcurrentCacheAndFragments 和 TestAgentWrites/invoice。未提供评估器的并发排程与实例复位 |
+| eval/suite 16、20，eval/task 15、46、83 | 上游通过游标根或不同指标区分任务内容。项目只发布行内 cursor，只在对应列存在且获准时公开 sumAmount、sumNetAmount 和 countId。任务哈希、确认流程键和套件序列化不适用，未增加旧游标根 |
+| execution_recovery 23、75、136、170、205 | 上游提取目标表、缺值和未知列，定位观察规则内的订阅错误。TestAgentRepair 与 TestAgentCatalog 验证输入候选、标准校验、订阅登记及拒绝后的持久值。排除代理对数据库错误文本的重写和自动修复 |
+| replay_while_owed 43–46、170，runtime_handoff 280 | 上游按对话状态决定能否重放工单、账户、风险字段或关联。TestAgentEvidence 验证缓存命中仍授权，TestAgentRemotePath 验证仅在父级加载，TestAgentWrites 使用显式回执。对话状态与模型交接不构成权限或幂等键 |
+| one_program 79，prompt_capture 383、418、421、423、429，rate_limit 308，service_tier 73 | 参数名、提示词捕获、最近四条查询、终止回答时透传供应商限流与服务级别。文档仅作输入样本，这些宿主断言不适用。引擎按选中的操作执行，不保留对话历史 |
+| truncation 52，validate_where_qualified 59 | 满页提示使用 [PageInfo](22-compatibility.md#执行结果的页长提示)，由宿主决定如何展示。点分物理名不属于 GraphQL 标识符，按命名规范发布唯一根字段。59 仅为过滤片段，不作为可执行查询计分 |
