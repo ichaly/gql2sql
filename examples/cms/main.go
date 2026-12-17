@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -113,6 +111,7 @@ func validateLanguages(s *engine.Schema) error {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:18670", "本机监听地址")
 	path := flag.String("db", ":memory:", "SQLite 示例数据库")
+	upgrade := flag.Bool("upgrade-assets", false, "离线升级 SQLite 示例库的 8 MiB 媒体表")
 	flag.Parse()
 	driver, dsn := "sqlite3", sqliteDSN(*path)
 	switch os.Getenv("CMS_TEST_DRIVER") {
@@ -120,6 +119,9 @@ func main() {
 		driver, dsn = "pgx", os.Getenv("GQL2SQL_TEST_POSTGRES")
 	case "mysql":
 		driver, dsn = "mysql", os.Getenv("GQL2SQL_TEST_MYSQL")
+	}
+	if *upgrade && (driver != "sqlite3" || *path == ":memory:") {
+		log.Fatal("请指定已有 SQLite 示例库 -db")
 	}
 	dialect := sampleDialect(driver)
 	if dsn == "" {
@@ -138,6 +140,8 @@ func main() {
 		if _, set := cfg.Params["sort_buffer_size"]; !set {
 			cfg.Params["sort_buffer_size"] = "4194304"
 		}
+		// The inline data URL can exceed the driver's default 64 MiB.
+		cfg.MaxAllowedPacket = 0
 		dsn = cfg.FormatDSN()
 	}
 	connector := driver
@@ -150,6 +154,12 @@ func main() {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if *upgrade {
+		if err = upgradeAssets(db); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err = seed(db, driver); err != nil {
 		log.Fatal(err)
 	}
@@ -796,6 +806,15 @@ func seed(db *sql.DB, driver string) error {
 			if err := db.QueryRow("SELECT count(w.last_data_at)+count(w.absence_at)+count(w.absence_count)+count(e.is_absence)+count(w.failure_count)+count(w.retry_at)+count(w.flow_preview)+count(e.delivery_status) FROM app_stock_watches w,app_stock_events e WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移补货提醒和投递表: %w", err)
 			}
+			if driver == "sqlite3" {
+				var ddl string
+				if err := db.QueryRow(assetDDL).Scan(&ddl); err != nil {
+					return err
+				}
+				if strings.Contains(ddl, assetCheck(8<<20)) {
+					return errors.New("请先备份并使用 -db 指定原库运行 -upgrade-assets")
+				}
+			}
 		}
 		return err
 	}
@@ -822,7 +841,7 @@ func seed(db *sql.DB, driver string) error {
 CREATE TABLE app_folders(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(255) NOT NULL CHECK(trim(name)<>''),parent_id INTEGER,UNIQUE(id,tenant_id),FOREIGN KEY(parent_id) REFERENCES app_folders(id),FOREIGN KEY(parent_id,tenant_id) REFERENCES app_folders(id,tenant_id));
 CREATE INDEX folder_parent ON app_folders(tenant_id,parent_id,id);
 CREATE TABLE app_asset_presets(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL CHECK(trim(name)<>''),width SMALLINT NOT NULL CHECK(width BETWEEN 1 AND 1024),height SMALLINT NOT NULL CHECK(height BETWEEN 1 AND 1024),fit VARCHAR(12) NOT NULL DEFAULT 'cover' CHECK(fit IN ('cover','contain','inside','fill')),format VARCHAR(8) NOT NULL DEFAULT 'png' CHECK(format IN ('png','jpeg')),quality SMALLINT NOT NULL DEFAULT 85 CHECK(quality BETWEEN 1 AND 100),UNIQUE(tenant_id,name));
-CREATE TABLE app_assets(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL,folder_id INTEGER,preview TEXT,file_data TEXT NOT NULL CHECK(length(file_data)=64 OR (length(file_data)<=` + strconv.Itoa(base64.StdEncoding.EncodedLen(maxFile)+160) + ` AND file_data LIKE 'data:%;base64,%')),file_version VARCHAR(64) NOT NULL,image_flag SMALLINT NOT NULL CHECK(image_flag IN (0,1)),filename_download VARCHAR(255),description TEXT,tags JSON,location VARCHAR(255),mime_type VARCHAR(128) NOT NULL,file_size INT4 NOT NULL,width SMALLINT,height SMALLINT,focal_x SMALLINT NOT NULL DEFAULT 5000 CHECK(focal_x BETWEEN 0 AND 10000),focal_y SMALLINT NOT NULL DEFAULT 5000 CHECK(focal_y BETWEEN 0 AND 10000),uploaded_by VARCHAR(32) NOT NULL,uploaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,upload_id VARCHAR(36),UNIQUE(tenant_id,upload_id),UNIQUE(id,tenant_id,image_flag),FOREIGN KEY(tenant_id) REFERENCES app_storage(tenant_id),FOREIGN KEY(folder_id) REFERENCES app_folders(id),FOREIGN KEY(folder_id,tenant_id) REFERENCES app_folders(id,tenant_id));
+CREATE TABLE app_assets(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL,folder_id INTEGER,preview TEXT,file_data TEXT NOT NULL ` + assetCheck(maxFile) + `,file_version VARCHAR(64) NOT NULL,image_flag SMALLINT NOT NULL CHECK(image_flag IN (0,1)),filename_download VARCHAR(255),description TEXT,tags JSON,location VARCHAR(255),mime_type VARCHAR(128) NOT NULL,file_size INT4 NOT NULL,width SMALLINT,height SMALLINT,focal_x SMALLINT NOT NULL DEFAULT 5000 CHECK(focal_x BETWEEN 0 AND 10000),focal_y SMALLINT NOT NULL DEFAULT 5000 CHECK(focal_y BETWEEN 0 AND 10000),uploaded_by VARCHAR(32) NOT NULL,uploaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,upload_id VARCHAR(36),UNIQUE(tenant_id,upload_id),UNIQUE(id,tenant_id,image_flag),FOREIGN KEY(tenant_id) REFERENCES app_storage(tenant_id),FOREIGN KEY(folder_id) REFERENCES app_folders(id),FOREIGN KEY(folder_id,tenant_id) REFERENCES app_folders(id,tenant_id));
 CREATE INDEX asset_folder ON app_assets(tenant_id,folder_id,id);
 CREATE INDEX asset_uploader ON app_assets(tenant_id,uploaded_by,id);
 CREATE INDEX asset_recent ON app_assets(tenant_id,uploaded_at,id);
@@ -945,7 +964,7 @@ INSERT INTO app_articles(id,tenant_id,title,category_id,author_id,status,date) V
 			"id INTEGER PRIMARY KEY", "id INTEGER PRIMARY KEY AUTO_INCREMENT",
 			"email_filter TEXT", "email_filter TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin",
 			"payload BLOB", "payload MEDIUMBLOB", "change_data TEXT", "change_data LONGTEXT",
-			"file_data TEXT", "file_data MEDIUMTEXT", "preview TEXT", "preview MEDIUMTEXT",
+			"file_data TEXT", "file_data LONGTEXT", "preview TEXT", "preview MEDIUMTEXT",
 			"CHECK(fit IN", "CHECK(CAST(fit AS BINARY) IN",
 			"CHECK(format IN", "CHECK(CAST(format AS BINARY) IN",
 		).Replace(ddl)

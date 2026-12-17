@@ -59,7 +59,7 @@ Messages 每次按轮读取，按时间正序返回。将最早的 turn 作为 b
 
 ### 媒体库 PDF
 
-仅当宿主将 `CMS_AI_ENDPOINT` 设为 `https://api.openai.com/v1/chat/completions` 且配置了密钥时，才公开以下能力。模型须支持 PDF 输入。沿用媒体库的 8 MiB 文件上限。
+仅当宿主将 `CMS_AI_ENDPOINT` 设为 `https://api.openai.com/v1/chat/completions` 且配置了密钥时，才公开以下能力。模型须支持 PDF 输入。沿用媒体库的 50 MiB 文件上限。
 
 在 AI 助手中点击「附上媒体库 PDF」，选择有权查看的原件。点击「发送」时才会把文件上传至 OpenAI。文件将离开当前工作区，使用前请确认允许外发。一次勾选一至十个不同的 PDF，按勾选顺序逐个上传。取消勾选可移除。上传中关闭窗口会取消当前请求并停止后续上传。中途失败可以在当前窗口重试，已收到的引用会复用。后续提问不自动附带原件，取消或失败也不能撤销已经到达提供商的文件。每个文件仍受宿主大小限制，提供商还可能限制总大小。
 
@@ -1520,7 +1520,7 @@ mutation {
 
 ## 图片上传和编辑
 
-媒体库通过 `assets.fileData` 提交上传摘要与替换文件，通过 `assetChunk` 下载原件。每个文件限 1 字节至 8 MiB。服务端用 mimetype 检测内容，支持 PNG、JPEG、WebP、纯文本、CSV、JSON、PDF、ZIP、DOCX、XLSX、PPTX、MP3、WAV、Ogg 音频、MP4 和 WebM。以写入输入的自省说明列出的 MIME 类型为准。检测依赖文件开头的内容，无法识别的类型拒绝保存。图片另做解码校验，其他文件没有进行完整格式解析或病毒扫描。
+媒体库通过 `assets.fileData` 提交上传摘要与替换文件，通过 `assetChunk` 下载原件。每个文件限 1 字节至 50 MiB。服务端用 mimetype 检测内容，支持 PNG、JPEG、WebP、纯文本、CSV、JSON、PDF、ZIP、DOCX、XLSX、PPTX、MP3、WAV、Ogg 音频、MP4 和 WebM。以写入输入的自省说明列出的 MIME 类型为准。检测依赖文件开头的内容，无法识别的类型拒绝保存。图片另做解码校验，其他文件没有进行完整格式解析或病毒扫描。
 
 非图片详情和分享页提供原件下载，宽高和缩略图为空，不显示图片编辑和焦点控件。商品封面的选择器和数据库外键都限制为同租户图片。若用文档替换仍在引用的封面，整个事务回滚。解除引用后可复用已上传分片重试。
 
@@ -1546,7 +1546,7 @@ query TaggedMedia($tags: [String!]!) {
 
 ### 按版本下载原件
 
-示例宿主将 [文件扩展的分段查询](operations.md#按版本分段读取文件)映射为 `assetChunk`。先读取 `assets` 的 `fileVersion`，再按同一版本分段请求。详情和访客分享只加载元数据与缩略图。下载或编辑原图时按 768 KiB 分段，8 MiB 原件共 11 次请求。浏览器增量计算规范 data URL 的 SHA-256，校验通过后才生成完整 Blob。可以中途取消。撤销分享、替换或删除导致后续请求失效时，浏览器丢弃已收到的片段。此方式仍需要容纳整个文件，尚未实现直接流式写盘。
+示例宿主将 [文件扩展的分段查询](operations.md#按版本分段读取文件)映射为 `assetChunk`。先读取 `assets` 的 `fileVersion`，再按同一版本分段请求。详情和访客分享只加载元数据与缩略图。下载或编辑原图时按 768 KiB 分段，50 MiB 原件共 67 次请求。浏览器增量计算规范 data URL 的 SHA-256，校验通过后才生成完整 Blob。可以中途取消。撤销分享、替换或删除导致后续请求失效时，浏览器丢弃已收到的片段。此方式仍需要容纳整个文件，尚未实现直接流式写盘。
 
 ```graphql
 query AssetChunk($id: ID!, $version: String!, $offset: Int!) {
@@ -1699,7 +1699,32 @@ MySQL 示例默认将 CMS 连接的 `sort_buffer_size` 上限设为 4 MiB。显�
 
 **存储配额** 按租户计算，示例中每个租户默认 100 MiB。只累计原始文件字节，同内容的不同记录分别占用配额，不计预览、临时分片和 Base64 开销。实际数据库占用会更高。编辑者查询上传状态可见 `usedBytes` 和 `limitBytes`。本地单文件新增和替换在发送分片前预检，网址导入在暂存后预检，批量编辑已有记录时以数据库判定为准。每次新增、替换和删除都会在同一事务内更新用量。超限时文件、用量、活动记录和分片清理一起回滚。
 
-**旧示例库需迁移。** 文件表需增加可空的 `upload_id VARCHAR(36)`、唯一约束 `(tenant_id,upload_id)` 及只读 `file_version` 列，回填规范数据 URL 的 SHA-256。S3 部署可复用 `file_data` 的已有摘要。扩大内联文件长度约束，保证数据库支持单条 8 MiB 原件编码后的写入。临时分片改用二进制列，SQLite、PostgreSQL、MySQL 分别使用 BLOB、BYTEA、MEDIUMBLOB。升级前应让原有上传完成或过期，旧 Base64 文本分片不能当作新分片使用。为每个租户建立 `app_storage` 记录，按已有文件的 `SUM(file_size)` 回填用量并设置足够的上限，再添加外键和更新媒体审计触发器。启动不会自动升级已有 SQLite 表。
+#### 扩大媒体表容量
+
+新示例库支持每份原件最多 50 MiB。内联存储会把原件编码为 data URL，最大长度为 69,905,228 字符，包含预留的 160 个前缀字符。MySQL 内联部署先将服务端 `max_allowed_packet` 设为 128 MiB 并重连，宿主从服务端读取包上限。S3 部署的媒体表只存 64 位摘要。
+
+从上一版 8 MiB 示例库升级前，停止写入，等待上传结束并备份数据库。SQLite 预留重建表和事务日志所需的磁盘空间。仅对使用原始长度约束的 SQLite 示例文件运行以下命令。升级会在事务内复制数据，恢复索引与触发器并校验外键，不重放审计或配额增量。成功后按原命令启动。
+
+```sh
+go -C examples/cms run -tags sqlite_fts5 . -db /path/to/demo.db -upgrade-assets
+```
+
+PostgreSQL 和 MySQL 仅用于隔离的 `cms_e2e` 测试库。若要保留旧数据，先核对原约束名及 11,184,972 的旧长度上限，再按所用数据库执行对应语句。
+
+```sql
+-- PostgreSQL
+ALTER TABLE app_assets DROP CONSTRAINT app_assets_file_data_check,
+  ADD CONSTRAINT app_assets_file_data_check CHECK(length(file_data)=64 OR
+    (length(file_data)<=69905228 AND file_data LIKE 'data:%;base64,%'));
+
+-- MySQL 8.4
+ALTER TABLE app_assets DROP CHECK app_assets_chk_1,
+  MODIFY file_data LONGTEXT NOT NULL,
+  ADD CONSTRAINT asset_data_length CHECK(length(file_data)=64 OR
+    (length(file_data)<=69905228 AND file_data LIKE 'data:%;base64,%'));
+```
+
+**更早版本还需先迁移文件结构。** 文件表需增加可空的 `upload_id VARCHAR(36)`、唯一约束 `(tenant_id,upload_id)` 及只读 `file_version` 列，回填规范数据 URL 的 SHA-256。S3 部署可复用 `file_data` 的已有摘要。扩大内联文件长度约束，保证数据库支持单条 50 MiB 原件编码后的写入。临时分片改用二进制列，SQLite、PostgreSQL、MySQL 分别使用 BLOB、BYTEA、MEDIUMBLOB。升级前应让原有上传完成或过期，旧 Base64 文本分片不能当作新分片使用。为每个租户建立 `app_storage` 记录，按已有文件的 `SUM(file_size)` 回填用量并设置足够的上限，再添加外键和更新媒体审计触发器。启动不会自动升级已有 SQLite 表。
 
 网络中断后重新保存即可续传。刷新页面后须重新选择相同文件并填写表单。每个账号最多暂存 8 份上传，从首片开始有效一小时。取消上传会清除本次分片。过期内容立即停止对外可用，下一次成功写入首片时清理。
 
@@ -1722,7 +1747,7 @@ mutation Cancel($sha256: String!) {
 }
 ```
 
-临时分片以原始字节存入示例数据库。偏移和配额共用一次主键关联查询，首片在事务中清理过期项、创建上传记录并写入分片，后续每片执行一次条件更新和一次插入。提交时按位置一次读出分片，校验摘要并级联删除。批量保存多份不同文件时每份单独解析，尚未做批量合并。浏览器示例使用单连接。[独立连接测试](../examples/cms/uploads_test.go)单独验证两个文件同时增长、只剩一个字节时仅有一笔更新提交。同账号首片和网址导入共用 8 份临时上传额度。PostgreSQL 和 MySQL 在统计前锁定账号行，内置管理员没有账号行，因此使用租户的存储记录。SQLite 在写事务开始时取得写锁。最终合并会锁定待消费的上传及分片。详见[双进程验证和开销](spec/22-compatibility.md#双进程上传)。当前 8 MiB 文件需要 43 次分片写入，GraphQL 请求体上限仍为 1 MiB。读取原件会在内存中组装完整的 data URL。列表只选所需元数据，详情再取原件。
+临时分片以原始字节存入示例数据库。偏移和配额共用一次主键关联查询，首片在事务中清理过期项、创建上传记录并写入分片，后续每片执行一次条件更新和一次插入。提交时按位置一次读出分片，校验摘要并级联删除。批量保存多份不同文件时每份单独解析，尚未做批量合并。浏览器示例使用单连接。[独立连接测试](../examples/cms/uploads_test.go)单独验证两个文件同时增长、只剩一个字节时仅有一笔更新提交。同账号首片和网址导入共用 8 份临时上传额度。PostgreSQL 和 MySQL 在统计前锁定账号行，内置管理员没有账号行，因此使用租户的存储记录。SQLite 在写事务开始时取得写锁。最终合并会锁定待消费的上传及分片。详见[双进程验证和开销](spec/22-compatibility.md#双进程上传)。50 MiB 文件需要 267 次分片写入，GraphQL 请求体上限仍为 1 MiB。读取原件会在内存中组装完整的 data URL。列表与详情只选所需元数据和缩略图，下载或编辑时再取原件。
 
 ### 从网址导入
 
@@ -1751,7 +1776,7 @@ mutation ReplaceFile($id: ID!, $version: String!, $sha256: String!) {
 
 ### S3 原件存储
 
-不配置 S3 时，示例把原件存入数据库。使用已有私有桶时，启动前设置以下环境变量，并用 `go -C examples/cms run -tags sqlite_fts5 . -db /path/to/new-demo.db` 指向独立的持久化示例库。两种部署均支持 GraphQL 分段读取，授权调用方也可显式选择 `assets.fileData` 获取完整 data URL，单文件上限为 8 MiB。
+不配置 S3 时，示例把原件存入数据库。使用已有私有桶时，启动前设置以下环境变量，并用 `go -C examples/cms run -tags sqlite_fts5 . -db /path/to/new-demo.db` 指向独立的持久化示例库。两种部署均支持 GraphQL 分段读取，授权调用方也可显式选择 `assets.fileData` 获取完整 data URL，单文件上限为 50 MiB。
 
 | 环境变量 | 用途 |
 |---|---|

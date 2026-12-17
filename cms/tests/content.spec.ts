@@ -1,7 +1,7 @@
 import { createClient } from 'graphql-sse'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,7 +22,7 @@ import {
   type OperationDefinitionNode,
 } from 'graphql'
 const chunkSize = 192 * 1024,
-  fileLimit = 8 * 1024 * 1024
+  fileLimit = 50 * 1024 * 1024
 const env = process.env
 let schema: GraphQLSchema
 test.beforeAll(async ({ request }) => {
@@ -7933,8 +7933,8 @@ test('网址导入受来源和权限限制，支持跨片重试及原件核对',
   }
 })
 
-test('8 MiB 上传下载与替换只发送旧版本摘要', async ({ page: p }) => {
-  test.setTimeout(90000)
+for (const size of [8, 50]) test(`${size} MiB 上传下载与替换只发送旧版本摘要`, async ({ page: p }, info) => {
+  test.setTimeout(180000)
   await login(p)
   const changes: Record<string, any>[] = []
   const ranges: { offset: number; version: string }[] = []
@@ -7950,14 +7950,18 @@ test('8 MiB 上传下载与替换只发送旧版本摘要', async ({ page: p }) 
     if (query.includes('query AssetChunk(')) ranges.push(variables)
     if (query.includes('rows:assets(')) reads.push(query)
   })
-  const name = 'large-source'
-  const raw = Buffer.alloc(fileLimit, 'a')
-  const file = { name: name + '.txt', mimeType: 'text/plain', buffer: raw }
+  const name = 'large-source-' + size
+  const raw = Buffer.alloc(size << 20, 'a')
+  const path = info.outputPath(name + '.txt')
+  writeFileSync(path, raw)
   await p.getByRole('link', { name: '媒体库' }).click()
   await button(p, '新增').click()
   const choose = p.locator('input[data-asset]')
-  await choose.setInputFiles({ ...file, buffer: Buffer.alloc(fileLimit + 1) })
-  await expect(p.getByText('请选择不超过 8 MiB 的非空文件。')).toBeVisible()
+  const large = info.outputPath('oversize.txt')
+  writeFileSync(large, '')
+  truncateSync(large, fileLimit + 1)
+  await choose.setInputFiles(large)
+  await expect(p.getByText('请选择不超过 50 MiB 的非空文件。')).toBeVisible()
   // Observe the browser API, not just the HTTP body: no whole-file data URL.
   const encoded: number[] = []
   await p.exposeFunction('recordSize', (n: number) => encoded.push(n))
@@ -7968,7 +7972,7 @@ test('8 MiB 上传下载与替换只发送旧版本摘要', async ({ page: p }) 
       return read.call(this, blob)
     }
   })
-  await choose.setInputFiles(file)
+  await choose.setInputFiles(path)
   await expect(p.getByLabel('名称')).toHaveValue(name)
   await button(p, '保存').click()
   await p.getByRole('heading', { name, exact: true }).click({ timeout: 45000 })
@@ -7976,23 +7980,23 @@ test('8 MiB 上传下载与替换只发送旧版本摘要', async ({ page: p }) 
     .update('data:text/plain;base64,' + raw.toString('base64'))
     .digest('hex')
   expect(sql(`select file_version,file_size from app_assets where name='${name}'`)).toBe(
-    checksum + '|' + fileLimit,
+    checksum + '|' + raw.length,
   )
-  expect(parts).toBe(Math.ceil(fileLimit / chunkSize))
+  expect(parts).toBe(Math.ceil(raw.length / chunkSize))
   expect(encoded.length).toBe(parts)
   expect(Math.max(...encoded)).toBe(chunkSize)
-  expect(encoded.reduce((sum, n) => sum + n, 0)).toBe(fileLimit)
+  expect(encoded.reduce((sum, n) => sum + n, 0)).toBe(raw.length)
   await expect(p.getByRole('link', { name: '下载文件', exact: true })).toBeVisible()
   expect(reads.some((q) => q.includes('query Detail('))).toBe(true)
   expect(reads.every((q) => !/\bfileData\b/.test(q))).toBe(true)
   expect(ranges).toHaveLength(0)
-  const pending = p.waitForEvent('download')
+  const pending = p.waitForEvent('download', { timeout: 90000 })
   await p.getByRole('link', { name: '下载文件', exact: true }).click()
   expect(readFileSync(await (await pending).path()).equals(raw)).toBe(true)
-  expect(ranges.map((r) => r.offset)).toEqual(Array.from({ length: 11 }, (_, i) => i * (768 << 10)))
+  expect(ranges.map((r) => r.offset)).toEqual(Array.from({ length: Math.ceil(raw.length / (768 << 10)) }, (_, i) => i * (768 << 10)))
   expect(ranges.every((r) => r.version === checksum)).toBe(true)
   const next = Buffer.from('updated')
-  await choose.setInputFiles({ ...file, name: 'new.txt', buffer: next })
+  await choose.setInputFiles({ mimeType: 'text/plain', name: 'new.txt', buffer: next })
   await expect(p.getByLabel('下载文件名')).toHaveValue('new.txt')
   await button(p, '保存').click()
   await expect(p.locator('dialog[open]')).toHaveCount(0)
@@ -15215,5 +15219,50 @@ test('库存字段纠错后重新授权，撤权不返回缓存数据', async ({
     expect(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1")).toBe(String(stock + 1))
   } finally {
     expect((await editor(fixedWrite(stock))).data).toEqual(expected)
+  }
+})
+
+test('50 MiB 上传超过旧上限后断点续传并取消', async ({ page: p }, info) => {
+  await login(p)
+  const path = info.outputPath('cancel-large.txt')
+  writeFileSync(path, '')
+  truncateSync(path, fileLimit)
+  const resume = 44 * chunkSize
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const offsets: number[] = []
+  await p.route('**/graphql', async (route) => {
+    const req = route.request()
+    if (req.method() !== 'POST' || !req.postDataJSON().query.includes('mutation Chunk('))
+      return route.continue()
+    const { offset } = req.postDataJSON().variables
+    offsets.push(offset)
+    if (offset + chunkSize < resume) return route.continue()
+    const result = await route.fetch()
+    expect((await result.json()).data.uploadChunk).toBe(offset + chunkSize)
+    if (offset + chunkSize === resume) return route.abort('connectionreset')
+    await held
+    await route.fulfill({ response: result })
+  })
+  await p.getByRole('link', { name: '媒体库' }).click()
+  await button(p, '新增').click()
+  await p.locator('input[data-asset]').setInputFiles(path)
+  await expect(p.getByLabel('名称')).toHaveValue('cancel-large')
+  await button(p, '保存').click()
+  await expect(p.getByText('上传中断，重新保存可续传。')).toBeVisible({ timeout: 15000 })
+  expect(sql('select received from app_uploads')).toBe(String(resume))
+  await button(p, '保存').click()
+  try {
+    await expect.poll(() => sql('select count(*) from app_parts')).toBe('45')
+    expect(offsets).toEqual(Array.from({ length: 45 }, (_, i) => i * chunkSize))
+    await button(p, '取消上传').click()
+    await expect(p.getByText('上传已取消。')).toBeVisible()
+    expect(sql('select count(*) from app_parts')).toBe('0')
+    expect(sql('select count(*) from app_uploads')).toBe('0')
+    expect(sql("select count(*) from app_assets where name='cancel-large'")).toBe('0')
+  } finally {
+    release()
   }
 })

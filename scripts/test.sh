@@ -11,7 +11,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 pg=$(docker run -d -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1::5432 postgres:18-alpine)
-mysql=$(docker run -d -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=engine -p 127.0.0.1::3306 mysql:8.4.2)
+mysql=$(docker run -d -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=engine -p 127.0.0.1::3306 mysql:8.4.2 --max-allowed-packet=128M)
 tries=0
 until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 &&
       docker exec "$mysql" mysql -h127.0.0.1 -uroot engine -e 'SELECT 1' >/dev/null 2>&1; do

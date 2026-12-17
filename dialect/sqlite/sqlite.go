@@ -20,6 +20,13 @@ func (my Dialect) Quote(s string) string {
 	return quote + strings.ReplaceAll(s, quote, quote+quote) + quote
 }
 
+// ASCIIBytes lets substr seek to a byte offset without scanning all prior
+// UTF-8 characters. SQLite casts to the database encoding, so keep text
+// semantics in UTF-16 databases.
+func (my Dialect) ASCIIBytes(expr string) string {
+	return "CASE WHEN length(CAST('x' AS BLOB))=1 THEN CAST(" + expr + " AS BLOB) ELSE " + expr + " END"
+}
+
 // SQLite gives aggregates no affinity. Bind the boundary using its storage
 // class, leaving mixed ISO text and Unix timestamps in native sort order.
 func (my Dialect) AggregateCursor(value string) any {

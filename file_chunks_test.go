@@ -13,6 +13,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
+	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/extensions/files"
 )
 
@@ -82,4 +83,26 @@ func TestFileChunks(t *testing.T) {
 			t.Fatal("hidden column accepted")
 		}
 	})
+}
+
+func TestSQLiteFileEncoding(t *testing.T) {
+	for _, encoding := range []string{"UTF-8", "UTF-16le", "UTF-16be"} {
+		t.Run(encoding, func(t *testing.T) {
+			db := sqliteDB(t)
+			exec(t, db, "PRAGMA encoding='"+encoding+"'")
+			exec(t, db, "CREATE TABLE files(id INTEGER PRIMARY KEY,body TEXT,kind TEXT,rev TEXT,size INTEGER)")
+			exec(t, db, "INSERT INTO files VALUES(1,'data:text/plain;base64,YWJj','text/plain','v',3)")
+			var enc string
+			if err := db.QueryRow("PRAGMA encoding").Scan(&enc); err != nil || !strings.EqualFold(enc, encoding) {
+				t.Fatal(enc, err)
+			}
+			chunks := files.Chunks{Table: "files", Name: "part", Data: "body", Version: "rev", MIME: "kind", Size: "size"}
+			cfg := engine.Config{Resources: []engine.Resource{{Table: "files", Fields: []string{"id", "body", "kind", "rev", "size"}}}, Extensions: []engine.Extension{chunks.Register}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }}
+			api := setup(t, db, sqlite.Dialect{}, &cfg)
+			data := success(t, api.Execute(t.Context(), `{part(id:1,version:"v",offset:0){data}}`, "", nil))
+			if data["part"].(map[string]any)["data"] != "YWJj" {
+				t.Fatal(data)
+			}
+		})
+	}
 }

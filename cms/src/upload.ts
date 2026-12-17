@@ -26,7 +26,8 @@ export function useImageURL(source: () => string | Blob | undefined) {
   return url
 }
 export const fileTitle = (name: string) => name.replace(/\.[^.]+$/, '') || name
-export const maxFileBytes = 8 * 1024 * 1024
+export const maxFileMiB = 50
+export const maxFileBytes = maxFileMiB * 1024 * 1024
 // The resume key is needed before the first request. Stream the digest, then
 // encode only the requested slices, including when resuming a queued file.
 async function checksum(blob: Blob, signal: AbortSignal) {

@@ -1040,6 +1040,8 @@ cfg.Extensions = append(cfg.Extensions, parts.Register)
 
 每段调用一次 `get` 策略，检查读取列、主键和版本过滤权限，执行包含租户、行约束、主键和版本的单条 SQL。版本失效或记录不可见返回空，权限拒绝返回错误。每段最多 768 KiB 原始数据。首段传 `offset: 0`，按返回的 `nextOffset` 继续，直到等于 `size`。中途失效时丢弃所有已读分段。参见 [CMS 示例](cms.md#按版本下载原件)。
 
+SQLite 内联文件按数据库编码处理。UTF-8 库对 Base64 按字节定位，截取后只返回该段文本。UTF-16 库按字符定位。外部存储仍由 `Read` 处理。详见[分段读取实测](spec/22-compatibility.md#内联文件分段读取)。
+
 ## 按名称执行已登记操作
 
 宿主可用 `Config.MaxRegisteredDefinitions` 限制每个文档集中操作与片段定义的总数。默认零表示不限，负数配置无效。完全相同的文档只计一次，匿名操作也计入。超过上限时，构建或 `WithDocuments` 返回 `*gql2sql.DocumentLimitError`，其 `Limit` 为配置上限。替换文档集按新集合单独计算。工作区可以保留超限草稿，发布失败时当前版本不变。

@@ -39,8 +39,18 @@ func (my Chunks) Register(schema *engine.Schema) error {
 		q := d.Quote
 		data, mime := q(my.Data), q(my.MIME)
 		if my.Read == nil {
+			// The payload is ASCII. Measure its prefix in the same units.
+			prefix := mime
+			binary, fast := d.(interface{ ASCIIBytes(string) string })
+			if fast {
+				data, prefix = binary.ASCIIBytes(data), binary.ASCIIBytes(mime)
+			}
 			// One-based start after "data:" + MIME + ";base64,".
-			data = "SUBSTR(" + data + ",14+LENGTH(" + mime + ")+" + d.Bind(1) + "," + strconv.Itoa(base64.StdEncoding.EncodedLen(chunkBytes)) + ")"
+			data = "SUBSTR(" + data + ",14+LENGTH(" + prefix + ")+" + d.Bind(1) + "," + strconv.Itoa(base64.StdEncoding.EncodedLen(chunkBytes)) + ")"
+			if fast {
+				// Return text so scanning into a Go string needs no byte-slice copy.
+				data = "CAST(" + data + " AS TEXT)"
+			}
 		}
 		return data + "," + mime + "," + q(my.Size) + "," + q(my.Version)
 	})

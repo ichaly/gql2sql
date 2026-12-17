@@ -1,5 +1,6 @@
 import { ref, watch } from 'vue'
 import { ChangeError } from './api'
+import { maxFileMiB } from './upload'
 import type { ChildRelation } from './data'
 export const english = ref(localStorage.cmsLanguage === 'en')
 export function tr(zh: string, en: string) {
@@ -221,11 +222,11 @@ function describe(e: unknown) {
   if (code === 'invalid value for file_data')
     return tr('文件校验失败，请重新选择。', 'File verification failed. Choose another file.')
   if (code === 'file')
-    return tr('请选择不超过 8 MiB 的非空文件。', 'Choose a non-empty file up to 8 MiB.')
+    return tr(`请选择不超过 ${maxFileMiB} MiB 的非空文件。`, `Choose a non-empty file up to ${maxFileMiB} MiB.`)
   if (code === 'image')
     return tr(
-      '请选择不超过 8 MiB 的 PNG、JPEG 或 WebP 图片。',
-      'Choose a PNG, JPEG or WebP up to 8 MiB.',
+      `请选择不超过 ${maxFileMiB} MiB 的 PNG、JPEG 或 WebP 图片。`,
+      `Choose a PNG, JPEG or WebP up to ${maxFileMiB} MiB.`,
     )
   if (code === 'json') return tr('请检查 JSON 格式。', 'Check the JSON syntax.')
   if (code === 'csv')
