@@ -69,7 +69,30 @@ subscription Watch($watch: String!, $pos: ID) {
 
 宿主先校验身份和当前租约。用 `box.Load(ctx, owner, id, fence)` 取得位置，把 `pos.Cursor()` 用于恢复。收到成功帧后调用 `next, inserted, err := pos.Record(ctx, frame, watch.Frame{Cursor: cursor})`。追加订阅传末行游标，普通快照传空字符串。只在成功后替换位置。连续相同的摘要和游标不访问数据库，也不证明租约仍然有效。新帧用一次条件更新和一次插入提交，遇到 `ErrStale` 停止旧任务。存储上限为 64 至 65535 字节，超出后保存带有 `truncated` 和 UTF-8 文本 `prefix` 的 JSON，摘要始终覆盖完整数据。
 
-`box.Preview(ctx, owner, cutoff)` 分三组返回候选，每组按 ID 最多 200 条。宿主持有预览，五分钟内用同一身份调用 `preview.Apply(ctx, owner, selection)`。普通清理只从 `preview.Candidates()` 选取到期的 `Expire` 和超过保留期的孤立事件 `DeleteEvents`。只有用户明确勾选的长期暂停规则才可写入 `DeletePaused`。每组一次批量写入，选中项不再满足预览条件时整批回滚。重新预览才能清理刚失去关联的旧事件。
+### 事件保留与清理
+
+宿主调用 `box.Preview(ctx, owner, policy)` 取得清理预览，保存五分钟以内。只向当前身份提供 `preview.Candidates()` 中的编号，确认后以同一身份调用 `preview.Apply(ctx, owner, selection)`。每组至多 200 条。处理完一批后重新预览，不能按原偏移量翻页。各组同一事务提交，任何选中行消失、版本不符或条件不再成立都会整批回滚。
+
+| watch.CleanupPolicy | 候选及保留规则 |
+| --- | --- |
+| 始终检查 | Expire 标记已到期的活动规则 |
+| InactiveBefore | DeleteEvents 删除早于该时间的孤立事件，DeletePaused 只允许显式选中的长期暂停规则 |
+| HistoryBefore | TrimHistory 裁剪早于该时间且仍有关联规则的终态事件，恰好等于界限的保留 |
+| MaxEventsPerWatch | TrimHistory 按规则保留最新 N 条终态事件，按创建时间、修订号和摘要标记降序排列 |
+
+时间和数量零值分别关闭对应条件，负数和未来时间会被拒绝。同时开启两项历史条件时，过期或超出数量的事件均可选。待投递、等待批准、摘要排队或仍有排期的事件不进入 TrimHistory，也不占历史额度。宿主必须独立授权清理操作，禁止直接把客户端传入的策略用于删除。
+
+只查看每条规则最新一条时无需清理。为 watchEvents 登记可分组列 watch_id，复用 distinct，按下列条件筛选已投递或已忽略的事件。示例时间戳类型是十进制毫秒字符串。
+
+```graphql
+query LatestWatchEvents($since: String!) {
+  watchEvents(
+    where: {createdAt: {gte: $since}, deliveryStatus: {in: ["delivered", "suppressed"]}}
+    distinct: [watchId]
+    orderBy: [{createdAt: desc}, {revision: desc}]
+  ) { id watchId }
+}
+```
 
 ### 窗口摘要
 

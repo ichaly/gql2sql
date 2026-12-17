@@ -229,7 +229,7 @@ func TestWatchCleanup(t *testing.T) {
  ('attached','A','old',1,'z','{}',false,1),('foreign','B','gone',1,'x','{}',false,1)`)
 		preview := func(want watch.Selection) *watch.Cleanup {
 			t.Helper()
-			p, err := box.Preview(ctx, "A", time.Now().Add(-time.Hour))
+			p, err := box.Preview(ctx, "A", watch.CleanupPolicy{InactiveBefore: time.Now().Add(-time.Hour)})
 			if err != nil {
 				t.Fatal(err)
 			}

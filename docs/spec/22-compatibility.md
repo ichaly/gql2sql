@@ -8,6 +8,18 @@
 
 上游 v3.28.38 的 332 个集成测试声明中，202 个 SQL 范围测试各关联一个主要 Case，其余 130 个保留在 [baseline.tsv](../../internal/graphjintest/baseline.tsv)。2,111 个源码位置包含重复、负例、辅助函数与编译器片段。P2 应先复核 qcode、psql 和 graph 下的独立语义，再按其他后端、服务和 SDK 分组处理。动态文档通过源函数和实际调用恢复。未归类的语料不能计入已支持。
 
+## 历史上限与清理复查
+
+2026-12-17，[上游数量上限](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watches_test.go#L372-L405)在页长五时保留十条中的最新三条。[投影](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watches_test.go#L1760-L1779)按时间筛选并为两个来源各留最新一条。项目[三库测试](../../watch_history_test.go)把输入扩大到 210 条，分两次确认删除 200 和 7 条。处理前以一条 SQL 核对两个来源的最新行和顺序，处理后核对最新三条和全部保留编号。时间戳相同时按修订号、摘要标记打破平局。
+
+[上游过期与失联](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watches_test.go#L1141-L1223)可在存在其他规则时直接删除新近孤立行。项目沿用预览、孤立保留期和精确归属检查，禁止依据一页规则推断失联。新增的 TrimHistory 只处理仍有关联的终态行，预览时和提交时各用一次集合操作，按时间清理不计算排名。待处理任务保留，不占额度。预览后改为待投递或删除较新行导致原排名变化，提交失败，前面的删除也回滚。
+
+新增一个服务层组合场景，订阅专项三库竞态 15/15。CMS 补货宿主 3/3，双存储浏览器专项 12/12。追加实时订阅竞态三库 3/3，回滚后计数不变，首次成功提交后从 216 直接变为 16。补货和历史示例通过 GraphQL.js 自省重建与校验。默认未开启历史清理。
+
+原文 27/526，显式改写 339/526。按[契约差异分组](#契约差异分组与预览)复查，项目严格验收 PostgreSQL 202/202、MySQL 和 SQLite 各 162/162。与前批比较，526 项结果、59 项差异、215 条契约追踪、332 条范围、2,111 条清单和 44 条 AdventureWorks 记录一致。1,008 条断言按库、轨道、函数、状态核对一致。集成新增 0、回退 0，Directus 官方操作和编译器位置均无新增。下一批核对[线程事件](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/threads_test.go#L119-L140)的顺序和结束语义。
+
+根模块、gateway、CMS 宿主的测试、竞态、vet 和构建通过。临时三库完整脚本通过。Apple M1 Max 本轮单次基准，200 条规则变更 0.783 ms、4 SQL，跨来源别名 1.434 ms、1 HTTP 和 2 SQL，MySQL 分组窗口深页 3.355 ms、1 SQL。请求次数不变，单次读数不作提速结论。
+
 ## 结构化判定与共享限流
 
 2026-12-17，[上游八项流程测试](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_flow_test.go#L36-L248)使用命名流程、内联图和模型客户端。项目由宿主绑定[强类型配置](../extensions.md#结构化流程判定)，固定输出约束，计算包含指令、地址、模型、服务等级和毫秒窗口的摘要。保留 json_object 请求格式和服务等级，不暴露提供商凭据或模型参数给 GraphQL 用户。未实现上游内联流程图解释器，不将模拟响应记为线上服务联调。
@@ -86,7 +98,7 @@ Apple M1 Max 并行回归时，200 条访问规则变更用 4 条 SQL，耗时 1
 
 | 来源 | 数量 | 项目契约与待验证项 |
 |---|---:|---|
-| [watches](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watches_test.go) | 48 | 按 GraphQL 列表、授权、游标和事务检查点验证。REST 包装只保留来源。还需核对跨页裁剪、保存查询清理、分布式恢复与 Webhook 投递 |
+| [watches](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watches_test.go) | 48 | 按 GraphQL 列表、授权、游标和事务检查点验证。REST 包装只保留来源。[历史上限与清理复查](#历史上限与清理复查)覆盖跨页裁剪，继续核对保存查询清理、分布式恢复与 Webhook 投递 |
 | [watch_first_wave](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_first_wave_test.go) | 13 | 重连两项与重试三项已有专项证据，无事件检测三项见[提醒对照](#无事件提醒)。摘要、暂缓提醒见已有证据，能力列表与文档提示单独核对 |
 | [watch_review](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_review_test.go) | 9 | 预览、批准、拒绝、单键、变更和错误分别核对。两种决定均用标准动作列表回读，保留宿主启停开关。未逐条复现上游完整证据结构 |
 | [watch_flow](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_flow_test.go) | 8 | [固定结果和投递字段](#流程结果与投递)、[共享限流与提供商协议](#结构化判定与共享限流)已有专项，仍缺内联图和真实提供商联调 |

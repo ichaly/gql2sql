@@ -176,4 +176,25 @@ func TestStockWatch(t *testing.T) {
 	if _, _, err := w.Take(ctx, time.Minute, w.resolve); err != sql.ErrNoRows {
 		t.Fatal(err)
 	}
+	preview, err := w.Preview(ctx, "editor", watch.CleanupPolicy{MaxEventsPerWatch: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := preview.Candidates()
+	if len(selected.TrimHistory) != 2 {
+		t.Fatal(selected)
+	}
+	if err := preview.Apply(ctx, "editor", selected); err != nil {
+		t.Fatal(err)
+	}
+	const history = `{stockEvents{revision deliveryStatus}}`
+	if got := call("editor", history, nil, true); !reflect.DeepEqual(got, row{"stockEvents": []any{row{"revision": "3", "deliveryStatus": "failed"}}}) {
+		t.Fatal(got)
+	}
+	if got := call("publisher", history, nil, true); !reflect.DeepEqual(got, row{"stockEvents": []any{}}) {
+		t.Fatal(got)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM app_notifications WHERE recipient='editor' AND subject='" + subject + "'").Scan(&n); err != nil || n != 2 {
+		t.Fatal(err, n)
+	}
 }

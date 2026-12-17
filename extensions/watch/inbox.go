@@ -23,7 +23,7 @@ import (
 type Inbox struct {
 	db                                                      *sql.DB
 	d                                                       catalog.Dialect
-	cleanup                                                 [3]cleanupQuery
+	cleanup                                                 cleanupPlan
 	limit                                                   int
 	rules, samples, load, advance, insert, terminal, active string
 	digest                                                  digestQueries
