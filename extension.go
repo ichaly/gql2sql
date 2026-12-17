@@ -425,10 +425,7 @@ func (my *Schema) ExternalMutation(name, description string, args gql.FieldConfi
 		return nil
 	}
 	e := my.engine
-	if e.external == nil {
-		e.external = map[string]bool{}
-	}
-	e.external[name] = true
+	e.rules[name] = ExternalMutation
 	my.mutations[name] = &gql.Field{Description: description, Args: args, Type: gql.NewObject(gql.ObjectConfig{Name: ExternalMutationType(name), Fields: fields}), Resolve: func(p gql.ResolveParams) (any, error) {
 		v, err := run(p)
 		if err != nil {

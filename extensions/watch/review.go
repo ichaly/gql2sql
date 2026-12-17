@@ -63,7 +63,7 @@ func (my *Inbox) review(resource string, resolve ResolveAction, flow *FlowPrevie
 	where := " WHERE id=" + b(n) + " AND owner_ref=" + b(n+1) + " AND " + fields[0] + "=" + b(n+2)
 	revoke := write + ",fence=" + b(n) + " WHERE id=" + b(n+1) + " AND owner_ref=" + b(n+2) + " AND " + fields[0] + "=" + b(n+3)
 	write += where
-	return engine.Action{Resource: resource, Description: "仅审核一条本人可见的订阅" + label + "。keys 必须恰好包含一个主键。", ReadKeys: fields, Args: args,
+	return engine.Action{Exclusive: true, Resource: resource, Description: "仅审核一条本人可见的订阅" + label + "。keys 必须恰好包含一个主键。", ReadKeys: fields, Args: args,
 		Rows: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) ([]any, error) {
 			keys := args["keys"].([]any)
 			if len(keys) != 1 || g.Tenant == "" || resolve == nil {

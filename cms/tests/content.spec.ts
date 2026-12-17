@@ -14643,6 +14643,15 @@ test('补货提醒分别审核流程与投递，收件人收到一封邮件后�
     await toggle.click()
     await expect(toggle).toBeChecked()
     await button(p, '补货提醒').click()
+    const mixed = await graphql(p, token, `mutation {
+      createStockWatch
+      ...Review
+    } fragment Review on Mutation {
+      accept:reviewStockAction(keys:["pending"],expectedActionHash:"unknown",decision:approve){id}
+    }`)
+    expect(mixed.data ?? null).toBeNull()
+    expect(mixed.errors.map((e: { message: string }) => e.message)).toEqual(['exclusive action cannot be combined with other mutations'])
+    expect(sql("SELECT count(*) FROM app_stock_watches WHERE owner_ref='" + id + "'")).toBe('0')
     await button(p, '创建提醒').click()
     await expect(button(p, '批准流程')).toBeDisabled()
     await p.getByLabel('模拟低库存商品数').fill('0')

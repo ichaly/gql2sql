@@ -145,8 +145,8 @@ func (my remote) Query(ctx context.Context, in *graphql.QueryInput, out any) err
 // Plans contain schema and route information only. Tokens, grants, variables
 // and returned rows are evaluated separately for each request.
 type plans struct {
-	managed  bool
-	external map[string]bool
+	managed bool
+	rules   engine.MutationRules
 	*lru.Cache[string, federation.QueryPlanList]
 }
 
@@ -157,8 +157,8 @@ func (my plans) Retrieve(ctx *federation.PlanningContext, _ *string, planner fed
 	if plan, ok := my.Get(ctx.Query); ok {
 		return plan, nil
 	}
-	if my.managed || len(my.external) > 0 {
-		if err := engine.CheckMutationRoots(ctx.Query, my.managed, my.external); err != nil {
+	if my.managed || len(my.rules) > 0 {
+		if err := engine.CheckMutationRoots(ctx.Query, my.managed, my.rules); err != nil {
 			return nil, err
 		}
 	}
@@ -176,7 +176,7 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 	var sources []*graphql.RemoteSchema
 	services := map[string]*backend{}
 	roots := map[string]string{}
-	external := map[string]bool{}
+	rules := make(engine.MutationRules)
 	for _, svc := range c.Services {
 		if svc.Name == "" || services[svc.Name] != nil {
 			return nil, fmt.Errorf("invalid or duplicate service %q", svc.Name)
@@ -216,7 +216,9 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 					return nil, fmt.Errorf("duplicate root %s", key)
 				}
 				if root == schema.Mutation && f.Type.Name() == engine.ExternalMutationType(f.Name) {
-					external[f.Name] = true
+					rules[f.Name] = engine.ExternalMutation
+				} else if root == schema.Mutation && strings.HasPrefix(f.Description, engine.ExclusivePrefix) {
+					rules[f.Name] = engine.ExclusiveMutation
 				}
 				roots[key] = svc.Name
 			}
@@ -240,7 +242,7 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		return joined{b, plan.Schema, name}
 	}
 	cache, _ := lru.New[string, federation.QueryPlanList](256)
-	g, err := federation.New(sources, federation.WithExecutor(&execution{owners: roots}), federation.WithQueryerFactory(&factory), federation.WithQueryPlanCache(plans{managed: c.management != "", external: external, Cache: cache}))
+	g, err := federation.New(sources, federation.WithExecutor(&execution{owners: roots}), federation.WithQueryerFactory(&factory), federation.WithQueryPlanCache(plans{managed: c.management != "", rules: rules, Cache: cache}))
 	if err != nil {
 		return nil, err
 	}

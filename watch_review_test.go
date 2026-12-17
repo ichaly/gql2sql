@@ -36,8 +36,14 @@ func TestWatchActionReview(t *testing.T) {
 		}
 		var reported error
 		api := setup(t, db, d, &engine.Config{Resources: []engine.Resource{{Name: "WatchRule", Table: "watch_rules", Tenant: "owner_ref", Fields: []string{"id", "action_hash", "approved_hash", "rejected_hash"}, Operations: []string{"list", "get"}}},
-			Actions: map[string]engine.Action{"reviewWatchAction": box.ReviewAction("WatchRule", resolve)},
-			Policy:  policy, OnError: func(_ context.Context, e error) { reported = e },
+			Actions: map[string]engine.Action{
+				"reviewWatchAction": box.ReviewAction("WatchRule", resolve),
+				"editRule": {Resource: "WatchRule", Type: gql.Boolean, Run: func(context.Context, engine.Runner, engine.Grant, map[string]any) (any, error) {
+					t.Fatal("unexpected edit")
+					return nil, nil
+				}},
+			},
+			Policy: policy, OnError: func(_ context.Context, e error) { reported = e },
 		})
 		ctx := context.WithValue(t.Context(), identity{}, "A")
 		const doc = `mutation Review($ids:[ID!]!,$decision:WatchActionDecision!,$hash:String!){reviewWatchAction(keys:$ids,decision:$decision,expectedActionHash:$hash){id actionHash approvedHash rejectedHash}}`
@@ -54,6 +60,21 @@ func TestWatchActionReview(t *testing.T) {
 			if err != nil || n != 0 || wantA != approved || wantB != rejected {
 				t.Fatal(err, n, a, b)
 			}
+		}
+		if r := api.Execute(engine.WithWritesHeld(ctx), doc, "", vars("approve", hash, "orders")); r.Data != nil || len(r.Errors) != 1 || r.Errors[0].Message != "mutation requires approval" {
+			t.Fatal(r)
+		}
+		check(nil, nil)
+		counter := &counting{Runner: db}
+		for _, mixed := range []string{
+			`mutation($hash:String!){editRule ...Approve} fragment Approve on Mutation{ok:reviewWatchAction(keys:["orders"],decision:approve,expectedActionHash:$hash){id}}`,
+			`mutation($hash:String!){reviewWatchAction(keys:["orders"],decision:approve,expectedActionHash:$hash){id} ... on Mutation{alias:editRule @skip(if:true)}}`,
+		} {
+			r := api.ExecuteOn(ctx, counter, mixed, "", row{"hash": hash})
+			if r.Data != nil || len(r.Errors) != 1 || r.Errors[0].Message != "exclusive action cannot be combined with other mutations" || counter.queries.Load() != 0 || counter.execs.Load() != 0 {
+				t.Fatal(r.Errors, r.Data, counter.queries.Load(), counter.execs.Load())
+			}
+			check(nil, nil)
 		}
 		for _, tc := range []struct {
 			args row

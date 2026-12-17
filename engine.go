@@ -236,7 +236,7 @@ type Engine struct {
 	cursors                  *subtle.AESSIV
 	resources                []PublicResource
 	managed                  bool
-	external                 map[string]bool
+	rules                    MutationRules
 	readOnly                 bool
 	streams                  chan struct{}
 	refresh                  time.Duration
@@ -329,7 +329,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	}
 	parsed, _ := lru.New[string, *ast.Document](256)
 	results, _ := lru.New[[sha256.Size]byte, string](256)
-	e := &Engine{maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results}
+	e := &Engine{rules: make(MutationRules), maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results}
 	e.rejected, _ = lru.New[[sha256.Size]byte, fieldIssue](64)
 	key := slices.Clone(c.CursorKey)
 	if key == nil {
@@ -617,7 +617,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		for name, action := range group.actions {
 			m := models[action.Resource]
 			_, conflict := c.Actions[name]
-			if !publicField(name) || group.roots[name] != nil || m == nil || group.read && conflict {
+			if !publicField(name) || group.roots[name] != nil || m == nil || group.read && (conflict || action.Exclusive) {
 				return nil, fmt.Errorf("invalid action %q", name)
 			}
 			if action.Rows != nil {
@@ -1117,7 +1117,7 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 			return failure("unregistered document")
 		}
 	}
-	external, err := checkExternal(parsed, op, my.external, scope.pooled)
+	external, err := my.rules.check(parsed, op, scope.pooled)
 	if err != nil {
 		return failure(err.Error())
 	}

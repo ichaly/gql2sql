@@ -147,7 +147,7 @@ func (my *Engine) RegisteredDocuments() ([]RegisteredDocument, error) {
 }
 
 // CheckMutationRoots checks distributed plans before they can split a mixed operation.
-func CheckMutationRoots(query string, managed bool, external map[string]bool) error {
+func CheckMutationRoots(query string, managed bool, rules MutationRules) error {
 	doc, err := parseDocument(query)
 	if err != nil {
 		return err
@@ -160,7 +160,7 @@ func CheckMutationRoots(query string, managed bool, external map[string]bool) er
 					return errors.New("configuration mutation must execute alone")
 				}
 			}
-			if _, err := checkExternal(doc, op, external, true); err != nil {
+			if _, err := rules.check(doc, op, true); err != nil {
 				return err
 			}
 		}
@@ -168,13 +168,41 @@ func CheckMutationRoots(query string, managed bool, external map[string]bool) er
 	return nil
 }
 
-func checkExternal(doc *ast.Document, op *ast.OperationDefinition, external map[string]bool, pooled bool) (bool, error) {
-	if len(external) == 0 || op.Operation != ast.OperationTypeMutation {
+// MutationRules identifies fields that must stay isolated before planning.
+type MutationRules map[string]MutationMode
+type MutationMode uint8
+
+const (
+	ExternalMutation MutationMode = iota + 1
+	ExclusiveMutation
+	// ExclusivePrefix carries the restriction through standard introspection.
+	ExclusivePrefix = "仅可与同一动作的其他别名一起执行。\n\n"
+)
+
+func (my MutationRules) check(doc *ast.Document, op *ast.OperationDefinition, pooled bool) (bool, error) {
+	if len(my) == 0 || op.Operation != ast.OperationTypeMutation {
 		return false, nil
 	}
-	n, others := rootKinds(doc, op, func(name string) bool { return external[name] })
-	if n > 0 && (n != 1 || others != 0 || !pooled) {
-		return false, errors.New("external mutation must execute alone outside SQL transactions")
+	var first string
+	n, others := rootKinds(doc, op, func(name string) bool {
+		if my[name] == 0 {
+			return false
+		}
+		if first == "" {
+			first = name
+		}
+		return first == name
+	})
+	switch my[first] {
+	case ExternalMutation:
+		if n != 1 || others != 0 || !pooled {
+			return false, errors.New("external mutation must execute alone outside SQL transactions")
+		}
+		return true, nil
+	case ExclusiveMutation:
+		if others != 0 {
+			return false, errors.New("exclusive action cannot be combined with other mutations")
+		}
 	}
-	return n == 1, nil
+	return false, nil
 }

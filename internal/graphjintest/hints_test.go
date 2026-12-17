@@ -302,3 +302,89 @@ func TestAgentDocuments(t *testing.T) {
 		}
 	})
 }
+
+// Replay the reads behind the agent's completion decisions. Model answers,
+// rewrite attempts and exhaustion handling are not database assertions.
+func TestAgentEvidence(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "agent/agent_test.go", 43, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		deny := false
+		revision := "1"
+		cfg := engine.Config{StripTablePrefixes: []string{"proof_"}, Policy: func(context.Context, engine.Access) (engine.Grant, error) {
+			if deny {
+				return engine.Grant{}, engine.ErrFieldDenied
+			}
+			return engine.Grant{}, nil
+		}, Revision: func(context.Context, engine.Runner, string, string) (string, error) { return revision, nil }}
+		addAgentTables(t, db, &cfg,
+			agentFixture{"production_orders", "id INTEGER PRIMARY KEY,product_name VARCHAR(64)", "(1,'Northstar House Blend 340g')", "id product_name"},
+			agentFixture{"invoices", "id VARCHAR(10) PRIMARY KEY,status VARCHAR(12)", "('INV-2','open'),('INV-1','paid')", "id status"},
+		)
+		api, err := engine.New(t.Context(), db, d.dialect, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var name, a, b, paid, open string
+		if err := db.QueryRow("SELECT p.product_name,a.id,b.id,a.status,b.status FROM proof_production_orders p CROSS JOIN proof_invoices a CROSS JOIN proof_invoices b WHERE a.id<b.id").Scan(&name, &a, &b, &paid, &open); err != nil || name != "Northstar House Blend 340g" || a != "INV-1" || b != "INV-2" || paid != "paid" || open != "open" {
+			t.Fatal(err, name, a, b, paid, open)
+		}
+		orders := row{"productionOrders": []row{{"productName": name}}}
+		invoices := []row{{"id": a, "status": paid}, {"id": b, "status": open}}
+		ids := row{"invoices": []row{{"id": a}, {"id": b}}}
+		observed := new(atomic.Bool)
+		if d.name == "sqlite" {
+			observed = watchReads(t, db)
+		}
+		public := strings.NewReplacer("production_orders", "productionOrders", "product_name", "productName", "invoices(limit:", "invoices(orderBy:{id:asc},limit:", "invoices {", "invoices(orderBy:{id:asc}) {")
+		run := func(line int, vars, want row, miss bool) {
+			t.Helper()
+			doc := public.Replace(docs[line])
+			if vars != nil {
+				doc = strings.Replace(doc, "query", "query($id:ID!)", 1)
+			}
+			observed.Store(false)
+			r := api.Execute(t.Context(), doc, "", vars)
+			if deny {
+				if len(r.Errors) != 1 || r.Errors[0].Message != "access denied" || r.Data != nil || observed.Load() {
+					t.Fatal(line, r.Errors, r.Data)
+				}
+				return
+			}
+			got, err := json.Marshal(r.Data)
+			expected, _ := json.Marshal(want)
+			if len(r.Errors) != 0 || result(got, err, expected).status != "matched" || d.name == "sqlite" && observed.Load() != miss {
+				t.Fatal(line, doc, r.Errors, string(got), string(expected), observed.Load())
+			}
+		}
+		run(1108, nil, orders, true)
+		deny = true
+		run(1232, nil, nil, false)
+		deny = false
+		vars := row{"id": "INV-1"}
+		first := row{"invoices": invoices[:1]}
+		run(1132, vars, first, true)
+		run(1140, vars, first, false)
+		run(1140, row{"id": "INV-2"}, row{"invoices": invoices[1:]}, true)
+		run(1140, row{"id": "missing"}, row{"invoices": []any{}}, true)
+		run(1164, nil, first, true)
+		run(1164, nil, first, false)
+		run(1171, nil, row{"invoices": invoices}, true)
+		run(1205, nil, ids, true)
+		for _, line := range []int{1612, 1697, 1724, 1753, 1793, 1853, 1898} {
+			if docs[line] != docs[1205] {
+				t.Fatal(line, docs[line])
+			}
+		}
+		if _, err := db.Exec("UPDATE proof_invoices SET status='refunded' WHERE id='INV-1'"); err != nil {
+			t.Fatal(err)
+		}
+		revision = "2"
+		var current string
+		if err := db.QueryRow("SELECT status FROM proof_invoices WHERE id='INV-1'").Scan(&current); err != nil || current != "refunded" {
+			t.Fatal(err, current)
+		}
+		run(1140, vars, row{"invoices": []row{{"id": a, "status": current}}}, true)
+		deny = true
+		run(1132, vars, nil, false)
+	})
+}

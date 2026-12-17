@@ -36,12 +36,17 @@ func TestServiceMutations(t *testing.T) {
 					}
 				})
 				var extensions []engine.Extension
+				var actions map[string]engine.Action
 				if name == "ledger" {
+					actions = map[string]engine.Action{"confirmNote": {Resource: "Note", Exclusive: true, Type: gql.Boolean, Run: func(context.Context, engine.Runner, engine.Grant, map[string]any) (any, error) {
+						calls.Add(1)
+						return true, nil
+					}}}
 					extensions = []engine.Extension{func(s *engine.Schema) error {
 						return s.ExternalMutation("sendNote", "Send note", nil, gql.Fields{"sent": {Type: gql.Boolean}}, func(gql.ResolveParams) (any, error) { calls.Add(1); return map[string]any{"sent": true}, nil })
 					}}
 				}
-				api, err := engine.New(ctx, db, d.d, engine.Config{Extensions: extensions, Resources: []engine.Resource{{Table: table, Fields: []string{"id", column}, Writable: []string{column}}}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+				api, err := engine.New(ctx, db, d.d, engine.Config{Actions: actions, Extensions: extensions, Resources: []engine.Resource{{Table: table, Fields: []string{"id", column}, Writable: []string{column}}}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -59,6 +64,16 @@ func TestServiceMutations(t *testing.T) {
 			h, err := gateway.Compose(ctx, cfg)
 			if err != nil {
 				t.Fatal(err)
+			}
+			for _, doc := range []string{
+				`mutation{tickets(id:1,update:{status:"closed"}){id} ...Review} fragment Review on Mutation{ok:confirmNote}`,
+				`mutation{confirmNote ... on Mutation{tickets(id:1,update:{status:"closed"}){id}}}`,
+			} {
+				got := request(t, h, "staff", doc, nil)
+				var status string
+				if err := tickets.QueryRow("SELECT status FROM tickets WHERE id=1").Scan(&status); err != nil || status != "open" || calls.Load() != 0 || !strings.Contains(got, "exclusive action cannot be combined with other mutations") {
+					t.Fatal(got, err, status, calls.Load())
+				}
 			}
 			for _, doc := range []string{
 				`mutation{tickets(id:1,update:{status:"closed"}){id} ...Send} fragment Send on Mutation{sent:sendNote{sent}}`,

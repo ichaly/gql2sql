@@ -16,6 +16,9 @@ const actionBatch = 200
 type Action struct {
 	Description string
 	Resource    string
+	// Exclusive permits only aliases of this same action in a mutation.
+	// All aliases still run in the normal SQL transaction.
+	Exclusive bool
 	// ReadKeys adds keys: [ID!]! to a mutation. Lock all requested rows
 	// under the action and list/get scopes before Run. Non-nil declares
 	// the additional physical columns read by the handler.
@@ -56,6 +59,10 @@ func (my *Engine) action(name string, t *tableSchema, a Action) *gql.Field {
 	description := a.Description
 	if description == "" {
 		description = "执行 " + m.Name + " 的业务动作 " + name + "。"
+	}
+	if a.Exclusive {
+		my.rules[name] = ExclusiveMutation
+		description = ExclusivePrefix + description
 	}
 	return &gql.Field{Description: description, Type: a.Type, Args: a.Args, Resolve: func(p gql.ResolveParams) (any, error) {
 		discard := a.Rows != nil && p.Args["returnRows"] == false
