@@ -113,7 +113,7 @@ func (my *Store) Propose(ctx context.Context, owner, slot, label, preview string
 		}
 		kind, label = "origin", string(raw)
 	}
-	if _, err := tx.ExecContext(ctx, my.questions, id, kind, label, id, preview); err != nil {
+	if _, err := tx.ExecContext(ctx, my.firstPair, id, kind, label, id, "asking", preview); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {

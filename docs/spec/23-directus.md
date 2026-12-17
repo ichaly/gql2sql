@@ -95,6 +95,8 @@
 
 #### 库存工具与审批
 
+[审批续跑与自动写入](22-compatibility.md#审批续跑与自动写入)使用本地测试宿主复核事务，未增加公开模型写工具或 Directus 完整操作。
+
 [Directus 工具转换](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/utils/chat-request-tool-to-ai-sdk-tool.ts)按名称查内置工具，未指定时默认 ask，always 无需逐次确认。自定义定义仅提供结构，由客户端执行。[流式对话](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/lib/create-ui-stream.ts)限制 10 步。项目中 [ai.Tool](../../extensions/ai/tools.go) 绑定宿主回调，使用同一 Draft 7 校验路径。示例仅允许自省中声明的 stockTool，默认 disabled，不向模型发布工具。启用后可逐次询问或仅本轮允许。客户端不能提供任意执行地址或 GraphQL 文档。
 
 [宿主](../../examples/cms/ai_test.go)三库竞态 9/9，覆盖结构化生成、多轮聊天和库存查询。两个引擎共享专用游标密钥，每页一行读回 run、asking、approved、action、result。真实 GraphQL 拒绝其他账号和重复决定，库存查询在执行时重验账号、所属租户、行与字段。已确认另一租户商品只返回空列表、归属不匹配拒绝。追加撤回库存字段权限的专项 3/3，未重复累计。自省重建后由 GraphQL.js 校验[九个示例操作](../cms.md#ai-填写)。

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
@@ -15,14 +16,14 @@ import (
 var ErrInactive = errors.New("run unavailable")
 
 type Store struct {
-	d                                      catalog.Dialect
-	runs, events                           string
-	db                                     *sql.DB
-	start, claim, renew, cancel, drop      string
-	appendEvent, finish, expired, sweep    string
-	record, read                           string
-	ask, decide, decision, resume          string
-	hold, questions, ready, take, proposal string
+	d                                                 catalog.Dialect
+	runs, events                                      string
+	db                                                *sql.DB
+	start, claim, renew, cancel, drop                 string
+	appendEvent, finish, expired, sweep               string
+	record, read                                      string
+	ask, decide, decision, resume                     string
+	hold, automatic, firstPair, ready, take, proposal string
 }
 
 // New expects a unique (owner_ref,active_key) and never reused run IDs.
@@ -46,7 +47,8 @@ func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 		ask:         update + advance + ",state='asking' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state='running'",
 		decide:      update + advance + ",state=CASE WHEN state='held' THEN " + b(1) + " ELSE " + b(2) + " END WHERE id=" + b(3) + " AND lease_until>" + b(4) + " AND owner_ref=" + b(5) + " AND revision=" + b(6) + " AND state IN ('asking','held')",
 		hold:        insert + ",'held',2)",
-		questions:   "INSERT INTO " + e + "(run_id,revision,kind,body) VALUES(" + b(1) + ",1," + b(2) + "," + b(3) + "),(" + b(4) + ",2,'asking'," + b(5) + ")",
+		automatic:   insert + ",'running',1)",
+		firstPair:   "INSERT INTO " + e + "(run_id,revision,kind,body) VALUES(" + b(1) + ",1," + b(2) + "," + b(3) + "),(" + b(4) + ",2," + b(5) + "," + b(6) + ")",
 		ready:       "SELECT id FROM " + r + " WHERE state IN ('ready','refused') AND lease_until>" + b(1) + " AND id>" + b(2) + " ORDER BY id LIMIT " + b(3),
 		take:        update + "state='running' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state IN ('ready','refused')",
 		proposal:    "SELECT r.owner_ref,l.kind,l.body,q.body,a.kind FROM " + r + " r JOIN " + e + " l ON l.run_id=r.id AND l.revision=1 JOIN " + e + " q ON q.run_id=r.id AND q.revision=2 JOIN " + e + " a ON a.run_id=r.id AND a.revision=r.revision WHERE r.id=" + b(1),
@@ -114,7 +116,14 @@ func (my *Store) Cancel(ctx context.Context, owner, id string) error {
 // Work claims the task once. The callback must respect cancellation and
 // stop emitting before returning. Failures never persist private error text.
 func (my *Store) Work(ctx context.Context, id string, ttl time.Duration, run func(context.Context, func(string) error) (string, error)) error {
-	if ttl < time.Second || run == nil {
+	if strings.HasPrefix(id, followPrefix) || run == nil {
+		return ErrInactive
+	}
+	return my.work(ctx, id, ttl, run, nil)
+}
+
+func (my *Store) work(ctx context.Context, id string, ttl time.Duration, run func(context.Context, func(string) error) (string, error), commit func(context.Context, string) error) error {
+	if ttl < time.Second {
 		return ErrInactive
 	}
 	now := time.Now()
@@ -154,6 +163,9 @@ func (my *Store) Work(ctx context.Context, id string, ttl time.Duration, run fun
 	}
 	final, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
+	if state == "result" && commit != nil {
+		return commit(final, body)
+	}
 	if end := my.write(final, id, body, my.finish, state, id, time.Now().UnixMilli()); end != nil {
 		return end
 	}

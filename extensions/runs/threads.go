@@ -56,9 +56,21 @@ func (my *Threads) Start(ctx context.Context, owner, id, prompt string, ttl time
 		return Turn{}, err
 	}
 	defer tx.Rollback()
+	turn, err := my.enqueue(ctx, tx, owner, id, rand.Text(), prompt, ttl)
+	if err != nil {
+		return Turn{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Turn{}, err
+	}
+	return turn, nil
+}
+
+func (my *Threads) enqueue(ctx context.Context, tx *sql.Tx, owner, id, run, prompt string, ttl time.Duration) (Turn, error) {
 	if id == "" {
 		id = rand.Text()
 		title := fmt.Sprintf("%.100s", strings.TrimSpace(prompt))
+		var err error
 		for slot := range my.limit {
 			err = changed(tx.ExecContext(ctx, my.create, owner, id, slot, title, 1))
 			if err == nil {
@@ -74,11 +86,7 @@ func (my *Threads) Start(ctx context.Context, owner, id, prompt string, ttl time
 	} else if err := changed(tx.ExecContext(ctx, my.advance, owner, id)); err != nil {
 		return Turn{}, err
 	}
-	run := rand.Text()
 	if err := my.store.append(ctx, tx, run, prompt, my.start, run, time.Now().Add(ttl).UnixMilli(), owner, id); err != nil {
-		return Turn{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return Turn{}, err
 	}
 	return Turn{id, run}, nil

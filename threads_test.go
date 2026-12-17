@@ -17,15 +17,7 @@ import (
 // GraphJin serv/threads_test.go:46-117,141-171,226-276.
 func TestThreads(t *testing.T) {
 	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
-		if _, ok := d.(sqlite.Dialect); ok {
-			exec(t, db, "PRAGMA foreign_keys=ON")
-		}
-		exec(t, db, "CREATE TABLE threads(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40) NOT NULL,slot INTEGER NOT NULL,title VARCHAR(100) NOT NULL,turn_no INT NOT NULL,CONSTRAINT threads_slot UNIQUE(owner_ref,slot))")
-		t.Cleanup(func() { exec(t, db, "DROP TABLE threads") })
-		exec(t, db, "CREATE TABLE jobs(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40) NOT NULL,active_key VARCHAR(40),lease_until BIGINT,state VARCHAR(16) NOT NULL,revision BIGINT NOT NULL,thread_id VARCHAR(40),turn_no INT,UNIQUE(owner_ref,active_key),UNIQUE(thread_id,turn_no),FOREIGN KEY(thread_id) REFERENCES threads(id) ON DELETE CASCADE)")
-		t.Cleanup(func() { exec(t, db, "DROP TABLE jobs") })
-		exec(t, db, "CREATE TABLE job_events(run_id VARCHAR(40) NOT NULL,revision BIGINT NOT NULL,kind VARCHAR(16) NOT NULL,body TEXT NOT NULL CHECK(body<>'rollback'),PRIMARY KEY(run_id,revision),FOREIGN KEY(run_id) REFERENCES jobs(id) ON DELETE CASCADE)")
-		t.Cleanup(func() { exec(t, db, "DROP TABLE job_events") })
+		threadTables(t, db, d)
 		ctx := t.Context()
 		store := runs.New(db, d, "jobs", "job_events")
 		threads, err := store.Threads("threads", 3)
@@ -113,4 +105,17 @@ func TestThreads(t *testing.T) {
 			t.Fatal(err, list)
 		}
 	})
+}
+
+func threadTables(t *testing.T, db *sql.DB, d catalog.Dialect) {
+	t.Helper()
+	if _, ok := d.(sqlite.Dialect); ok {
+		exec(t, db, "PRAGMA foreign_keys=ON")
+	}
+	exec(t, db, "CREATE TABLE threads(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40) NOT NULL,slot INTEGER NOT NULL,title VARCHAR(100) NOT NULL,turn_no INT NOT NULL,CONSTRAINT threads_slot UNIQUE(owner_ref,slot))")
+	t.Cleanup(func() { exec(t, db, "DROP TABLE threads") })
+	exec(t, db, "CREATE TABLE jobs(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40) NOT NULL,active_key VARCHAR(40),lease_until BIGINT,state VARCHAR(16) NOT NULL,revision BIGINT NOT NULL,thread_id VARCHAR(40),turn_no INT,UNIQUE(owner_ref,active_key),UNIQUE(thread_id,turn_no),FOREIGN KEY(thread_id) REFERENCES threads(id) ON DELETE CASCADE)")
+	t.Cleanup(func() { exec(t, db, "DROP TABLE jobs") })
+	exec(t, db, "CREATE TABLE job_events(run_id VARCHAR(40) NOT NULL,revision BIGINT NOT NULL,kind VARCHAR(16) NOT NULL,body TEXT NOT NULL CHECK(body<>'rollback'),PRIMARY KEY(run_id,revision),FOREIGN KEY(run_id) REFERENCES jobs(id) ON DELETE CASCADE)")
+	t.Cleanup(func() { exec(t, db, "DROP TABLE job_events") })
 }

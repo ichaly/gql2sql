@@ -895,11 +895,19 @@ func (my *candidate) Subscribe(c context.Context, q string, vars json.RawMessage
 		defer stop()
 		defer cancel()
 		defer close(m.Result)
+		record := my.record
 		for r := range ch {
 			resp, err := pages.result(r)
 			if err != nil {
 				auditEvent("subscription error: " + err.Error())
 				return
+			}
+			if record != nil {
+				if err := record.save(q); err != nil {
+					auditEvent("subscription registration failed")
+					return
+				}
+				record = nil
 			}
 			select {
 			case m.Result <- resp:
