@@ -8,6 +8,7 @@ node --test tests/search.mjs tests/contract.mjs
 (cd .. && go test -tags graphql_client -race -count=1 -run "^(TestGraphQLClient|TestFileClient|TestCMSClient|TestServicesClient|TestManagementClient)$" .)
 (cd ../gateway && go test -tags graphql_client -race -count=1 -run "^TestGatewayClient$" .)
 (cd ../extensions/openapi && go test -tags graphql_client -race -count=1 -run "^TestOpenAPIClient$" .)
+(cd ../extensions/migrate && go test -tags graphql_client -race -count=1 -run "^TestMigrationClient$" .)
 pnpm exec playwright install chromium
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

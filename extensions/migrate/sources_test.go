@@ -136,3 +136,13 @@ func TestMigrateSources(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceNames(t *testing.T) {
+	cfg := migrate.Config{DB: new(sql.DB), Dialect: "sqlite", Schema: "main", Tables: []string{"items"}, Authorize: func(context.Context, string, string) error { return nil }}
+	for _, name := range []string{"true", "false", "null", "__store", "store-name", "_store", "Store"} {
+		_, err := (migrate.Sources{name: cfg}).Management()
+		if (err == nil) != (name == "_store" || name == "Store") {
+			t.Errorf("source %q: %v", name, err)
+		}
+	}
+}

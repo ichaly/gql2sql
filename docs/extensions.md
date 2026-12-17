@@ -722,7 +722,7 @@ query PolicyPage($prefix: String!, $after: String) {
 
 ## 结构迁移
 
-`extensions/migrate` 是独立 Go 模块，使用 Atlas v1.4.0 检查 PostgreSQL、MySQL 和 SQLite 的实际表结构。根引擎不会自动安装迁移依赖或注册接口。建议单独构建运维入口，由宿主配置管理连接、物理表白名单、审核后的完整目标版本与逐操作授权。只读配置隐藏 schemaApply。
+`extensions/migrate` 是独立 Go 模块，使用 Atlas v1.4.0 检查 PostgreSQL、MySQL 和 SQLite 的实际表结构。根引擎不会自动安装迁移依赖或注册接口。建议单独构建运维入口，由宿主配置管理连接、物理表白名单、审核后的完整目标版本与逐操作授权。只读配置隐藏 schemaApply。数据源名直接成为 `SchemaSource` 枚举值，须为合法 GraphQL 名称，不能以 `__` 开头或使用小写 `true`、`false`、`null`。
 
 ```go
 import "gitee.com/ichaly/gql2sql/extensions/migrate"

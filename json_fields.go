@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/internal/gqlname"
 	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
 )
@@ -69,7 +70,7 @@ func (my *tableSchema) jsonFields(d catalog.Dialect) ([]string, error) {
 			def := keys[key]
 			name := strcase.ToCamel(key)
 			kind := def.kind()
-			if !identifier.MatchString(key) || !identifier.MatchString(name) || slices.Contains([]string{"has", "hasAny", "removeKeys", "isNull", "and", "or", "not", "true", "false", "null"}, name) || obj.keys[name] != "" || kind == "" {
+			if !identifier.MatchString(key) || !identifier.MatchString(name) || slices.Contains([]string{"has", "hasAny", "removeKeys", "isNull", "and", "or", "not"}, name) || gqlname.ReservedEnum(name) || obj.keys[name] != "" || kind == "" {
 				return nil, fmt.Errorf("invalid JSON key %s.%s", col, key)
 			}
 			path := col + "." + key

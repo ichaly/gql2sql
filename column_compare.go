@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"gitee.com/ichaly/gql2sql/internal/gqlname"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -48,7 +49,7 @@ func (my *tableSchema) initOperands() {
 	my.operands = map[string]*operandGroup{}
 	for name, f := range my.physical {
 		kind := my.operandKind(f)
-		if kind == "" || name == "null" || name == "true" || name == "false" {
+		if kind == "" || gqlname.ReservedEnum(name) {
 			continue
 		}
 		if my.operands[kind] == nil {

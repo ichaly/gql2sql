@@ -6,8 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
-	"net/http/httptest"
-	osExec "os/exec"
 	"strconv"
 	"testing"
 	"time"
@@ -15,6 +13,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite/extended"
+	"gitee.com/ichaly/gql2sql/internal/testclient"
 )
 
 // Use an independent client over HTTP, including the actual subscription transport.
@@ -83,7 +82,7 @@ func checkGraphQLClient(t *testing.T, db *sql.DB, d catalog.Dialect) {
 
 func runClient[T http.Handler](t *testing.T, endpoints map[string]T, name string, args ...string) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tenant := r.Header.Get("X-Tenant")
 		e, ok := endpoints[r.URL.Path]
 		if !ok || tenant != "A" && tenant != "B" {
@@ -91,13 +90,6 @@ func runClient[T http.Handler](t *testing.T, endpoints map[string]T, name string
 			return
 		}
 		e.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identity{}, tenant)))
-	}))
-	defer srv.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	output, err := osExec.CommandContext(ctx, "node", append([]string{"cms/tests/" + name + ".mjs", srv.URL}, args...)...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("graphql client: %v\n%s", err, output)
-	}
-	t.Log(string(output))
+	})
+	testclient.Run(t, handler, "cms/tests/"+name+".mjs", args...)
 }

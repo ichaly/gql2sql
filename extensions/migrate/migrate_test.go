@@ -22,31 +22,41 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-func TestMigrate(t *testing.T) {
-	for _, c := range []struct {
-		driver, dsn, dialect, name string
-		d                          catalog.Dialect
-	}{
+type database struct {
+	driver, dsn, dialect, name string
+	d                          catalog.Dialect
+}
+
+func databases() []database {
+	return []database{
 		{"sqlite3", ":memory:?_foreign_keys=on", "sqlite", "main", sqlite.Dialect{}},
 		{"pgx", os.Getenv("GQL2SQL_TEST_POSTGRES"), "postgres", "public", postgres.Dialect{}},
 		{"mysql", os.Getenv("GQL2SQL_TEST_MYSQL"), "mysql", "engine", mysql.Dialect{}},
-	} {
+	}
+}
+func (my database) open(t *testing.T) (*sql.DB, func(string)) {
+	t.Helper()
+	if my.dsn == "" {
+		t.Skip("disposable database required")
+	}
+	db, err := sql.Open(my.driver, my.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.SetMaxOpenConns(1)
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(stmt, err)
+		}
+	}
+	return db, exec
+}
+func TestMigrate(t *testing.T) {
+	for _, c := range databases() {
 		t.Run(c.dialect, func(t *testing.T) {
-			if c.dsn == "" {
-				t.Skip("disposable database required")
-			}
-			db, err := sql.Open(c.driver, c.dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			db.SetMaxOpenConns(1)
-			exec := func(stmt string) {
-				t.Helper()
-				if _, err := db.Exec(stmt); err != nil {
-					t.Fatal(stmt, err)
-				}
-			}
+			db, exec := c.open(t)
 			exec("CREATE TABLE untouched(id INTEGER PRIMARY KEY)")
 			defer exec("DROP TABLE untouched")
 			exec("INSERT INTO untouched VALUES(7)")

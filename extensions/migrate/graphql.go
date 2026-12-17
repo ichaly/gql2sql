@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/internal/gqlname"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -14,7 +15,7 @@ type Sources map[string]Config
 func (my Sources) Management() (*engine.Management, error) {
 	values := gql.EnumValueConfigMap{}
 	for name, cfg := range my {
-		if name == "true" || name == "false" || name == "null" {
+		if gqlname.ReservedEnum(name) {
 			return nil, errors.New("invalid schema source")
 		}
 		m, err := cfg.bind(name)

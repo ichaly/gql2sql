@@ -5,8 +5,6 @@ package gateway_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
-	"os/exec"
 	"strconv"
 	"testing"
 	"time"
@@ -15,6 +13,7 @@ import (
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/gateway"
+	"gitee.com/ichaly/gql2sql/internal/testclient"
 )
 
 func TestGatewayClient(t *testing.T) {
@@ -74,22 +73,16 @@ func TestGatewayClient(t *testing.T) {
 			}
 			defer federated.Retire()
 			handlers := map[string]http.Handler{"/graphql": h, "/sales": sales, "/federated": federated}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				actor := r.Header.Get("X-Tenant")
 				ctx := context.WithValue(r.Context(), subject{}, actor)
 				if actor == "held" {
 					ctx = engine.WithWritesHeld(ctx)
 				}
 				handlers[r.URL.Path].ServeHTTP(w, r.WithContext(ctx))
-			}))
-			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
+			})
 			_, regex := source.d.(catalog.Regexp)
-			output, err := exec.CommandContext(ctx, "node", "../cms/tests/gateway.mjs", server.URL, strconv.FormatBool(regex)).CombinedOutput()
-			if err != nil {
-				t.Fatalf("%v\n%s", err, output)
-			}
+			testclient.Run(t, handler, "../cms/tests/gateway.mjs", strconv.FormatBool(regex))
 			var total, matched int
 			if err := db.QueryRow(`SELECT COUNT(*), COUNT(CASE WHEN
  (id=1 AND tenant='a' AND amount=15 AND customer_id=10) OR

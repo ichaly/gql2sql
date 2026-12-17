@@ -200,3 +200,40 @@ func TestLookupPairs(t *testing.T) {
 		check([]key{{ID: 1, Value: "one"}, {ID: 2, Value: "two"}})
 	})
 }
+
+func TestReservedEnumValues(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, `CREATE TABLE reports(id INTEGER PRIMARY KEY,"true" TEXT)`)
+	cfg := engine.Config{Policy: policy, Resources: []engine.Resource{{Table: "reports", Fields: []string{"id", "true"}}}}
+	// A field named true is legal, but it cannot be an enum member.
+	exec(t, db, `INSERT INTO reports VALUES(1,'ok')`)
+	ctx := context.WithValue(t.Context(), identity{}, "A")
+	api := setup(t, db, sqlite.Dialect{}, &cfg)
+	defer api.Retire()
+	if data := success(t, api.Execute(ctx, "{reports{true}}", "", nil)); data["reports"].([]any)[0].(map[string]any)["true"] != "ok" {
+		t.Fatal(data)
+	}
+	cfg.Resources[0].Groups = []string{"true"}
+	if _, err := engine.New(ctx, db, sqlite.Dialect{}, cfg); err == nil {
+		t.Error("reserved distinct value accepted")
+	}
+	cfg.Resources[0].Groups = nil
+	for _, value := range []string{"true", "false", "null", "__private", "_visible", "True"} {
+		cfg.Extensions = []engine.Extension{func(s *engine.Schema) error {
+			typ := gql.NewEnum(gql.EnumConfig{Name: "ReportStatus", Values: gql.EnumValueConfigMap{value: {Value: value}}})
+			return s.Query("reportStatus", gql.Field{Type: typ}, func(gql.ResolveParams, engine.Runner) (any, error) { return value, nil })
+		}}
+		e, err := engine.New(ctx, db, sqlite.Dialect{}, cfg)
+		if value == "_visible" || value == "True" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data := success(t, e.Execute(ctx, "{reportStatus}", "", nil)); data["reportStatus"] != value {
+				t.Fatal(data)
+			}
+			e.Retire()
+		} else if err == nil {
+			t.Error("reserved extension value accepted", value)
+		}
+	}
+}

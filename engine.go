@@ -16,6 +16,7 @@ import (
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/internal/approval"
+	"gitee.com/ichaly/gql2sql/internal/gqlname"
 	"gitee.com/ichaly/gql2sql/internal/querylimit"
 	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
@@ -744,6 +745,17 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	e.schema, err = gql.NewSchema(config)
 	if err != nil {
 		return nil, err
+	}
+	// The GraphQL library checks identifier syntax only. Validate reachable
+	// enums once, including those supplied by host extensions and actions.
+	for _, typ := range e.schema.TypeMap() {
+		if enum, ok := typ.(*gql.Enum); ok {
+			for _, value := range enum.Values() {
+				if gqlname.ReservedEnum(value.Name) {
+					return nil, fmt.Errorf("reserved GraphQL enum value %s.%s", enum.Name(), value.Name)
+				}
+			}
+		}
 	}
 	if root := e.schema.SubscriptionType(); root != nil {
 		for _, field := range root.Fields() {

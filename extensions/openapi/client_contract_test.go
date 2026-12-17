@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/extensions/openapi"
+	"gitee.com/ichaly/gql2sql/internal/testclient"
 )
 
 func TestOpenAPIClient(t *testing.T) {
@@ -96,20 +96,15 @@ func TestOpenAPIClient(t *testing.T) {
 			defer api.Retire()
 			mux.Handle(route, api)
 		}
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			who := r.Header.Get("X-Tenant")
 			ctx := context.WithValue(r.Context(), actor{}, who)
 			if who == "held" {
 				ctx = engine.WithWritesHeld(ctx)
 			}
 			mux.ServeHTTP(w, r.WithContext(ctx))
-		}))
-		defer server.Close()
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		defer cancel()
-		if out, err := exec.CommandContext(ctx, "node", "../../cms/tests/openapi.mjs", server.URL, id).CombinedOutput(); err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
+		})
+		testclient.Run(t, handler, "../../cms/tests/openapi.mjs", id)
 		if calls.Load() != int32(len(expected)) || completed.Load() != 4 || projects.Load() != 2 {
 			t.Error(calls.Load(), completed.Load(), projects.Load())
 		}
