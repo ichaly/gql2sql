@@ -26,7 +26,7 @@
 
 ## 当前交接
 
-已复核[文档与关系](v1-graphjin.md#compiler-documents)、[条件与分页](v1-graphjin.md#compiler-predicates)、[外键与数据源权限](v1-graphjin.md#compiler-sources)、[缓存与登记文档](v1-graphjin.md#compiler-cache)、[写入与事务](v1-graphjin.md#compiler-writes)、[分析与空间](v1-graphjin.md#compiler-analysis)、[投影与发布](v1-graphjin.md#compiler-projection)、[宿主和订阅](v1-graphjin.md#compiler-host)，共 702/702 个 compiler 来源位置，含动态调用与排除项。[集成来源](v1-graphjin.md#integration-sources)已关联 276 个位置与声明，[经营分析示例](v1-graphjin.md#dashboard-examples)复核 24 个位置。下一批核对 9 份生产制造文档，关注关联授权、排序与跨来源边界。
+已复核[文档与关系](v1-graphjin.md#compiler-documents)、[条件与分页](v1-graphjin.md#compiler-predicates)、[外键与数据源权限](v1-graphjin.md#compiler-sources)、[缓存与登记文档](v1-graphjin.md#compiler-cache)、[写入与事务](v1-graphjin.md#compiler-writes)、[分析与空间](v1-graphjin.md#compiler-analysis)、[投影与发布](v1-graphjin.md#compiler-projection)、[宿主和订阅](v1-graphjin.md#compiler-host)，共 702/702 个 compiler 来源位置，含动态调用与排除项。[集成来源](v1-graphjin.md#integration-sources)已关联 276 个位置与声明，[经营分析示例](v1-graphjin.md#dashboard-examples)复核 24 个位置。[制造业查询](v1-graphjin.md#manufacturing)复核其余 9 份示例。下一批核对 other-surface 中的数据库方言、文件、OpenAPI 与多来源场景。
 
 引擎基准复核版本 1418cdc。严格项目 SQL 526/526，新增 0、回退 0。通过自省生成两个租户共 894 个根选择，修复多根和嵌套表达式升序排序。三层写入冲突、取消与通知、共享订阅计划已跑三库专项。[性能报告](v1-performance.md)给出 17 个子场景与 60000 次订阅资源诊断，嵌套分页每页少 210 次分配。CMS 分阶段全量与后续修复的首次失败、复测、代码范围分别见[验收记录](v1.md#分阶段证据)。
 

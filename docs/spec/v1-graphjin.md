@@ -296,3 +296,23 @@ coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别�
 | ConfigViewer | gj_config 返回上游活动配置与文件路径。项目由控制台管理版本和预览，不把宿主配置文件映射到业务表，见 TestWorkspaceVersions |
 | DashboardSecurity、SecurityAudit | gj_security 的摘要、发现项和安全报告绑定上游诊断模型。项目直接验证策略和撤权行为，不提供该诊断数据表 |
 | RuntimeDashboard | gj_runtime 的节点、存储与进程阶段取决于上游服务部署。引擎由宿主嵌入，不负责该运行时清单 |
+
+## 制造业查询 {#manufacturing}
+
+[TestReplay 的 manufacturing](../../internal/graphjintest/manufacturing_test.go)从固定上游 examples 读取以下九份 queries/*.graphql 文档。[示例公共检查](../../internal/graphjintest/examples_test.go)与经营分析共用。文档经真实自省转换为项目字段，保留原响应键。业务数据使用隔离的双租户夹具，独立 SQL 核对列表长度、顺序、所有选中字段和空值。
+
+| 来源 | 上游场景与项目断言 |
+| --- | --- |
+| pcb-fab / dfm_review_context | 订单号筛选返回一行列表，左连接设计与修订，另查物料和质量报告。按上游 parts.yaml 注册 supplierPart，通过本地 HTTPS 服务验证两行相同 SKU 只访问一次。其他租户和其他设计的物料均不触发请求 |
+| pcb-fab / fab_order_context | 对照三条 LEFT JOIN 的结果。编号为 2 的订单引用其他租户的客户、设计和修订，三个关联均为 null，订单仍保留。面板与发货列表分别核对 |
+| pcb-fab / yield_context | 分层良率、缺陷、制程能力和在制品分别按时间、数量、能力指数和等待时长排序，核对 6、5、5、5 行 |
+| coffee-roastery / batch_quality_snapshot | 批次、杯测和传感器分别取最近 5、5、12 行。杯测按未投影的 scored_at 排序 |
+| coffee-roastery / daily_roast_context | 核对订单优先级、生产计划、原料余量和有效订阅。布尔过滤排除已停用订阅 |
+| coffee-roastery / customer_issue_context | 仅取未解决工单。同一订单表在此按发货日排序，和生产计划中的优先级顺序相反。客户按主键排列 |
+| corrugated-plant / plant_schedule_context | 工单各自仅有客户或纸板等级之一可见。逐行核对另一项为空，另核对排程、加工和发运 |
+| corrugated-plant / downtime_quality_context | 网关组合生产库停机、质量数据及仓库效率、废品数据。每根 10 行 |
+| corrugated-plant / roll_stock_context | 网关组合原纸余量、价格指数和需求记录。核对数量单位中带数字的公开名及响应别名，每根 10 行 |
+
+单库七份请求每次只执行一条数据 SQL。每个数据库分别对 24 个根选择和 7 个关联选择逐一撤权，要求无数据、单个 access denied、零数据 SQL。供应商请求计数覆盖所有拒绝分支。
+
+跨库两份文档从组合网关自省，生产库与仓库依次使用 SQLite 与 PostgreSQL、PostgreSQL 与 MySQL、MySQL 与 SQLite。每组分别撤销七个根字段的权限，核对拒绝服务无数据、错误消息与路径、另一服务全部结果。未测另外三个反向配对。报表夹具使用可区分列和顺序的整数值，覆盖超出页长的数据与租户隔离，不用于证明生产源时间、精度、文本类型或设备接入。

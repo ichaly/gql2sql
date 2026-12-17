@@ -50,21 +50,26 @@ type schemaType struct {
 }
 type clientSchema map[string]schemaType
 
+const schemaRef = "kind name ofType{kind name ofType{kind name ofType{kind name ofType{kind name}}}}"
+const schemaQuery = "{__schema{types{name enumValues{name} fields{name type{" + schemaRef + "} args{name type{" + schemaRef + "}}} inputFields{name type{" + schemaRef + "}}}}}"
+
 func discover(ctx context.Context, e *engine.Engine) (clientSchema, error) {
-	ref := "kind name ofType{kind name ofType{kind name ofType{kind name ofType{kind name}}}}"
-	q := "{__schema{types{name enumValues{name} fields{name type{" + ref + "} args{name type{" + ref + "}}} inputFields{name type{" + ref + "}}}}}"
-	r := e.Execute(ctx, q, "", nil)
+	r := e.Execute(ctx, schemaQuery, "", nil)
 	if len(r.Errors) > 0 {
 		return nil, r.Errors[0]
-	}
-	var result struct {
-		Schema struct{ Types []schemaType } `json:"__schema"`
 	}
 	b, err := json.Marshal(r.Data)
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal(b, &result); err != nil {
+	return parseClientSchema(b)
+}
+
+func parseClientSchema(b []byte) (clientSchema, error) {
+	var result struct {
+		Schema struct{ Types []schemaType } `json:"__schema"`
+	}
+	if err := json.Unmarshal(b, &result); err != nil {
 		return nil, err
 	}
 	out := clientSchema{}

@@ -184,13 +184,18 @@ func checkCombined(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 	check(1, email, 2)
 }
 
+func gatewayResponse(ctx context.Context, h http.Handler, q string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]string{"query": q})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
 func gatewayCheck(t *testing.T, ctx context.Context, h http.Handler) func(string, string) {
 	return func(q, want string) {
-		body, _ := json.Marshal(map[string]string{"query": q})
-		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(body))
-		r.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		w := gatewayResponse(ctx, h, q)
 		if v := result(w.Body.Bytes(), nil, []byte(want)); w.Code != 200 || v.status != "matched" {
 			t.Errorf("%d %s %v", w.Code, w.Body.String(), v)
 		}

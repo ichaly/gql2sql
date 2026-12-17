@@ -2529,6 +2529,7 @@ func TestReplay(t *testing.T) {
 			t.Run("aggregate_path", func(t *testing.T) { checkAggregatePath(t, f, d.dialect, cases) })
 			t.Run("aggregate_forms", func(t *testing.T) { checkAggregateForms(t, f, d.dialect, cases) })
 			t.Run("dashboard_examples", func(t *testing.T) { checkDashboardExamples(t, f.db, d, cases) })
+			t.Run("manufacturing", func(t *testing.T) { checkManufacturing(t, f.db, d, cases) })
 			t.Run("date_windows", func(t *testing.T) { checkDateWindows(t, f.db, d.dialect, cases) })
 			t.Run("windows", func(t *testing.T) { checkWindows(t, f.db, d.dialect, cases) })
 			t.Run("keywords", func(t *testing.T) { checkKeywords(t, f.db, d.dialect, cases) })
