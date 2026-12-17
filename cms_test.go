@@ -627,6 +627,9 @@ func TestCMSCreateOnly(t *testing.T) {
 	if err != nil || string(got) != `[{"canCreate":true,"canDelete":false,"canRead":false,"count":false,"defaultView":null,"fields":[{"creatable":true,"name":"title","operators":[],"sortable":false,"writable":false}],"filterRelations":[],"live":false,"name":"posts"}]` {
 		t.Fatalf("%s %v", got, err)
 	}
+	if rows := success(t, e.ExecuteOn(t.Context(), counter, "{cms{name}}", "", nil))["cms"].([]any); len(rows) != 1 || rows[0].(map[string]any)["name"] != "posts" {
+		t.Fatal(rows)
+	}
 	if counter.queries.Load()+counter.execs.Load() != 0 {
 		t.Fatal("metadata queried business tables")
 	}
@@ -653,6 +656,12 @@ func TestCMSMixedFields(t *testing.T) {
 		item := data["cms"].([]any)[0].(map[string]any)
 		if item["display"] != "id" || item["canRead"] != true || item["canCreate"] != true || counter.queries.Load() != 0 {
 			t.Fatal(item)
+		}
+		light := success(t, api.ExecuteOn(ctx, counter, `{cms{display canRead canCreate}}`, "", nil))["cms"].([]any)[0].(map[string]any)
+		for k, v := range light {
+			if item[k] != v {
+				t.Fatal(light, item)
+			}
 		}
 		fields := map[string]map[string]any{}
 		for _, raw := range item["fields"].([]any) {
@@ -844,4 +853,52 @@ func TestCMSSingleton(t *testing.T) {
 			t.Fatal(err, count, saved, winner)
 		}
 	})
+}
+
+func BenchmarkCMSProjection(b *testing.B) {
+	db := sqliteDB(b)
+	exec(b, db, "CREATE TABLE posts(id INTEGER PRIMARY KEY,title TEXT NOT NULL,body TEXT,status TEXT,slug TEXT,author TEXT,summary TEXT,notes TEXT,priority INTEGER,score INTEGER)")
+	api := setup(b, db, sqlite.Dialect{}, &engine.Config{Policy: policy, Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {Display: "title"}}, nil)}})
+	defer api.Retire()
+	ctx := context.WithValue(b.Context(), identity{}, "A")
+	for _, fields := range []string{"name", "name display canCreate", "name display canCreate fields{name readable writable operators}"} {
+		b.Run(fields, func(b *testing.B) {
+			doc := "{cms{" + fields + "}}"
+			if rows := success(b, api.Execute(ctx, doc, "", nil))["cms"].([]any); len(rows) != 1 {
+				b.Fatal(rows)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if res := api.Execute(ctx, doc, "", nil); len(res.Errors) > 0 {
+					b.Fatal(res.Errors)
+				}
+			}
+		})
+	}
+}
+
+func TestCMSCollectionProjection(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, "CREATE TABLE posts(id INTEGER PRIMARY KEY,title TEXT NOT NULL,note TEXT)")
+	var checks []string
+	api := setup(t, db, sqlite.Dialect{}, &engine.Config{Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+		checks = append(checks, a.Action+":"+strings.Join(a.Fields, ","))
+		return engine.Grant{}, nil
+	}, Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {Display: "title"}}, nil)}})
+	defer api.Retire()
+	counter := &counting{Runner: db}
+	for _, test := range []struct {
+		fields, want string
+		checks       []string
+	}{
+		{"name fields @skip(if:true){name}", `[{"name":"posts"}]`, []string{"list:id"}},
+		{"label:display", `[{"label":"title"}]`, []string{"list:id", "list:title"}},
+	} {
+		checks = nil
+		data := success(t, api.ExecuteOn(t.Context(), counter, "{cms{...Card}} fragment Card on CmsCollection{"+test.fields+"}", "", nil))
+		got, err := json.Marshal(data["cms"])
+		if err != nil || string(got) != test.want || !slices.Equal(checks, test.checks) || counter.queries.Load()+counter.execs.Load() != 0 {
+			t.Fatal(string(got), err, checks)
+		}
+	}
 }

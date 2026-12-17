@@ -286,6 +286,11 @@ func Register(config map[string]Collection, defaults Defaults) engine.Extension 
 			out := []map[string]any{}
 			projects := engine.Projection(p.Info)
 			withFields := projects("fields")
+			withDisplay := projects("display")
+			withState := projects("stateField") || projects("editableState") || projects("publishedValue") || projects("transitions")
+			withSort := projects("sortField")
+			withCreate := projects("canCreate")
+			withCount := projects("count")
 			withRanks := projects("groupRanks")
 			withLinks := projects("filterRelations")
 			withActions := projects("actions")
@@ -309,21 +314,46 @@ func Register(config map[string]Collection, defaults Defaults) engine.Extension 
 					}
 					return m.Allowed(p.Context, a)
 				}
-				manual, movable := m.ManualOrder(p.Context)
+				manual, movable := "", false
+				if withFields || withSort {
+					manual, movable = m.ManualOrder(p.Context)
+				}
 				sortField := ""
 				canRead := allowed("list", m.Key())
 				if !canRead && (item.spec.Singleton || !m.Supports("create")) {
 					continue
 				}
 				fields := []map[string]any{}
+				if withFields {
+					fields = make([]map[string]any, 0, len(item.fields))
+				}
 				display, editable, stateField, publishedValue := item.key, "", "", ""
 				canCreate, blocked := false, false
-				for _, c := range item.fields {
-					readable := canRead && m.Readable(p.Context, c.name)
-					creatable := c.meta["creatable"] == true && allowed("create", c.name)
+				// Create-only collections remain visible only if every required input is permitted.
+				checkCreate := !canRead || withFields || withCreate
+				columns := item.fields
+				if !checkCreate && !withDisplay && !withState && manual == "" {
+					columns = nil
+				}
+				for _, c := range columns {
+					name := c.meta["name"].(string)
+					selected := withFields || name == manual || withDisplay && name == item.display || withState && name == item.spec.StateField
+					readable := canRead && selected && m.Readable(p.Context, c.name)
+					creatable := checkCreate && c.meta["creatable"] == true && allowed("create", c.name)
 					blocked = blocked || c.meta["required"] == true && !creatable
 					canCreate = canCreate || creatable
-					if !readable && !creatable {
+					if readable {
+						if name == item.spec.StateField {
+							stateField, editable, publishedValue = item.spec.StateField, item.spec.EditableState, item.spec.PublishedValue
+						}
+						if name == item.display {
+							display = item.display
+						}
+						if name == manual && c.meta["sortable"] == true {
+							sortField = manual
+						}
+					}
+					if !withFields || !readable && !creatable {
 						continue
 					}
 					meta := maps.Clone(c.meta)
@@ -336,7 +366,7 @@ func Register(config map[string]Collection, defaults Defaults) engine.Extension 
 						meta["operators"], meta["metrics"], meta["reverse"] = []string{}, []string{}, ""
 						continue
 					}
-					if withFields && len(meta["operators"].([]string)) > 0 && !m.CanFilter(p.Context, meta["name"].(string)) {
+					if len(meta["operators"].([]string)) > 0 && !m.CanFilter(p.Context, name) {
 						meta["operators"], meta["searchKind"], meta["searchHeadline"] = []string{}, nil, nil
 					}
 					if parent := c.parent; parent != nil {
@@ -352,22 +382,13 @@ func Register(config map[string]Collection, defaults Defaults) engine.Extension 
 							meta["relation"] = ""
 						}
 					}
-					if meta["name"] == item.spec.StateField {
-						stateField, editable, publishedValue = item.spec.StateField, item.spec.EditableState, item.spec.PublishedValue
-					}
-					if meta["name"] == item.display {
-						display = item.display
-					}
 					if !m.Supports("stats") || !allowed("stats", c.name) {
 						meta["groupable"] = false
 						meta["zoned"] = false
 						meta["metrics"] = []string{}
 					}
 					meta["writable"] = meta["writable"] == true && allowed("update", c.name)
-					if meta["name"] == manual && meta["sortable"] == true {
-						sortField = manual
-					}
-					meta["manualOrder"] = movable && meta["name"] == manual && meta["writable"] == true
+					meta["manualOrder"] = movable && name == manual && meta["writable"] == true
 				}
 				if !canRead && (!canCreate || blocked) {
 					continue
@@ -413,7 +434,7 @@ func Register(config map[string]Collection, defaults Defaults) engine.Extension 
 				out = append(out, map[string]any{"history": history, "historyKey": historyKey, "historyFields": historyFields, "canRead": canRead, "filterRelations": []map[string]any{}, "memberships": memberships, "name": m.Name(), "typeName": m.TypeName(), "zh": item.spec.Zh, "en": item.spec.En,
 					"groupRanks": ranks, "key": item.key, "display": display, "fields": fields,
 					"singleton": item.spec.Singleton, "sortField": sortField, "maxLimit": m.MaxLimit(), "canCreate": canCreate && !blocked, "actions": actions, "deleteAction": deleteAction, "canDelete": deleteAction != "" || withDelete && canRead && m.Supports("delete") && allowed("delete"), "live": canRead && m.Live(),
-					"count": canRead && m.Supports("count") && allowed("count"), "transitions": steps, "stateField": stateField, "editableState": editable, "publishedValue": publishedValue})
+					"count": withCount && canRead && m.Supports("count") && allowed("count"), "transitions": steps, "stateField": stateField, "editableState": editable, "publishedValue": publishedValue})
 				if canRead && (withLinks || defaults != nil) {
 					visible[m.Name()] = out[len(out)-1]
 				}

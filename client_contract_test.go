@@ -59,6 +59,30 @@ func checkGraphQLClient(t *testing.T, db *sql.DB, d catalog.Dialect) {
 	read := setup(t, db, d, &cfg)
 	defer read.Retire()
 	endpoints := map[string]*engine.Engine{"/graphql": api, "/read": read, "/locked": locked}
+	_, regex := d.(catalog.Regexp)
+	_, stats := d.(catalog.Statistics)
+	var squares float64
+	if err := db.QueryRow(`SELECT SUM((unit_price-m)*(unit_price-m)) FROM client_order_items
+ CROSS JOIN (SELECT AVG(unit_price) AS m FROM client_order_items WHERE tenant='A') means
+ WHERE tenant='A'`).Scan(&squares); err != nil || squares != 8 {
+		t.Fatal(err, squares)
+	}
+	runClient(t, endpoints, "engine", strconv.FormatBool(regex), strconv.FormatBool(stats), strconv.FormatFloat(squares, 'g', -1, 64))
+	// The failed second root must roll back the first, and neither tenant nor
+	// the private column may change during the authorized writes.
+	var total, matched int
+	err = db.QueryRow(`SELECT COUNT(*), COUNT(CASE WHEN
+   (id='x' AND tenant='A' AND category_id='a' AND unit_price=7 AND internal_note='private') OR
+   (id='y' AND tenant='A' AND category_id IS NULL AND unit_price=9 AND internal_note IS NULL) OR
+   (id='z' AND tenant='B' AND category_id='b' AND unit_price=3 AND internal_note IS NULL)
+   THEN 1 END) FROM client_order_items`).Scan(&total, &matched)
+	if err != nil || total != 3 || matched != 3 {
+		t.Fatal(total, matched, err)
+	}
+}
+
+func runClient(t *testing.T, endpoints map[string]*engine.Engine, name string, args ...string) {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tenant := r.Header.Get("X-Tenant")
 		e := endpoints[r.URL.Path]
@@ -71,28 +95,9 @@ func checkGraphQLClient(t *testing.T, db *sql.DB, d catalog.Dialect) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	_, regex := d.(catalog.Regexp)
-	_, stats := d.(catalog.Statistics)
-	var squares float64
-	if err := db.QueryRow(`SELECT SUM((unit_price-m)*(unit_price-m)) FROM client_order_items
- CROSS JOIN (SELECT AVG(unit_price) AS m FROM client_order_items WHERE tenant='A') means
- WHERE tenant='A'`).Scan(&squares); err != nil || squares != 8 {
-		t.Fatal(err, squares)
-	}
-	output, err := osExec.CommandContext(ctx, "node", "cms/tests/engine.mjs", srv.URL, strconv.FormatBool(regex), strconv.FormatBool(stats), strconv.FormatFloat(squares, 'g', -1, 64)).CombinedOutput()
+	output, err := osExec.CommandContext(ctx, "node", append([]string{"cms/tests/" + name + ".mjs", srv.URL}, args...)...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("graphql client: %v\n%s", err, output)
 	}
 	t.Log(string(output))
-	// The failed second root must roll back the first, and neither tenant nor
-	// the private column may change during the authorized writes.
-	var total, matched int
-	err = db.QueryRow(`SELECT COUNT(*), COUNT(CASE WHEN
-   (id='x' AND tenant='A' AND category_id='a' AND unit_price=7 AND internal_note='private') OR
-   (id='y' AND tenant='A' AND category_id IS NULL AND unit_price=9 AND internal_note IS NULL) OR
-   (id='z' AND tenant='B' AND category_id='b' AND unit_price=3 AND internal_note IS NULL)
-   THEN 1 END) FROM client_order_items`).Scan(&total, &matched)
-	if err != nil || total != 3 || matched != 3 {
-		t.Fatal(total, matched, err)
-	}
 }
