@@ -106,7 +106,7 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 			go func() {
 				ctx, cancel := context.WithTimeout(lifetime, 2*time.Minute)
 				defer cancel()
-				if err := store.Work(ctx, id, ttl, run); err != nil && !errors.Is(err, runs.ErrInactive) && !errors.Is(err, context.Canceled) {
+				if err := store.Work(engine.WithWritesHeld(ctx), id, ttl, run); err != nil && !errors.Is(err, runs.ErrInactive) && !errors.Is(err, context.Canceled) {
 					log.Print("生成未完成")
 				}
 			}()

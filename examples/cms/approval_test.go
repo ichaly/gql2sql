@@ -65,6 +65,11 @@ func TestHeldFlow(t *testing.T) {
 	prior, stop := context.WithCancel(ctx)
 	defer stop()
 	api := host(prior)
+	const submit = `mutation{submitReview(id:981009)}`
+	if held := api.Execute(engine.WithWritesHeld(user), submit, "", nil); held.Data != nil || len(held.Errors) != 1 || held.Errors[0].Message != "mutation requires approval" {
+		t.Fatal(held)
+	}
+	check("draft", 0)
 	type row = map[string]any
 	res := api.Execute(user, `{aiPendingTools{runId body cursor}}`, "", nil)
 	if len(res.Errors) > 0 {
@@ -92,7 +97,7 @@ func TestHeldFlow(t *testing.T) {
 			return "", unavailable
 		}
 		work := context.WithValue(actor.context(ctx), toolOwner{}, p.Owner)
-		result := api.ExecuteOn(work, tx, `mutation{submitReview(id:981009)}`, "", nil)
+		result := api.ExecuteOn(work, tx, submit, "", nil)
 		if len(result.Errors) > 0 {
 			return "", result.Errors[0]
 		}

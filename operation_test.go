@@ -148,3 +148,26 @@ func TestFragmentBudgets(t *testing.T) {
 		}
 	}
 }
+
+// GraphJin agent/agent_test.go:593-600 tests syntax, independent of schema.
+func TestMutationOperation(t *testing.T) {
+	for _, tc := range []struct{ doc, kind string }{
+		{`mutation { createUser { id } }`, "mutation"},
+		{`fragment userBits on users { id }
+mutation CreateUser { users(insert: { id: 1 }) { id } }`, "mutation"},
+		{`{ users { id } }`, "query"},
+		{`query GetUsers($input: MutationInput) { users { id } }`, "query"},
+		{`query mutation { users { id } }`, "query"},
+		{`query { logs(where: { message: { eq: "mutation { unsafe }" } }) { id } }`, "query"},
+		{`query { logs(where: { message: { eq: """mutation { unsafe }""" } }) { id } }`, "query"},
+	} {
+		doc, err := parseDocument(tc.doc)
+		if err != nil {
+			t.Fatal(tc.doc, err)
+		}
+		op, err := operation(doc, "")
+		if err != nil || op.Operation != tc.kind {
+			t.Fatal(tc.doc, op, err)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -198,4 +199,44 @@ func BenchmarkNotification(b *testing.B) {
 			}
 		})
 	}
+}
+
+// GraphJin serv/approvals_test.go:545. A delegated workflow inherits the
+// restriction even when the same document is cached for direct execution.
+func TestHeldWrites(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE products(id INTEGER PRIMARY KEY,tenant VARCHAR(8),name VARCHAR(20))")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE products") })
+		exec(t, db, "INSERT INTO products VALUES(1,'A','open'),(2,'A','open')")
+		cfg := configured()
+		cfg.Policy = policy
+		api := setup(t, db, d, cfg)
+		const doc = `query Read($id:ID!){products(id:$id){name}} mutation Close($id:ID!){products(id:$id,update:{name:"closed"}){name}}`
+		ctx := context.WithValue(t.Context(), identity{}, "A")
+		held, cancel := context.WithCancel(engine.WithWritesHeld(ctx))
+		defer cancel()
+		type row = map[string]any
+		check := func(result *gql.Result, name string) {
+			t.Helper()
+			if got := success(t, result); !reflect.DeepEqual(got, row{"products": []any{row{"name": name}}}) {
+				t.Fatal(got)
+			}
+		}
+		vars := row{"id": 1}
+		check(api.Execute(held, doc, "Read", vars), "open")
+		counter := &counting{Runner: db}
+		for _, res := range []*gql.Result{api.Execute(held, doc, "Close", vars), api.ExecuteOn(held, counter, doc, "Close", vars)} {
+			if res.Data != nil || len(res.Errors) != 1 || res.Errors[0].Message != "mutation requires approval" {
+				t.Fatal(res)
+			}
+		}
+		if counter.queries.Load() != 0 || counter.execs.Load() != 0 {
+			t.Fatal("blocked operation reached SQL")
+		}
+		check(api.Execute(ctx, doc, "Close", row{"id": 2}), "closed")
+		var a, b string
+		if err := db.QueryRow("SELECT a.name,b.name FROM products a JOIN products b ON b.id=2 WHERE a.id=1").Scan(&a, &b); err != nil || a != "open" || b != "closed" {
+			t.Fatal(a, b, err)
+		}
+	})
 }

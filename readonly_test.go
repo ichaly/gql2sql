@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -54,9 +54,10 @@ func TestReadOnlySource(t *testing.T) {
 				}
 			}
 		}
-		for _, q := range []string{`mutation{posts(insert:{id:3,title:"x"}){id}}`, `mutation{posts(id:1,update:{title:"x"}){id}}`, `mutation{posts(id:1,delete:true){id}}`, `mutation{archive}`, `mutation{publish(id:1)}`, `mutation{setPostLabels(changes:[{id:1,ids:[]}])}`, `mutation{...Write} fragment Write on Mutation{x:archive}`} {
+		// GraphJin agent/agent_test.go:582. Reject even an unknown field before validation.
+		for _, q := range []string{`mutation { x }`, `mutation{posts(insert:{id:3,title:"x"}){id}}`, `mutation{posts(id:1,update:{title:"x"}){id}}`, `mutation{posts(id:1,delete:true){id}}`, `mutation{archive}`, `mutation{publish(id:1)}`, `mutation{setPostLabels(changes:[{id:1,ids:[]}])}`, `mutation{...Write} fragment Write on Mutation{x:archive}`} {
 			for _, res := range []*gql.Result{e.ExecuteOn(ctx, r, q, "", nil), e.Execute(ctx, q, "", nil)} {
-				if len(res.Errors) == 0 || !strings.Contains(res.Errors[0].Message, "read-only") {
+				if res.Data != nil || len(res.Errors) != 1 || res.Errors[0].Message != "mutation blocked on read-only data source" {
 					t.Fatal(q, res.Errors)
 				}
 			}
