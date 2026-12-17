@@ -14584,8 +14584,13 @@ test('补货提醒分别审核流程与投递，收件人收到一封邮件后�
     expect(JSON.parse(sql('SELECT data_json' + events))).toEqual({ lowStock: [{ countRows: count }] })
     await button(p, '关闭').click()
     await button(p, 'English').click()
+    sql("UPDATE app_stock_watches SET state='error',failure_count=5,fence='stopped' WHERE owner_ref='" + id + "'")
     await button(p, 'Stock alerts').click()
+    await expect(p.getByText('Alerts stopped after repeated failures. Check low stock access.')).toBeVisible()
+    await button(p, 'Restart alerts').click()
     await expect(p.getByText('Alerts active')).toBeVisible()
+    expect(sql("SELECT count(*) FROM app_stock_watches WHERE owner_ref='" + id +
+      "' AND state='active' AND failure_count=0 AND retry_at IS NULL AND fence<>'stopped' AND revision=1")).toBe('1')
     await button(p, 'Revoke notification').click()
     await expect(p.getByText('Alerts inactive')).toBeVisible()
     await expect(button(p, 'Revoke flow')).toBeVisible()

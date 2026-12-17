@@ -556,7 +556,7 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 		},
 		Discovery: &engine.Discovery{Exclude: []string{"app_public_policies", "app_permissions.category_key", "app_permissions.author_key", "app_actor", "app_item_ids", "app_events.change_data", "app_events.category_at_event", "app_products.cover_kind", "app_assets.image_flag", "app_store", "app_storage", "app_uploads", "app_parts", "app_bookmarks", "app_sessions", "app_accounts.avatar_kind", "app_site_settings.image_kind", "app_notification_mail", "app_accounts.email_notifications", "app_accounts.ui_language", "app_accounts.ui_appearance", "app_accounts.last_page", "app_accounts.password_hash", "app_accounts.otp_secret", "app_accounts.otp_step"}, Overrides: []engine.Resource{
 			{Name: "AppStockEvent", Table: "app_stock_events", Tenant: "owner_ref", Fields: []string{"id", "revision", "delivery_status", "created_at", "seen"}, Operations: []string{"get", "list"}},
-			{Name: "AppStockWatch", Table: "app_stock_watches", Tenant: "owner_ref", Fields: []string{"id", "action_hash", "approved_hash", "rejected_hash", "flow_hash", "approved_flow_hash", "rejected_flow_hash", "flow_preview"}, Operations: []string{"get", "list"}},
+			{Name: "AppStockWatch", Table: "app_stock_watches", Tenant: "owner_ref", Fields: []string{"id", "action_hash", "approved_hash", "rejected_hash", "flow_hash", "approved_flow_hash", "rejected_flow_hash", "flow_preview", "state", "failure_count", "retry_at"}, Operations: []string{"get", "list"}},
 			{Table: "app_dashboard_readers", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
 			{Table: "app_role_choices", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
 			{Table: "app_low_stock", View: &engine.View{Key: "id"}, Fields: []string{"id", "name", "stock"}},
@@ -770,7 +770,7 @@ func seed(db *sql.DB, driver string) error {
 			if err := db.QueryRow("SELECT count(id)+count(tenant_id)+count(name)+count(kind)+count(bundle)+count(source)+count(release_tag)+count(enabled)+count(partial_flag)+count(operation_key) FROM app_extensions WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移扩展配置表 app_extensions: %w", err)
 			}
-			if err := db.QueryRow("SELECT count(w.flow_preview)+count(e.delivery_status) FROM app_stock_watches w,app_stock_events e WHERE 1=0").Scan(&id); err != nil {
+			if err := db.QueryRow("SELECT count(w.last_data_at)+count(w.absence_at)+count(w.absence_count)+count(e.is_absence)+count(w.failure_count)+count(w.retry_at)+count(w.flow_preview)+count(e.delivery_status) FROM app_stock_watches w,app_stock_events e WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移补货提醒和投递表: %w", err)
 			}
 		}

@@ -18,6 +18,10 @@ func (my Definition) ActionHash(source string, settings map[string]any) (string,
 	if my.Document == "" || source == "" {
 		return "", errors.New("missing action source")
 	}
+	if my.Absence.Window < 0 {
+		return "", errWindow
+	}
+	my.Absence = my.Absence.normalized()
 	data, err := json.Marshal([]any{my, source, settings})
 	if err != nil {
 		return "", err
@@ -39,12 +43,13 @@ func (my resolveError) Unwrap() error { return my.error }
 // Delivery is one leased event. Use ID as the downstream idempotency key.
 // The payload may be a truncated preview. Reauthorize as Owner before dispatch.
 type Delivery struct {
-	ID, Owner, WatchID string
-	Revision           int64
-	Data               json.RawMessage
-	Truncated          bool
-	box                *Inbox
-	lease              outbox.Lease[string]
+	Verdict, Severity, Summary string
+	ID, Owner, WatchID         string
+	Revision                   int64
+	Data                       json.RawMessage
+	Truncated                  bool
+	box                        *Inbox
+	lease                      outbox.Lease[string]
 }
 
 func (my Delivery) Deadline() time.Time { return time.Unix(my.lease.Until, 0) }
@@ -62,7 +67,7 @@ func (my *Inbox) Take(ctx context.Context, ttl time.Duration, resolve ResolveAct
 	var event string
 	var allowed int
 	var current, approved sql.NullString
-	err = my.db.QueryRowContext(ctx, my.readDelivery, lease.ID, lease.Until).Scan(&item.Owner, &item.WatchID, &item.Revision, &raw, &item.Truncated, &event, &current, &allowed, &approved)
+	err = my.db.QueryRowContext(ctx, my.readDelivery, lease.ID, lease.Until).Scan(&item.Owner, &item.WatchID, &item.Revision, &raw, &item.Truncated, &item.Verdict, &item.Severity, &item.Summary, &event, &current, &allowed, &approved)
 	if err == sql.ErrNoRows || err == nil && !time.Now().Before(item.Deadline()) {
 		return Delivery{}, 0, ErrStale
 	}

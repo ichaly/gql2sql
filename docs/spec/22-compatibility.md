@@ -8,6 +8,44 @@
 
 上游 v3.28.38 的 332 个集成测试声明中，202 个 SQL 范围测试各关联一个主要 Case，其余 130 个保留在 [baseline.tsv](../../internal/graphjintest/baseline.tsv)。2,111 个源码位置包含重复、负例、辅助函数与编译器片段。P2 应先复核 qcode、psql 和 graph 下的独立语义，再按其他后端、服务和 SDK 分组处理。动态文档通过源函数和实际调用恢复。未归类的语料不能计入已支持。
 
+## 订阅恢复与租户唯一键阶段回归
+
+2026-12-17，持久重试和无事件提醒合并后执行 scripts/test.sh，独立 GraphJin 三库竞态回放、离线目录和严格对照通过。租户唯一键及投递字段变更后，复跑该脚本的根模块和 CMS 三库数据库测试，核对独立模块工作流。根模块、网关、CMS 和独立模块的普通测试、竞态、vet 和构建通过。GraphQL.js 从实际自省重建客户端，校验检查点订阅、标签创建和六个补货操作。
+
+两次严格对照均为 PostgreSQL 202/202、MySQL 162/162、SQLite 162/162，项目新增 0、回退 0。原文 27/526，显式改写 339/526。逐一比较两次的项目结果、59 条差异分组、332 条范围、215 条契约追踪、2,111 个来源位置与 44 条 AdventureWorks 结果，内容一致。1,008 条断言按数据库、轨道、函数和状态比较也一致。较上阶段仅 PostgreSQL 的 TestAPQ 和 Example_queryInTransaction 原文从超时恢复为已知失败，对应两条范围和一条追踪状态恢复，均未记作通过。编译器与 Directus 官方操作没有新增。
+
+Apple M1 Max 上并行回归结束后各独跑五次。200 条规则变更、订单别名查询、MySQL 一万行分组窗口深页中位数分别为 0.804、1.356、3.807 毫秒，上一阶段为 0.798、1.343、3.460 毫秒。分别使用 4 条 SQL、2 条 SQL 加 1 次 HTTP、1 条 SQL，分配次数中位数均不变。深页有一次 7.311 毫秒。在同一临时 MySQL 实例仅替换 table_mutation.go 交替比较，各五次，旧文件中位数 3.808 毫秒，当前文件 4.376 毫秒。当前样本偏慢。该基准计时区间只执行读取，不调用这次新增的冲突判断。暂未确定耗时变化原因，后续跟踪数据库执行时间与宿主波动。
+
+## 流程结果与投递
+
+2026-12-17，[上游流程](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_flow_test.go#L163-L193)要求 verdict、severity、summary 有效并携带到投递。项目沿用 Frame 的结果与窗口推导投递类型，不允许额外指定冲突的 verdict。普通订阅允许无流程元数据。带流程结果的即时通知和摘要成员都检查级别及非空摘要，保留现有摘要输入 WARNING 的归一化。拒绝未知级别、缺项、非法 UTF-8 及超过 280 个码点。投递直接读取已有行，未增加 SQL 或创建第二份事件正文。
+
+[投递测试](../../watch_inbox_test.go)加强即刻领取、重领及合并摘要，三库竞态七项 21/21，独立模块 TestWatchWorkflow 3/3，CMS 补货宿主 3/3。保留上游原文，独立模块只补齐本地队列表的三列。覆盖固定结果与投递，未以此计入模型调用、提供商协议或共享限流。编译器、固定 SQL 和 Directus 官方操作新增均为零。
+
+## 租户唯一键和订阅初始化
+
+2026-12-17，复现隐藏归属列导致复合唯一键不参与冲突判断。SQLite 首次按名称创建即返回 onConflict requires a primary or unique key。现在保留完整物理索引，以服务端租户参与判断，使用已有回读权限和事务路径。无额外预查。三库五项竞态专项 15/15，包含已有主键、唯一键、预设键、过滤续读及新增初始化场景。
+
+[上游初始化](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_seed_test.go#L43-L251)自动启用并批准，按名称区分 created 和 present，未指定角色时使用 user 并提供控制台角色回退。项目[对照](../../watch_seed_test.go)用 PrepareSubscription 逐份校验并启动有效文档，按归属和名称执行单行 insert 配合 onConflict get。首次和重放都严格回读一行，每次两条 SQL。服务端不授予默认身份，不自动批准，控制台角色由独立宿主提供。缺失身份、禁止按名称过滤均拒绝，新增时的拒绝回滚写入。独立 SQL 核对两个归属各一行，重复初始化保留暂停和编辑内容。该场景验证底层语义，未实现上游逐条安装报告、服务不可用报告或控制台身份配置。
+
+[标签示例](../cms.md#按名称创建标签)三库宿主竞态 3/3。两个工作区各创建同名标签并重试，逐次用 SQL 关联标签和活动记录，确认归属正确、编号不变且仅一次活动。新增一项引擎组合场景和一项宿主场景。编译器、固定集成和 Directus 官方操作均不增加计数。
+
+## 无事件提醒
+
+2026-12-17，[上游三项测试](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_first_wave_test.go#L195-L307)通过 enabled 和字符串时长配置。项目使用[类型化窗口](../extensions.md#无事件提醒)，零值关闭，负值拒绝。避免保存第二份 JSON 配置。启用时沿用一分钟到三十天边界，归一化后绑定审批。上游事件带有规则名称，项目只用 watchId 标识规则，时间为 Unix 毫秒，窗口为 windowMs。规则名称由宿主管理。
+
+[新增服务层场景](../../watch_absence_test.go)检查到期边界、重新计时、重复提醒、进程重启宽限期和陈旧位置。独立 SQL 核对完整事件内容、审批后排期、累计提醒次数、修订号、游标与摘要。未到期无 SQL，到期复用一次条件更新和一次事件插入。三库七项竞态 21/21，宿主 3/3。未新增编译器位置、固定 SQL 契约或 Directus 官方操作。
+
+[上游首例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_first_wave_test.go#L473-L549)将失败状态和 orders_cursor 放进嵌套字符串。项目[首例](../extensions.md#持久化订阅事件)使用标准文档，以 watchId 限定来源，after 绑定行内 cursor。对应 TestFollowCheckpoint，按归属和来源排除无关事件，跨实例检查同时间戳续读。系统能力行的完整自省说明仍待核对。
+
+## 持久订阅重试
+
+2026-12-17，[上游退避、默认次数与终止](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_first_wave_test.go#L15-L96)记录 JSON 证据，项目把调度所需的次数与到期时间直接存为可筛选的列，避免每轮重读 JSON。保留默认五次、可指定两次、从一秒开始翻倍、五分钟封顶和终止状态。宿主只保存固定失败标识。SQLite 普通 INT 在现有目录中对应字符串，改用 INT4 后三库自省与断言均为整数。
+
+[订阅专项](../../watch_retry_test.go)新增一个服务层组合场景，21 项三库竞态 63/63，未发现回退。独立 SQL 验证每轮失败次数、期限、错误状态、一次性 fence、事件数及游标。重建收件箱仍拒绝提前领取，用 SQL 将到期时间前移后重新加载。相同快照恢复只清除失败状态，旧位置不可再写。重启拒绝其他归属和非错误状态，同一事务重启两次时第一次也回滚。失败与相同首帧恢复各一次条件更新，正常重复帧不新增 SQL。
+
+[补货宿主](../../examples/cms/stock_watch_test.go)三库 3/3。撤销库存读取权限后以原账号发起五次真实订阅，逐轮核对排期，最后停止。跨账号重启拒绝，原账号重启保持两项批准。三库双存储浏览器专项 12/12，覆盖自省示例、审批、邮件和重启。GraphQL.js 重建自省并校验六个操作。完整矩阵为上一阶段结果，未将专项加到总数。编译器、固定 SQL 集成和 Directus 官方操作均未新增计数。
+
 ## 订阅审核与补货提醒阶段回归
 
 2026-12-17，三库完整脚本、常规测试、竞态、vet 和构建通过，独立 GraphJin 模块竞态回放通过。严格对照 PostgreSQL 202/202、MySQL 162/162、SQLite 162/162，项目契约新增 0、回退 0。逐项比较 526 个项目结果、59 个差异、2,111 条目录位置和 44 条 AdventureWorks 结果，均与上轮一致。离线 HTML 与 JSONL 一致。未新增编译器位置或 Directus 官方操作。
@@ -41,11 +79,11 @@ Apple M1 Max 并行回归时，200 条访问规则变更用 4 条 SQL，耗时 1
 | 来源 | 数量 | 项目契约与待验证项 |
 |---|---:|---|
 | [watches](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watches_test.go) | 48 | 按 GraphQL 列表、授权、游标和事务检查点验证。REST 包装只保留来源。还需核对跨页裁剪、保存查询清理、分布式恢复与 Webhook 投递 |
-| [watch_first_wave](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_first_wave_test.go) | 13 | 重连两项已有专项证据，先做重试三项，再做无事件检测三项。摘要、暂缓提醒见已有证据，能力列表与文档提示单独核对 |
+| [watch_first_wave](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_first_wave_test.go) | 13 | 重连两项与重试三项已有专项证据，无事件检测三项见[提醒对照](#无事件提醒)。摘要、暂缓提醒见已有证据，能力列表与文档提示单独核对 |
 | [watch_review](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_review_test.go) | 9 | 预览、批准、拒绝、单键、变更和错误分别核对。两种决定均用标准动作列表回读，保留宿主启停开关。未逐条复现上游完整证据结构 |
-| [watch_flow](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_flow_test.go) | 8 | 当前为固定判定函数，仍缺模型调用、限流、输出约束及投递字段对照 |
+| [watch_flow](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_flow_test.go) | 8 | [固定结果和投递字段](#流程结果与投递)已有专项，仍缺模型调用、共享限流和提供商协议对照 |
 | [watch_routine](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_routine_test.go) | 8 | 对话归属、提议写入、审批和自动任务结果尚待宿主验证 |
-| [watch_seed](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_seed_test.go) | 7 | 初始化归属、幂等、跳过无效定义及保留已有配置待验证 |
+| [watch_seed](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_seed_test.go) | 7 | [初始化归属与幂等](#租户唯一键和订阅初始化)已验证，安装报告与角色配置仍待宿主核对 |
 
 ## 摘要投递与个人外观阶段回归
 

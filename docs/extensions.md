@@ -55,6 +55,16 @@ stream, err := active["summary"].Resume(ctx, api, "summary", "watchEvents", "wat
 
 ## 持久化订阅事件
 
+先限定要跟踪的事件来源，避免订阅所有事件。下面使用[检查点测试](../cursor_test.go)中的事件表和字符串时间列。首次传入 watch 为 target、pos 为空值。每次持久化成功后，用最后一行的 cursor 更新 pos，保留 watch 和排序条件。
+
+```graphql
+subscription Watch($watch: String!, $pos: ID) {
+  watchEvents(follow: true, limit: 1, after: $pos, where: {watchId: {eq: $watch}}, orderBy: {createdAt: asc}) {
+    id watchId createdAt cursor
+  }
+}
+```
+
 可选包 `extensions/watch` 的 `NewInbox(db, dialect, rules, events, limit)` 使用宿主管理的两张物理表。按[三库建表样例](../watch_inbox_test.go)迁移。标识符按字节精确比较，MySQL 使用区分大小写的二进制排序规则。投递排期 retry_at 使用 Unix 秒，其余时间使用 Unix 毫秒。规则 ID 不复用，变更定义、重新启用或转移执行权时必须换用全新的 `fence`，更新 `updated_at`。事件内容不可变，投递状态和已读状态另行更新。建议为规则建立 `(owner_ref,state,id)` 和事件建立 `(owner_ref,id)` 索引，保留事件的 `(owner_ref,watch_id,revision,is_digest)` 唯一约束。
 
 宿主先校验身份和当前租约。用 `box.Load(ctx, owner, id, fence)` 取得位置，把 `pos.Cursor()` 用于恢复。收到成功帧后调用 `next, inserted, err := pos.Record(ctx, frame, watch.Frame{Cursor: cursor})`。追加订阅传末行游标，普通快照传空字符串。只在成功后替换位置。连续相同的摘要和游标不访问数据库，也不证明租约仍然有效。新帧用一次条件更新和一次插入提交，遇到 `ErrStale` 停止旧任务。存储上限为 64 至 65535 字节，超出后保存带有 `truncated` 和 UTF-8 文本 `prefix` 的 JSON，摘要始终覆盖完整数据。
@@ -145,6 +155,22 @@ subscription Badge {
 
 后两种结果禁止设置摘要窗口。预览和执行使用同一决策函数。入队前检查批准，实际发送前仍需用当前账号权限检查数据。
 
+### 订阅失败与重启
+
+规则表增加 `failure_count INT4 NOT NULL DEFAULT 0`、`retry_at BIGINT`。规则的 retry_at 表示 Unix 毫秒，事件队列的同名列仍按 Unix 秒处理。两个时间分别控制订阅重试和投递租约。
+
+在未取消且位置有效的订阅失败时调用 `terminal, err := pos.Fail(ctx, 0)`。每次失败用一次条件更新换发 fence，按 1、2、4、8 秒依次延长等待时间，默认第五次连续失败停止，状态为 error。第二个参数可指定正整数上限，最长等待五分钟。只持久化固定错误标识，原始错误交由宿主处理。等待期间 Active 和 Load 均拒绝启动，实际启动时间还取决于调度周期。成功帧会清除失败状态，数据与游标相同时不增加事件。已取消、被替换或被撤销的观察任务不能写入新的失败状态。
+
+用 `cfg.Actions["restartWatch"] = box.Restart("WatchRule")` 注册重启动作。规则必须以 owner_ref 作为归属键，允许读取 state、failure_count、retry_at，禁止直接修改这些字段。只允许单个本人可见、未过期且处于 error 的规则，重置失败次数和排期。保留审批、事件与检查点，审批不齐时不会启动观察。
+
+### 无事件提醒
+
+在规则表增加 last_data_at、absence_at、absence_count 三列，均为 BIGINT NOT NULL DEFAULT 0。事件表增加 is_absence BOOLEAN NOT NULL DEFAULT FALSE。即使关闭提醒也要迁移。历史预览排除提醒和摘要。
+
+在 Definition.Absence 设置 `watch.Absence{Window: 24*time.Hour}`，并用相同设置计算 ActionHash 和调度。零值关闭，负值报错，正值限制到一分钟至三十天，按毫秒保存。改变窗口或 Repeat 后用 Revise 更新定义，重新批准动作。
+
+每次成功启动观察记下 start。用 `pos.NextAbsence(start, cfg)` 安排定时器，零时间表示无需调度。到期后调用 `next, sent, err := pos.CheckAbsence(ctx, start, time.Now(), cfg)`，成功后替换位置并重新计算时间。最近一次数据变更和本次启动取较晚时间，停机期间不累计。默认只提醒一次，数据或游标改变后重新计时。Repeat 开启时从上一次提醒再等完整窗口。重复快照不会重置计时，提醒不会改变数据摘要和游标。
+
 ### 后台投递调度
 
 宿主在服务启动时调用 `box.Run(ctx, worker)`，在退出时取消 ctx 并等待返回。该方法阻塞到取消，不自动启动全局任务。示例参数如下。
@@ -166,6 +192,10 @@ Wake 是可选的提交后信号通道。使用容量为一的通道可以合并
 Handle 必须按所有者身份重新授权。成功或永久失败时调用 Complete，临时错误直接返回，租约到期后再次投递。Report 同步收到处理错误，应快速返回。单条动作解析失败保留该条租约，继续处理其余事件。数据库不可用时等下一次扫描或唤醒。到期规则清理沿用独立的预览和确认流程，调度器不会删除记录。
 
 ### 投递租约与回执
+
+即时通知可携带流程结果，例如 `watch.Frame{Severity: "critical", Summary: "库存已用尽"}`。不附流程结果时两项均留空。附带结果时必须同时提供级别和有效的 UTF-8 摘要，最多 280 个 Unicode 码点，不接受全空白。级别为 info、warn 或 critical。摘要窗口内沿用既有级别归一化。忽略和流程失败不附带通知内容。
+
+领取后的 Delivery.Verdict 为 notify 或 digest。即时通知的 Severity、Summary 独立于可能截断的 Data，租约到期后再次领取保留原值。合并摘要的 Severity 为组内最高级别，成员摘要在 Data 中。
 
 [投递队列](../extensions/outbox/outbox.go)供可信后台任务领取工作。数据库使用不复用的单列主键和 `(retry_at, 主键)` 索引。未到期和空队列只读一次。到期后按主键和原时间条件更新，竞争失败重新读取。主键与领取时返回的截止秒组成此次凭据。不要将已发放的截止时间改回早期值或重复使用旧主键。
 

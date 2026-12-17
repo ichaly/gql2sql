@@ -29,28 +29,34 @@ type Frame struct {
 	Severity, Summary string
 }
 
-func (my Frame) validate() error {
-	if my.Outcome > FlowFailed || my.Outcome != Deliver && my.Window != 0 {
+func (my *Frame) validate() error {
+	if my.Outcome > FlowFailed || my.Outcome != Deliver && (my.Window != 0 || my.Severity != "" || my.Summary != "") {
 		return errors.New("invalid flow outcome")
 	}
-	if my.Window == 0 && my.Severity == "" && my.Summary == "" {
+	if my.Window != 0 && (my.Window < time.Minute || my.Window > 7*24*time.Hour || my.Window%time.Millisecond != 0) {
+		return errors.New("invalid digest window")
+	}
+	if my.Severity == "" && my.Summary == "" {
+		if my.Window != 0 {
+			my.Severity = "info"
+		}
 		return nil
 	}
-	if my.Window < time.Minute || my.Window > 7*24*time.Hour || my.Window%time.Millisecond != 0 || len(my.Summary) > 65535 || !utf8.ValidString(my.Summary) {
-		return errors.New("invalid digest frame")
+	if my.Window != 0 { // Normalize the existing digest level before storing it.
+		my.Severity = strings.ToLower(strings.TrimSpace(my.Severity))
+		if my.Severity == "warning" {
+			my.Severity = "warn"
+		}
+	}
+	switch my.Severity {
+	case "info", "warn", "critical":
+	default:
+		return errors.New("invalid flow severity")
+	}
+	if len(my.Summary) > 280*utf8.UTFMax || !utf8.ValidString(my.Summary) || utf8.RuneCountInString(my.Summary) > 280 || strings.TrimSpace(my.Summary) == "" {
+		return errors.New("invalid flow summary")
 	}
 	return nil
-}
-
-func level(s string) string {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "critical":
-		return "critical"
-	case "warn", "warning":
-		return "warn"
-	default:
-		return "info"
-	}
 }
 
 type digestQueries struct{ queue, due, members, mark, emit string }

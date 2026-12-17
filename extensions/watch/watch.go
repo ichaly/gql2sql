@@ -15,6 +15,7 @@ import (
 // Definition is an ordinary Subscribe request. Document may be omitted for
 // an operation registered by name.
 type Definition struct {
+	Absence             Absence `json:",omitzero"`
 	Document, Operation string
 	Variables           map[string]any
 }

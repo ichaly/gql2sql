@@ -8,7 +8,7 @@ const busy = ref(false)
 const failed = ref(false)
 const rule = ref<Row>()
 const count = ref(1)
-const selection = '{id actionHash approvedHash flowHash approvedFlowHash flowPreview}'
+const selection = '{id state failureCount retryAt actionHash approvedHash flowHash approvedFlowHash flowPreview}'
 const preview = computed(() => {
   const saved = JSON.parse(rule.value?.flowPreview || 'null')
   if (saved?.flowHash === rule.value?.flowHash && saved?.status === 'ok') return saved
@@ -16,13 +16,18 @@ const preview = computed(() => {
 const flow = computed(() => !!rule.value && rule.value.approvedFlowHash === rule.value.flowHash)
 const action = computed(() => !!rule.value && rule.value.approvedHash === rule.value.actionHash)
 
-async function update(target?: 'create' | 'flow' | 'action', decision?: 'preview' | 'approve' | 'reject') {
+const active = computed(() => rule.value?.state === 'active' && flow.value && action.value)
+async function update(target?: 'create' | 'flow' | 'action' | 'restart', decision?: 'preview' | 'approve' | 'reject') {
   if (busy.value) return
   busy.value = true
   failed.value = false
   try {
     if (target === 'create') await request('mutation {createStockWatch}')
-    if (target === 'flow' || target === 'action') {
+    if (target === 'restart') {
+      rule.value = (await request(
+        `mutation RestartStock($id:ID!){restartStockWatch(keys:[$id])${selection}}`, { id: rule.value!.id },
+      )).restartStockWatch[0]
+    } else if (target === 'flow' || target === 'action') {
       const isFlow = target === 'flow'
       const data = await request(isFlow
         ? `mutation StockFlow($id:ID!,$hash:String!,$decision:WatchFlowDecision!,$samples:[StockSample!]){
@@ -50,13 +55,21 @@ async function update(target?: 'create' | 'flow' | 'action', decision?: 'preview
     {{ tr('补货提醒', 'Stock alerts') }}
   </UButton>
   <UModal v-model:open="open" :dismissible="!busy" :close="false" :title="tr('补货提醒', 'Stock alerts')"
-    :description="tr('首次启用或补货清单数量变化时，如果有商品库存低于 20，向自己发送通知。', 'Notify me on activation or when the list size changes if any product has fewer than 20 units.')">
+    :description="tr('首次启用或补货清单数量变化时，如果有商品库存低于 20，向自己发送通知。数量连续 24 小时不变时再提醒一次。', 'Notify me on activation or when the list size changes if any product has fewer than 20 units. Remind me once more after 24 hours with no change in count.')">
     <template #body>
       <div class="grid gap-4">
         <p v-if="failed" role="alert" class="warning">{{ tr('无法同步提醒，请重新读取。', 'Unable to sync alerts. Reload to try again.') }}</p>
         <template v-else-if="rule">
-          <div><UBadge :color="flow && action ? 'success' : 'neutral'">
-            {{ flow && action ? tr('提醒已启用', 'Alerts active') : tr('提醒未启用', 'Alerts inactive') }}
+          <div v-if="rule.state === 'error'" class="flex items-center justify-between gap-2">
+            <p role="alert">{{ tr('连续失败，提醒已停止。请检查补货清单权限。', 'Alerts stopped after repeated failures. Check low stock access.') }}</p>
+            <UButton :disabled="busy" @click="update('restart')">{{ tr('重新启动', 'Restart alerts') }}</UButton>
+          </div>
+          <p v-else-if="active && rule.retryAt" role="status">
+            {{ tr('读取失败，等待重试', 'Read failed. Retrying at') }}
+            {{ new Date(Number(rule.retryAt)).toLocaleTimeString() }}
+          </p>
+          <div v-else><UBadge :color="active ? 'success' : 'neutral'">
+            {{ active ? tr('提醒已启用', 'Alerts active') : tr('提醒未启用', 'Alerts inactive') }}
           </UBadge></div>
           <form class="flex items-end gap-3" @submit.prevent="update('flow', 'preview')">
             <label class="control grow">{{ tr('模拟低库存商品数', 'Sample low stock count') }}

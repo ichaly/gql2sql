@@ -514,12 +514,12 @@ mutation {
 
 ### 补货提醒
 
-使用普通账号登录，进入通知收件箱，选择「补货提醒」。创建后输入模拟的低库存商品数，先预览，再分别批准流程与通知。模拟数量为零时忽略，正数时通知。预览不会发送消息。两项都批准后开始观察，撤回任一项即可停用。账号仍可从原有邮件偏好决定是否收取邮件。旧示例库须先按[示例建表定义](../examples/cms/stock_watch.go)迁移两张表和索引。
+使用普通账号登录，进入通知收件箱，选择「补货提醒」。创建后输入模拟的低库存商品数，先预览，再分别批准流程与通知。模拟数量为零时忽略，正数时通知。实际观察时，库存低于 20 的商品数保持正数且连续 24 小时不变会再通知一次。重新启动后从本次观察开始计时。旧规则需要迁移动作摘要并重新批准，不能沿用旧通知的批准。预览不会发送消息。两项都批准后开始观察，撤回任一项即可停用。账号仍可从原有邮件偏好决定是否收取邮件。旧示例库须先按[示例建表定义](../examples/cms/stock_watch.go)迁移两张表和索引。
 
 ```graphql
 mutation CreateStockWatch { createStockWatch }
 query MyStockWatch {
-  stockWatches { id flowHash actionHash approvedFlowHash approvedHash flowPreview }
+  stockWatches { id flowHash actionHash approvedFlowHash approvedHash flowPreview state failureCount retryAt }
   stockEvents(orderBy: { revision: desc }, limit: 10) { id revision deliveryStatus seen }
 }
 mutation StockFlow($id: ID!, $hash: String!, $decision: WatchFlowDecision!, $samples: [StockSample!]) {
@@ -532,10 +532,13 @@ mutation StockAction($id: ID!, $hash: String!, $decision: WatchActionDecision!) 
     id approvedHash rejectedHash
   }
 }
+mutation RestartStock($id: ID!) {
+  restartStockWatch(keys: [$id]) { id state failureCount retryAt approvedHash approvedFlowHash }
+}
 subscription Stock { lowStock { countRows } }
 ```
 
-首次创建只返回新规则编号。读取本人规则后分别使用 flowHash 和 actionHash。预览传入 preview 及 `[{"count":2}]`，批准传 approve 并省略样本，撤回传 reject。宿主每三秒核对有效规则。当前可见库存低于 20 的商品数量首次为正或变化为正时提醒，重复快照去重。投递前在同一事务内以收件人身份重查补货清单，失去权限或清单已空时不创建通知。通过审核的提醒沿用现有站内通知、邮件队列和账号语言。投递成功后撤回审核不会删除已产生的通知。
+首次创建只返回新规则编号。读取本人规则后分别使用 flowHash 和 actionHash。预览传入 preview 及 `[{"count":2}]`，批准传 approve 并省略样本，撤回传 reject。宿主每三秒核对有效规则。当前可见库存低于 20 的商品数量首次为正或变化为正时提醒，重复快照去重。投递前在同一事务内以收件人身份重查补货清单，失去权限或清单已空时不创建通知。通过审核的提醒沿用现有站内通知、邮件队列和账号语言。投递成功后撤回审核不会删除已产生的通知。连续五次订阅失败后提醒停止。恢复补货权限后，重新打开提醒窗口并选择「重新启动」。重启保留原审批与已处理位置。
 
 ### 邮件通知
 
@@ -1310,6 +1313,16 @@ mutation RemoveViews($items: [BookmarkKey!]!) {
 保存视图时按顺序记录全部排序项。例如，先按重量降序、空值在前，同重商品再按价格降序，会发送一个 GraphQL 列表变量 `[{"weightGrams":"descNullsFirst"},{"price":"desc"}]`。视图设置使用 `sorts` 数组，每项包含 `field` 和 `direction`。旧的单列 `sort`、`direction` 配置需重新保存。重开视图时会核对排序字段、方向、重复项和搜索条件。
 
 方向来自 `SortDirection` 自省，列的可用条件来自 `cms.fields.operators`。媒体库可按标签交集、包含全部或属于给定集合筛选。文本列支持忽略大小写的通配符匹配，三库示例都可使用正则。SQLite 示例使用[带正则函数的驱动和方言](operations.md)，操作列表仍按自省生成。
+
+## 按名称创建标签
+
+同一工作区重复提交相同名称时保留原标签，其他工作区可使用相同名称。传入 name 即可，归属来自当前会话。首次创建与重试均返回仅含一条记录的列表。重复请求不会增加活动记录。
+
+```graphql
+mutation Tag($name: String!) {
+  tags(insert: {name: $name}, onConflict: get) { id name }
+}
+```
 
 ## 标签搜索
 

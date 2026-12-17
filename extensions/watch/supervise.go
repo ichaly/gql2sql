@@ -11,7 +11,8 @@ type Assignment struct{ Owner, ID, Fence string }
 
 // Active returns approved assignments for one resolved definition in ID order.
 func (my *Inbox) Active(ctx context.Context, action, flow string) ([]Assignment, error) {
-	rows, err := my.db.QueryContext(ctx, my.active, action, flow, time.Now().UnixMilli())
+	now := time.Now().UnixMilli()
+	rows, err := my.db.QueryContext(ctx, my.active, action, flow, now, now)
 	if err != nil {
 		return nil, err
 	}

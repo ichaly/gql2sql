@@ -164,7 +164,7 @@ func (my *Inbox) Revise(ctx context.Context, tx engine.Runner, owner, id string,
 		reset += ",approved_flow_hash=NULL,rejected_flow_hash=NULL,flow_preview=NULL"
 	}
 	b := my.d.Bind
-	query := "UPDATE " + my.rules + " SET action_hash=" + b(1) + ",flow_hash=" + b(2) + ",fence=" + b(3) + ",updated_at=" + b(4) + reset +
+	query := "UPDATE " + my.rules + " SET action_hash=" + b(1) + ",flow_hash=" + b(2) + ",fence=" + b(3) + ",absence_at=0,absence_count=0,failure_count=0,retry_at=NULL,last_error=NULL,updated_at=" + b(4) + reset +
 		" WHERE owner_ref=" + b(5) + " AND id=" + b(6) + " AND fence=" + b(7) + " AND action_hash=" + b(8) + " AND flow_hash=" + b(9)
 	next := rand.Text()
 	if err := oneRow(tx.ExecContext(ctx, query, actionHash, flowHash, next, time.Now().UnixMilli(), owner, id, old.Fence, old.ActionHash, old.FlowHash)); err != nil {

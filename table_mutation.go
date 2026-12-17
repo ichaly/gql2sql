@@ -27,6 +27,11 @@ func (my *tableSchema) conflictDescription() string {
 		key := index.Columns
 		fields := make([]string, 0, len(key))
 		for _, f := range key {
+			if f == m.Tenant {
+				// Keep the physical key intact without publishing the tenant column.
+				fields = append(fields, "租户（服务端）")
+				continue
+			}
 			preset := slices.Contains(m.Presets, f)
 			if m.types[f] == nil || (!preset && !slices.Contains(m.Writable, f)) || my.bindings[f] != "" || m.TextInputs[f].Resolve != nil || m.Arrays[f].Type != nil || m.types[f] == jsonColumn {
 				break
@@ -65,7 +70,9 @@ func (my *tableSchema) conflictTarget(items []any) (*catalog.UniqueKey, error) {
 	var target *catalog.UniqueKey
 	for i := range m.conflictKeys {
 		index := &m.conflictKeys[i]
-		if slices.ContainsFunc(index.Columns, func(f string) bool { return input[my.names[f]] == nil && !slices.Contains(m.Presets, f) }) {
+		if slices.ContainsFunc(index.Columns, func(f string) bool {
+			return f != m.Tenant && input[my.names[f]] == nil && !slices.Contains(m.Presets, f)
+		}) {
 			continue
 		}
 		if target != nil {
@@ -507,7 +514,9 @@ func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner,
 			target = conflict.target.Columns
 		}
 		for _, f := range target {
-			filters[f] = true
+			if f != my.model.Tenant {
+				filters[f] = true
+			}
 		}
 		if len(ids) == 0 && len(target) > 0 {
 			input := conflict.existing

@@ -111,7 +111,7 @@ mutation { products(upsert: {id: 1, name: "新茶"}) { name } }
 
 ## M06 冲突取已有行 {#m06}
 
-[宿主预设](22-compatibility.md#按宿主预设判断唯一键冲突)可以提供全部或部分唯一键。冲突回读必须使用实际写入值，查询时检查所有目标列的过滤权限。
+[宿主预设](22-compatibility.md#按宿主预设判断唯一键冲突)可以提供全部或部分唯一键。冲突回读必须使用实际写入值，查询时检查所有公开目标列的过滤权限。唯一键包含隐藏租户列时，归属由 Grant.Tenant 确定，新增和回读均须授权。自省只列出「租户（服务端）」和其余成员。见[租户唯一键](22-compatibility.md#租户唯一键和订阅初始化)。
 
 [非目标约束专项](../../internal/graphjintest/conflict_test.go)使用上游 categories 原表。101 字符名称触发长度检查，核对 PostgreSQL 23514、MySQL 3819、SQLite ErrConstraintCheck 和对应约束。客户端仅收到 operation failed 且无数据，SQL 确认零行。合法重试与同键不同名称请求都返回首次写入的单元素列表，每次独立读取数据库确认原值。
 

@@ -441,7 +441,7 @@ export async function discover() {
     __schema.queryType.fields.some((f: Row) => f.name === 'accountPreferences')
   notificationPreference.value = accountPreferences.value && actions('setEmailNotifications')
   stockWatchEnabled.value =
-    sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction') &&
+    sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction', 'restartStockWatch') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'stockWatches')
   projectEnabled.value =
     __schema.queryType.fields.some((f: Row) => f.name === 'loginProjects') &&
