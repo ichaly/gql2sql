@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
-import { request, watchRows, type Field, type Row } from './api'
+import { request, type Field, type Row } from './api'
+import { cancelRun, followRun } from './generation'
 import { label, tr } from './locale'
 
 const props = defineProps<{ fields: Field[]; creating: boolean }>()
@@ -23,16 +24,13 @@ const prompt = ref(''),
   size = ref(0)
 type Job = { id?: string; close?: () => void }
 let active: Job | undefined
-async function cancel(id: string) {
-  await request('mutation Cancel($id:ID!){cancelAiRun(runId:$id){runId}}', { id })
-}
 function stop() {
   const job = active
   active = undefined
   busy.value = false
   job?.close?.()
   if (job?.id)
-    void cancel(job.id).catch(() => {
+    void cancelRun(job.id).catch(() => {
       failed.value = true
     })
 }
@@ -67,28 +65,22 @@ async function generate() {
       },
     )
     const id: string = aiObject.runId
-    if (active !== job) return void cancel(id).catch(() => {})
+    if (active !== job) return void cancelRun(id).catch(() => {})
     job.id = id
-    job.close = watchRows(
-      `subscription GenerateEvents($id:ID!){
-      rows:aiEvents(runId:$id,follow:true){kind body}}`,
-      { id },
-      (rows) => {
-        if (active !== job) return
-        for (const row of rows) {
-          if (row.kind === 'run') size.value = 0
-          if (row.kind === 'action') size.value += row.body.length
-          if (row.kind === 'failed' || row.kind === 'cancelled') return finish()
-          if (row.kind === 'result') {
-            try {
-              const result = JSON.parse(row.body)
-              if (required.every((k) => typeof result[k] === 'string')) return finish(result)
-            } catch {}
-            return finish()
-          }
-        }
+    job.close = followRun(
+      id,
+      (text) => {
+        size.value = text.length
       },
-      () => finish(),
+      (body) => {
+        if (body) {
+          try {
+            const result = JSON.parse(body)
+            if (required.every((k) => typeof result[k] === 'string')) return finish(result)
+          } catch {}
+        }
+        finish()
+      },
     )
   } catch {
     finish()

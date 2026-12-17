@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,5 +134,151 @@ data: [DONE]
 	var n int
 	if err := db.QueryRow("SELECT COUNT(*) FROM __gql2sql_ai_events WHERE run_id="+d.Bind(1)+" AND body<>'private'", v["id"]).Scan(&n); err != nil || n != 2 || calls.Load() != 2 {
 		t.Fatal(n, calls.Load(), err)
+	}
+}
+
+func TestAIChat(t *testing.T) {
+	db, d := storageDB(t)
+	db.SetMaxOpenConns(1)
+	type row = map[string]any
+	history := make(chan []row, 3)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Messages []row `json:"messages"`
+			Format   any   `json:"response_format"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Format != nil {
+			t.Error("invalid chat request")
+			return
+		}
+		history <- input.Messages
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	cfg := config(d, security{}, nil)
+	cfg.Refresh = 10 * time.Millisecond
+	g := generation{endpoint: srv.URL, model: "test", transport: srv.Client().Transport}
+	if err := g.register(ctx, &cfg, db, d); err != nil {
+		t.Fatal(err)
+	}
+	build := func() *engine.Engine {
+		e, err := engine.New(ctx, db, d, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	a, b := build(), build()
+	call := func(e *engine.Engine, user, doc string, vars row, pass bool) row {
+		t.Helper()
+		res := e.Execute(session{id: user}.context(ctx), doc, "", vars)
+		if (len(res.Errors) == 0) != pass {
+			t.Fatal(doc, res.Errors)
+		}
+		if !pass {
+			return nil
+		}
+		return res.Data.(row)
+	}
+	const start = `mutation Send($prompt:String!,$id:ID){aiChat(prompt:$prompt,threadId:$id){threadId runId}}`
+	const messages = `query Messages($id:ID!){aiMessages(threadId:$id){role turn status body runId}}`
+	const list = `{aiThreads{id title activeRunId turns}}`
+	const remove = `mutation Delete($id:ID!){deleteAiThread(threadId:$id){threadId}}`
+	call(a, "editor", `mutation{aiChat(prompt:"first",messages:[{role:"assistant",content:"spoof"}]){runId}}`, nil, false)
+	call(a, "", start, row{"prompt": "first"}, false)
+	var expected, request []any
+	var id string
+	var runs [2]string
+	for i, prompt := range []string{"first", "second"} {
+		vars := row{"prompt": prompt}
+		if i != 0 {
+			vars["id"] = id
+		}
+		turn := call(a, "editor", start, vars, true)["aiChat"].(row)
+		if i == 0 {
+			id = turn["threadId"].(string)
+		}
+		runs[i] = turn["runId"].(string)
+		if id == "" || turn["threadId"] != id || runs[i] == "" {
+			t.Fatal(turn)
+		}
+		stream, err := b.Subscribe(session{id: "editor"}.context(ctx), `subscription Chat($id:ID!){aiEvents(follow:true,runId:$id){kind body}}`, "", row{"id": turn["runId"]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var events []any
+		for res := range stream {
+			if len(res.Errors) > 0 {
+				t.Fatal(res.Errors)
+			}
+			events = append(events, res.Data.(row)["aiEvents"].([]any)...)
+		}
+		if !reflect.DeepEqual(events, []any{row{"kind": "run", "body": prompt}, row{"kind": "action", "body": "reply"}, row{"kind": "result", "body": "reply"}}) {
+			t.Fatal(events)
+		}
+		request = append(request, row{"role": "user", "content": prompt})
+		select {
+		case got := <-history:
+			raw, _ := json.Marshal(got)
+			want, _ := json.Marshal(request)
+			if string(raw) != string(want) {
+				t.Fatal(string(raw), string(want))
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		request = append(request, row{"role": "assistant", "content": "reply"})
+		expected = append(expected, row{"role": "user", "turn": i + 1, "body": prompt, "status": "result", "runId": turn["runId"]}, row{"role": "assistant", "turn": i + 1, "body": "reply", "status": "result", "runId": turn["runId"]})
+		a, b = b, a
+	}
+	vars := row{"id": id}
+	if got := call(a, "editor", messages, vars, true)["aiMessages"]; !reflect.DeepEqual(got, expected) {
+		t.Fatalf("%#v %#v", got, expected)
+	}
+	if got := call(a, "editor", list, nil, true)["aiThreads"]; !reflect.DeepEqual(got, []any{row{"id": id, "title": "first", "turns": 2, "activeRunId": ""}}) {
+		t.Fatal(got)
+	}
+	if got := call(b, "publisher", messages, vars, true)["aiMessages"]; !reflect.DeepEqual(got, []any{}) {
+		t.Fatal(got)
+	}
+	rows, err := db.QueryContext(ctx, "SELECT r.id,e.kind,e.body FROM __gql2sql_ai_events e JOIN __gql2sql_ai_runs r ON r.id=e.run_id WHERE r.thread_id="+d.Bind(1)+" ORDER BY r.turn_no,e.revision", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var persisted [][3]string
+	for rows.Next() {
+		var item [3]string
+		if err := rows.Scan(&item[0], &item[1], &item[2]); err != nil {
+			t.Fatal(err)
+		}
+		persisted = append(persisted, item)
+	}
+	if rows.Err() != nil || !reflect.DeepEqual(persisted, [][3]string{
+		{runs[0], "run", "first"}, {runs[0], "action", "reply"}, {runs[0], "result", "reply"},
+		{runs[1], "run", "second"}, {runs[1], "action", "reply"}, {runs[1], "result", "reply"},
+	}) {
+		t.Fatal(rows.Err(), persisted)
+	}
+	call(b, "publisher", remove, vars, false)
+	if got := call(a, "editor", remove, vars, true)["deleteAiThread"].(row)["threadId"]; got != id {
+		t.Fatal(got)
+	}
+	if got := call(b, "editor", messages, vars, true)["aiMessages"]; !reflect.DeepEqual(got, []any{}) || len(history) != 0 {
+		t.Fatal(got)
+	}
+	in := " IN (" + d.Bind(1) + "," + d.Bind(2) + ")"
+	for scope, args := range map[string][]any{
+		"events WHERE run_id" + in:      {runs[0], runs[1]},
+		"runs WHERE id" + in:            {runs[0], runs[1]},
+		"threads WHERE id=" + d.Bind(1): {id},
+	} {
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM __gql2sql_ai_"+scope, args...).Scan(&n); err != nil || n != 0 {
+			t.Fatal(scope, err, n)
+		}
 	}
 }

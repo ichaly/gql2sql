@@ -135,6 +135,7 @@ export async function registrationSettings(admin: boolean, signal?: AbortSignal)
 export const recovery = signalRef(false),
   factors = signalRef(false)
 export const sessionTools = signalRef(false)
+export const chatEnabled = signalRef(false)
 export const generationEnabled = signalRef(false)
 export const stockWatchEnabled = signalRef(false)
 export const notificationPreference = signalRef(false)
@@ -441,9 +442,11 @@ export async function discover() {
     actions('setAccountLanguage', 'setAccountAppearance', 'setLastPage') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'accountPreferences')
   notificationPreference.value = accountPreferences.value && actions('setEmailNotifications')
-  generationEnabled.value =
-    actions('aiObject', 'cancelAiRun') &&
+  const streams = actions('cancelAiRun') &&
     !!__schema.subscriptionType?.fields.some((f: Row) => f.name === 'aiEvents')
+  generationEnabled.value = streams && actions('aiObject')
+  chatEnabled.value = streams && actions('aiChat', 'deleteAiThread') &&
+    ['aiThreads', 'aiMessages'].every(name => __schema.queryType.fields.some((f: Row) => f.name === name))
   stockWatchEnabled.value =
     sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction', 'restartStockWatch') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'stockWatches')

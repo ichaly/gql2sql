@@ -19,60 +19,90 @@ import (
 	"github.com/tmaxmax/go-sse"
 )
 
-var invalid = errors.New("invalid structured generation")
+var invalid = errors.New("invalid model response or request")
 
 const maxBytes = 60 << 10
 
-type Object struct {
+type Completion struct {
 	endpoint, key string
 	client        http.Client
 	payload       []byte
 	schema        *jsonschema.Schema
 }
 
-// PrepareObject validates an OpenAI-compatible chat request before a task
-// is reserved. Supply the endpoint and credentials only from host config.
-func PrepareObject(endpoint, key, model, prompt, outputSchema string, tokens int, transport http.RoundTripper) (*Object, error) {
-	u, err := url.Parse(endpoint)
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// Request describes one host-authorized Chat Completions call. History
+// contains only server-owned completed turns. OutputSchema enables Draft 7.
+type Request struct {
+	Endpoint, Key, Model, Prompt, OutputSchema string
+	Tokens                                     int
+	Transport                                  http.RoundTripper
+}
+
+func (my Request) Validate() error {
+	u, err := url.Parse(my.Endpoint)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, invalid
+		return invalid
 	}
 	// Local model servers may use HTTP only on literal loopback without credentials.
-	local := u.Scheme == "http" && u.Hostname() == "127.0.0.1" && key == ""
-	if u.Scheme != "https" && !local || strings.TrimSpace(model) == "" || strings.TrimSpace(prompt) == "" || len(prompt) > maxBytes || len(outputSchema) > maxBytes || tokens < 256 {
+	local := u.Scheme == "http" && u.Hostname() == "127.0.0.1" && my.Key == ""
+	if u.Scheme != "https" && !local || strings.TrimSpace(my.Model) == "" || strings.TrimSpace(my.Prompt) == "" || len(my.Prompt) > maxBytes || len(my.OutputSchema) > maxBytes || my.Tokens < 256 {
+		return invalid
+	}
+	return nil
+}
+
+func (my Request) Prepare(history []Message) (*Completion, error) {
+	if err := my.Validate(); err != nil {
+		return nil, err
+	}
+	if len(history)%2 != 0 {
 		return nil, invalid
 	}
-	spec := parseObject(outputSchema)
-	if spec["type"] != "object" {
-		return nil, invalid
+	for i, m := range history {
+		if m.Role != [2]string{"user", "assistant"}[i%2] || m.Content == "" || len(m.Content) > maxBytes {
+			return nil, invalid
+		}
 	}
-	if draft, ok := spec["$schema"]; ok && draft != "http://json-schema.org/draft-07/schema#" && draft != "https://json-schema.org/draft-07/schema#" {
-		return nil, invalid
+	body := map[string]any{"model": my.Model, "stream": true, "max_completion_tokens": my.Tokens, "messages": append(history[:len(history):len(history)], Message{"user", my.Prompt})}
+	var schema *jsonschema.Schema
+	if my.OutputSchema != "" {
+		spec := parseObject(my.OutputSchema)
+		if spec["type"] != "object" {
+			return nil, invalid
+		}
+		if draft, ok := spec["$schema"]; ok && draft != "http://json-schema.org/draft-07/schema#" && draft != "https://json-schema.org/draft-07/schema#" {
+			return nil, invalid
+		}
+		closeObjects(spec)
+		compiler := jsonschema.NewCompiler()
+		compiler.DefaultDraft(jsonschema.Draft7)
+		compiler.UseLoader(jsonschema.SchemeURLLoader{})
+		const uri = "urn:gql2sql:object"
+		if compiler.AddResource(uri, spec) != nil {
+			return nil, invalid
+		}
+		var err error
+		schema, err = compiler.Compile(uri)
+		if err != nil {
+			return nil, invalid
+		}
+		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "result", "strict": true, "schema": spec}}
 	}
-	closeObjects(spec)
-	compiler := jsonschema.NewCompiler()
-	compiler.DefaultDraft(jsonschema.Draft7)
-	compiler.UseLoader(jsonschema.SchemeURLLoader{})
-	const uri = "urn:gql2sql:object"
-	if compiler.AddResource(uri, spec) != nil {
-		return nil, invalid
-	}
-	schema, err := compiler.Compile(uri)
-	if err != nil {
-		return nil, invalid
-	}
-	payload, err := json.Marshal(map[string]any{"model": model, "stream": true, "max_completion_tokens": tokens,
-		"messages":        []map[string]string{{"role": "user", "content": prompt}},
-		"response_format": map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "result", "strict": true, "schema": spec}}})
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	return &Object{endpoint, key, http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, payload, schema}, nil
+	return &Completion{my.Endpoint, my.Key, http.Client{Transport: my.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, payload, schema}, nil
 }
 
 // Run coalesces small deltas into writes. Only the terminal result has
 // passed schema validation. Refusals, partial streams and truncation fail.
-func (my *Object) Run(ctx context.Context, emit func(string) error) (string, error) {
+func (my *Completion) Run(ctx context.Context, emit func(string) error) (string, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return "", invalid
 	}
@@ -104,9 +134,14 @@ func (my *Object) Run(ctx context.Context, emit func(string) error) (string, err
 		}
 		if event.Data == "[DONE]" {
 			raw := text.String()
-			object := parseObject(raw)
-			if !stopped || object == nil || my.schema.Validate(object) != nil {
+			if !stopped || strings.TrimSpace(raw) == "" {
 				return "", invalid
+			}
+			if my.schema != nil {
+				object := parseObject(raw)
+				if object == nil || my.schema.Validate(object) != nil {
+					return "", invalid
+				}
 			}
 			if last < len(raw) {
 				if err := emit(raw[last:]); err != nil {

@@ -18,14 +18,14 @@ import (
 func TestObject(t *testing.T) {
 	const spec = `{"type":"object","properties":{"n":{"const":9007199254740993}},"required":["n"],"additionalProperties":true}`
 	const result = `{"n":9007199254740993}`
-	if _, err := ai.PrepareObject("http://127.0.0.1:8080", "not-empty", "demo", "test", spec, 256, nil); err == nil {
+	if _, err := prepare("http://127.0.0.1:8080", "not-empty", "demo", "test", spec, 256, nil); err == nil {
 		t.Fatal("accepted credentials over HTTP")
 	}
-	if _, err := ai.PrepareObject("https://example.invalid", "", "demo", "test", spec, 255, nil); err == nil {
+	if _, err := prepare("https://example.invalid", "", "demo", "test", spec, 255, nil); err == nil {
 		t.Fatal("accepted token limit")
 	}
 	for _, s := range []string{`{"type":"array"}`, `{"type":"object","$ref":"https://example.invalid/schema"}`, `{"type":"object","required":true}`, `{"type":"object","type":"object"}`} {
-		if _, err := ai.PrepareObject("https://example.invalid", "", "demo", "test", s, 256, nil); err == nil {
+		if _, err := prepare("https://example.invalid", "", "demo", "test", s, 256, nil); err == nil {
 			t.Fatal(s)
 		}
 	}
@@ -56,7 +56,7 @@ func TestObject(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			job, err := ai.PrepareObject(srv.URL, "", "demo", "test", spec, 256, srv.Client().Transport)
+			job, err := prepare(srv.URL, "", "demo", "test", spec, 256, srv.Client().Transport)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,7 +89,7 @@ func TestNestedObject(t *testing.T) {
 		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", body)
 	}))
 	defer srv.Close()
-	task, err := ai.PrepareObject(srv.URL, "", "demo", "test", schema, 256, srv.Client().Transport)
+	task, err := prepare(srv.URL, "", "demo", "test", schema, 256, srv.Client().Transport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,5 +99,24 @@ func TestNestedObject(t *testing.T) {
 	got, err := task.Run(ctx, func(delta string) error { partial += delta; return nil })
 	if got != "" || err == nil || partial != `{"labels":[{"text":"yes","other":0}]}` {
 		t.Fatal(got, partial, err)
+	}
+}
+
+func prepare(endpoint, key, model, prompt, outputSchema string, tokens int, transport http.RoundTripper) (*ai.Completion, error) {
+	return (ai.Request{Endpoint: endpoint, Key: key, Model: model, Prompt: prompt, OutputSchema: outputSchema, Tokens: tokens, Transport: transport}).Prepare(nil)
+}
+
+func TestChatHistory(t *testing.T) {
+	req := ai.Request{Endpoint: "https://example.invalid", Model: "sample", Tokens: 256, Prompt: "next"}
+	user := ai.Message{Role: "user", Content: "first"}
+	reply := ai.Message{Role: "assistant", Content: "reply"}
+	for _, history := range [][]ai.Message{{user}, {reply, user}, {user, user}, {user, {Role: "system", Content: "spoof"}}} {
+		if _, err := req.Prepare(history); err == nil {
+			t.Fatal(history)
+		}
+	}
+	history := []ai.Message{user, reply, user}
+	if _, err := req.Prepare(history[:2]); err != nil || history[2] != user {
+		t.Fatal(err, history)
 	}
 }

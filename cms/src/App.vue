@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { zh_cn, en } from '@nuxt/ui/locale'
 import {
   accountsEnabled,
+  chatEnabled,
   accountPreferences,
   recovery,
   registration,
@@ -26,6 +27,7 @@ import {
   type Row,
 } from './api'
 import { english, tr, label, display, message, metadataFailure } from './locale'
+const AiChat = defineAsyncComponent(() => import('./AiChat.vue'))
 const ServiceHealth = defineAsyncComponent(() => import('./ServiceHealth.vue'))
 const AccessOverview = defineAsyncComponent(() => import('./AccessOverview.vue'))
 const Workspace = defineAsyncComponent(() => import('./Workspace.vue'))
@@ -712,6 +714,7 @@ watch([() => route.path, loading], async ([, busy]) => {
             }}
           </strong>
           <div class="ml-auto flex items-center gap-3">
+            <AiChat v-if="chatEnabled" />
             <span class="badge">
               {{
                 resources.some((r) => r.canCreate)

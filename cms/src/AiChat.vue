@@ -1,0 +1,226 @@
+<script setup lang="ts">
+import { ref, watch, onUnmounted, computed, defineAsyncComponent, nextTick } from 'vue'
+import { request, type Row } from './api'
+import { tr } from './locale'
+import { cancelRun, followRun } from './generation'
+const MarkdownText = defineAsyncComponent(() => import('./MarkdownText.vue'))
+const open = ref(false),
+  loading = ref(false),
+  failed = ref(false),
+  confirming = ref(false)
+const threads = ref<Row[]>([]),
+  messages = ref<Row[]>([])
+const prompt = ref(''),
+  partial = ref(''),
+  selected = ref(''),
+  active = ref('')
+const end = ref<HTMLElement>()
+const more = computed(() => messages.value[0]?.turn > 1)
+let close: (() => void) | undefined
+let version = 0
+function clear() {
+  version++
+  close?.()
+  close = undefined
+  active.value = partial.value = ''
+  confirming.value = failed.value = false
+}
+onUnmounted(clear)
+watch(open, (value) => {
+  if (value) void load(selected.value)
+  else clear()
+})
+async function bottom() {
+  await nextTick()
+  end.value?.scrollIntoView({ block: 'nearest' })
+}
+const history = `query History($id:ID!,$before:Int){aiMessages(threadId:$id,before:$before,limit:20){role body status runId turn}}`
+async function load(id: string) {
+  clear()
+  const ticket = version
+  loading.value = true
+  messages.value = []
+  try {
+    const { aiThreads } = await request('{aiThreads{id title activeRunId}}')
+    if (ticket !== version) return
+    threads.value = aiThreads
+    const thread = threads.value.find((t) => t.id === id)
+    if (selected.value !== (thread?.id ?? '')) prompt.value = ''
+    selected.value = thread?.id ?? ''
+    if (!thread) return
+    const { aiMessages } = await request(history, { id })
+    if (ticket !== version) return
+    messages.value = aiMessages
+    void bottom()
+    if (thread.activeRunId) {
+      active.value = thread.activeRunId
+      close = followRun(
+        active.value,
+        (text) => {
+          partial.value = text
+          void bottom()
+        },
+        (_, lost) => {
+          if (version !== ticket) return
+          if (lost) failed.value = true
+          else void load(id)
+        },
+      )
+    }
+  } catch {
+    if (ticket === version) failed.value = true
+  } finally {
+    if (ticket === version) loading.value = false
+  }
+}
+async function act(action: 'send' | 'older' | 'remove' | 'cancel') {
+  if (loading.value) return
+  const id = selected.value,
+    ticket = version
+  loading.value = true
+  failed.value = false
+  try {
+    if (action === 'older') {
+      const data = await request(history, { id, before: messages.value[0]!.turn })
+      if (ticket === version) messages.value.unshift(...data.aiMessages)
+      return
+    }
+    if (action === 'cancel') {
+      await cancelRun(active.value)
+      return
+    }
+    if (action === 'remove') {
+      await request('mutation Remove($id:ID!){deleteAiThread(threadId:$id){threadId}}', { id })
+      if (ticket === version) await load('')
+      return
+    }
+    const { aiChat } = await request(
+      `mutation Chat($id:ID,$prompt:String!){aiChat(threadId:$id,prompt:$prompt){threadId runId}}`,
+      { id: id || undefined, prompt: prompt.value },
+    )
+    if (ticket !== version) return
+    prompt.value = ''
+    await load(aiChat.threadId)
+  } catch {
+    if (ticket === version) failed.value = true
+  } finally {
+    if (ticket === version) loading.value = false
+  }
+}
+</script>
+
+<template>
+  <UButton
+    variant="ghost"
+    color="neutral"
+    icon="i-lucide-sparkles"
+    :aria-label="tr('AI 助手', 'AI assistant')"
+    @click="open = true" />
+  <USlideover
+    v-model:open="open"
+    :title="tr('AI 助手', 'AI assistant')"
+    :description="
+      tr(
+        '对话仅自己可见。消息和最近 20 轮成功问答将发送给模型。',
+        'Private to you. Your prompt and the last 20 completed turns are sent to the model.',
+      )
+    ">
+    <template #body>
+      <div class="flex items-center gap-2">
+        <select
+          class="min-w-0 grow rounded-md border border-default p-2"
+          :value="selected"
+          :disabled="loading"
+          :aria-label="tr('选择对话', 'Choose conversation')"
+          @change="load(($event.target as HTMLSelectElement).value)">
+          <option value="">{{ tr('新对话', 'New conversation') }}</option>
+          <option v-for="item in threads" :key="item.id" :value="item.id">{{ item.title }}</option>
+        </select>
+        <UButton
+          v-if="selected"
+          icon="i-lucide-trash-2"
+          variant="ghost"
+          color="error"
+          :aria-label="tr('删除对话', 'Delete conversation')"
+          :disabled="!!active || loading"
+          @click="confirming = true" />
+      </div>
+      <div v-if="confirming" class="mt-3 grid gap-2 rounded-md bg-muted p-3">
+        <p>{{ tr('确认删除这段对话和全部回复？', 'Delete this conversation and all replies?') }}</p>
+        <div class="flex justify-end gap-2">
+          <UButton variant="ghost" @click="confirming = false">{{ tr('取消', 'Cancel') }}</UButton>
+          <UButton color="error" :loading="loading" @click="act('remove')">
+            {{ tr('确认删除', 'Confirm deletion') }}
+          </UButton>
+        </div>
+      </div>
+      <div v-if="failed" role="alert" class="my-3">
+        {{
+          tr('对话操作未完成，请刷新。', 'Could not complete the action. Refresh the conversation.')
+        }}
+        <UButton variant="link" @click="load(selected)">{{ tr('刷新', 'Refresh') }}</UButton>
+      </div>
+      <p v-if="!selected && threads.length >= 3" class="mt-4 text-muted">
+        {{
+          tr(
+            '最多保留三个对话，请选择或删除已有对话。',
+            'Choose or delete one of your three conversations.',
+          )
+        }}
+      </p>
+      <UButton v-if="more" variant="link" :disabled="loading" @click="act('older')">
+        {{ tr('更早的消息', 'Earlier messages') }}
+      </UButton>
+      <div class="mt-5 grid gap-5 break-words">
+        <template v-for="message in messages" :key="message.runId + message.role">
+          <p
+            v-if="message.role === 'user'"
+            class="max-w-[90%] justify-self-end whitespace-pre-wrap rounded-xl bg-muted px-4 py-2">
+            {{ message.body }}
+          </p>
+          <MarkdownText v-else-if="message.status === 'result'" :text="message.body" />
+          <p v-else class="text-muted">
+            {{
+              message.status === 'cancelled'
+                ? tr('已停止生成', 'Stopped')
+                : tr('生成失败', 'Generation failed')
+            }}
+          </p>
+        </template>
+        <p v-if="active" role="status" class="whitespace-pre-wrap">
+          {{ partial || tr('正在回复…', 'Responding…') }}
+        </p>
+      </div>
+      <div ref="end" />
+    </template>
+    <template #footer>
+      <form class="grid w-full gap-2" @submit.prevent="act('send')">
+        <textarea
+          v-model="prompt"
+          class="w-full resize-y rounded-lg border border-default p-3"
+          :placeholder="tr('输入消息', 'Message')"
+          rows="3"
+          :disabled="loading || !!active || confirming" />
+        <div class="flex justify-end">
+          <UButton
+            v-if="active"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-square"
+            :disabled="loading"
+            @click="act('cancel')">
+            {{ tr('停止生成', 'Stop generating') }}
+          </UButton>
+          <UButton
+            v-else
+            type="submit"
+            :loading="loading"
+            icon="i-lucide-arrow-up"
+            :disabled="!prompt.trim() || confirming || (!selected && threads.length >= 3)">
+            {{ tr('发送', 'Send') }}
+          </UButton>
+        </div>
+      </form>
+    </template>
+  </USlideover>
+</template>

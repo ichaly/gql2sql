@@ -15,6 +15,8 @@ import (
 var ErrInactive = errors.New("run unavailable")
 
 type Store struct {
+	d                                   catalog.Dialect
+	runs, events                        string
 	db                                  *sql.DB
 	start, claim, renew, cancel, drop   string
 	appendEvent, finish, expired, sweep string
@@ -30,7 +32,7 @@ func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 	advance := "revision=revision+1"
 	release := update + advance + ",active_key=NULL,lease_until=NULL,state="
 	terminal := release + "CASE WHEN state='stopping' THEN 'cancelled' ELSE "
-	return &Store{db: db,
+	return &Store{db: db, d: d, runs: r, events: e,
 		start:       "INSERT INTO " + r + "(id,owner_ref,active_key,lease_until,state,revision) VALUES(" + b(1) + "," + b(2) + "," + b(3) + "," + b(4) + ",'queued',1)",
 		claim:       update + "lease_until=" + b(1) + ",state='running'" + live + " AND state='queued'",
 		renew:       update + "lease_until=" + b(1) + live + " AND state='running'",
@@ -63,13 +65,17 @@ func (my *Store) write(ctx context.Context, id, body, query string, args ...any)
 		return err
 	}
 	defer tx.Rollback()
-	if err = changed(tx.ExecContext(ctx, query, args...)); err != nil {
-		return err
-	}
-	if err = changed(tx.ExecContext(ctx, my.record, body, id)); err != nil {
+	if err := my.append(ctx, tx, id, body, query, args...); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (my *Store) append(ctx context.Context, tx *sql.Tx, id, body, query string, args ...any) error {
+	if err := changed(tx.ExecContext(ctx, query, args...)); err != nil {
+		return err
+	}
+	return changed(tx.ExecContext(ctx, my.record, body, id))
 }
 
 // Start reserves one active slot. Work must begin before the lease expires.

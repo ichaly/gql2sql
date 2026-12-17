@@ -8,7 +8,7 @@
 
 ## AI 填写
 
-默认关闭。示例宿主仅在设置 `CMS_AI_ENDPOINT` 时注册生成、取消和只读事件。启用时配置 `CMS_ADMIN_TOKEN` 和 `CMS_AI_MODEL`，按服务需要设置 `CMS_AI_KEY`。地址是完整的 HTTPS Chat Completions 地址，本地无凭证模型可使用 HTTP 的 127.0.0.1 地址。密钥仅由宿主持有。已有库需先安装 [aiDDL](../examples/cms/ai.go) 的两张内部表和到期索引。新库随示例初始化。
+默认关闭。示例宿主仅在设置 `CMS_AI_ENDPOINT` 时注册对话、生成、取消和只读事件。启用时配置 `CMS_ADMIN_TOKEN` 和 `CMS_AI_MODEL`，按服务需要设置 `CMS_AI_KEY`。地址是完整的 HTTPS Chat Completions 地址，本地无凭证模型可使用 HTTP 的 127.0.0.1 地址。密钥仅由宿主持有。新库随示例初始化。已有库按 [aiDDL](../examples/cms/ai.go) 迁移三张内部表和到期索引。已有任务和事件的库先建对话表，再给任务表增加可空的 thread_id 和 turn_no、二者的联合唯一约束和指向对话的级联外键。原任务的两列保留 NULL。确认事件到任务的级联删除也已启用。
 
 具有应用读取权限的登录账号可以生成结构化对象。表单中点击「AI 填写」，输入提示，检查预览后点击「应用到表单」。只发送提示、可编辑文本字段的名称与标签和输出结构，不自动发送当前表单值。应用只改草稿，保存仍走原集合的权限与校验。生成过程中可停止，停止不撤回已发送到模型的请求内容。事件表保留生成片段和最终结果，当前示例没有自动删除策略。
 
@@ -22,12 +22,34 @@ subscription Generation($id: ID!, $pos: String) {
 query Replay($id: ID!) {
   aiEvents(runId: $id) { kind body cursor }
 }
+mutation Chat($prompt: String!, $thread: ID) {
+  aiChat(prompt: $prompt, threadId: $thread) { threadId runId }
+}
+query Conversations {
+  aiThreads { id title turns activeRunId }
+}
+query Messages($thread: ID!, $before: Int) {
+  aiMessages(threadId: $thread, before: $before, limit: 20) {
+    runId turn role body status
+  }
+}
+mutation RemoveConversation($thread: ID!) {
+  deleteAiThread(threadId: $thread) { threadId }
+}
 mutation Cancel($id: ID!) {
   cancelAiRun(runId: $id) { runId }
 }
 ```
 
-例如传入 `{"prompt":"给春游活动取一个标题","schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}}`。取回 runId 后传给 Generation 的 id。只有 result 是通过校验的 JSON 文本。输出仅允许结构中声明的属性，嵌套对象同样受限。可选 maxOutputTokens 默认 2048，示例限制为 256 至 8192。一个账号同时只能执行一个生成任务，宿主最长运行两分钟。刷新或订阅不会重新发起任务。
+例如传入 `{"prompt":"给春游活动取一个标题","schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}}`。取回 runId 后传给 Generation 的 id。使用 Generate 时，只有 result 是通过校验的 JSON 文本。输出仅允许结构中声明的属性，嵌套对象同样受限。可选 maxOutputTokens 默认 2048，示例限制为 256 至 8192。一个账号同时只能执行一个表单生成任务，宿主最长运行两分钟。刷新或订阅不会重新发起任务。
+
+## AI 助手
+
+在工作台顶部打开「AI 助手」。首次调用 Chat 省略 thread，之后传回同一 threadId。每轮将 runId 传给 Generation 订阅，result 为回复全文。关窗只断开订阅，重新打开可继续接收。停止需调用 Cancel。使用与 [AI 填写](#ai-填写) 相同的宿主配置。
+
+同一租户内每人最多保留三个对话，每个对话只能同时处理一个问题。首条问题去掉首尾空白后取前 100 个字符用作标题。发送时宿主会把本次问题和该对话最近 20 轮成功问答交给已配置的模型。请勿输入不应外发的信息。失败或取消的轮次保留在记录中，不会发送给模型。
+
+Messages 每次按轮读取，按时间正序返回。将最早的 turn 作为 before 获取上一页，边界不重复。查询他人对话返回空列表。只有本人能确认删除空闲对话，同时清除本地任务和事件。删除不会撤回提供商已收到的信息。
 
 ## 仅新增表单
 

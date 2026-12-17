@@ -14675,3 +14675,76 @@ test('AI 填写仅发送提示和可编辑字段定义，预览后应用并可�
     model.close()
   }
 })
+
+test('AI 助手跨页恢复对话、保留服务端问答并确认删除', async ({ page: p, baseURL }) => {
+  const original = schema
+  const requests: { role: string; content: string }[][] = []
+  let resume!: () => void
+  const pending = new Promise<void>((resolve) => (resume = resolve))
+  const model = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    requests.push(JSON.parse(raw).messages)
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    function send(content: string, stop: boolean) {
+      const data = JSON.stringify({ choices: [{ delta: { content }, finish_reason: stop ? 'stop' : null }] })
+      res.write('data: ' + data + '\n\n')
+    }
+    if (requests.length === 1) {
+      send('沿着河流', false)
+      await pending
+      send('向南走。', true)
+    } else send('在桥边。', true)
+    res.end('data: [DONE]\n\n')
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  const addr = model.address()
+  if (!addr || typeof addr === 'string') throw Error('model not listening')
+  try {
+    expect(schema.getMutationType()?.getFields().aiChat).toBeUndefined()
+    await withPeer(p, baseURL!, {
+      CMS_AI_ENDPOINT: 'http://127.0.0.1:' + addr.port, CMS_AI_MODEL: 'demo', CMS_AI_KEY: '',
+    }, async (origin) => {
+      schema = buildClientSchema((await graphql(p, env.CMS_EDITOR_TOKEN!, getIntrospectionQuery(), origin + '/graphql')).data)
+      await p.goto(origin)
+      await p.getByPlaceholder('访问令牌').fill(env.CMS_EDITOR_TOKEN!)
+      await button(p, '进入工作台').click()
+      await button(p, 'AI 助手').click()
+      await p.getByPlaceholder('输入消息').fill('去哪儿？')
+      await button(p, '发送').click()
+      await expect(p.getByText('沿着河流',{exact:true})).toBeVisible()
+      await expect(button(p,'删除对话')).toBeDisabled()
+      await p.keyboard.press('Escape')
+      await expect(p.getByPlaceholder('输入消息')).toHaveCount(0)
+      await button(p,'AI 助手').click()
+      await expect(p.getByText('沿着河流',{exact:true})).toBeVisible()
+      resume()
+      await expect(p.getByText('沿着河流向南走。',{exact:true})).toBeVisible()
+      await p.reload()
+      await button(p,'English').click()
+      await button(p,'AI assistant').click()
+      await p.getByLabel('Choose conversation').selectOption({label:'去哪儿？'})
+      await expect(p.getByText('沿着河流向南走。',{exact:true})).toBeVisible()
+      await p.getByPlaceholder('Message',{exact:true}).fill('在哪里停？')
+      await button(p,'Send').click()
+      await expect(p.getByText('在桥边。',{exact:true})).toBeVisible()
+      const first = {role:'user',content:'去哪儿？'}
+      expect(requests).toEqual([[first],[first,{role:'assistant',content:'沿着河流向南走。'},{role:'user',content:'在哪里停？'}]])
+      const count = "SELECT COUNT(*) FROM __gql2sql_ai_runs WHERE thread_id IS NOT NULL"
+      await button(p,'Delete conversation').click()
+      await button(p,'Cancel').click()
+      expect(sql(count)).toBe('2')
+      await button(p,'Delete conversation').click()
+      await button(p,'Confirm deletion').click()
+      await expect(p.getByText('在桥边。',{exact:true})).toHaveCount(0)
+      expect(sql(count)).toBe('0')
+      expect(sql('SELECT COUNT(*) FROM __gql2sql_ai_threads')).toBe('0')
+    })
+  } finally {
+    resume()
+    schema=original
+    model.closeAllConnections()
+    model.close()
+  }
+})

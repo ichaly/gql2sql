@@ -16,7 +16,8 @@ import (
 )
 
 const aiDDL = `
-CREATE TABLE __gql2sql_ai_runs(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(64) NOT NULL,active_key VARCHAR(40),lease_until BIGINT,state VARCHAR(16) NOT NULL,revision BIGINT NOT NULL,UNIQUE(owner_ref,active_key));
+CREATE TABLE __gql2sql_ai_threads(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(64) NOT NULL,slot INTEGER NOT NULL,title VARCHAR(100) NOT NULL,turn_no INT NOT NULL,CONSTRAINT __gql2sql_ai_threads_slot UNIQUE(owner_ref,slot));
+CREATE TABLE __gql2sql_ai_runs(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(64) NOT NULL,active_key VARCHAR(40),lease_until BIGINT,state VARCHAR(16) NOT NULL,revision BIGINT NOT NULL,thread_id VARCHAR(40),turn_no INT,UNIQUE(owner_ref,active_key),UNIQUE(thread_id,turn_no),FOREIGN KEY(thread_id) REFERENCES __gql2sql_ai_threads(id) ON DELETE CASCADE);
 CREATE INDEX ai_expiry ON __gql2sql_ai_runs(lease_until,id);
 CREATE TABLE __gql2sql_ai_events(run_id VARCHAR(40) NOT NULL,revision BIGINT NOT NULL,kind VARCHAR(16) NOT NULL,body TEXT NOT NULL,PRIMARY KEY(run_id,revision),FOREIGN KEY(run_id) REFERENCES __gql2sql_ai_runs(id) ON DELETE CASCADE);
 `
@@ -37,6 +38,13 @@ type generation struct {
 func (my generation) register(lifetime context.Context, cfg *engine.Config, db *sql.DB, d catalog.Dialect) error {
 	const ttl = 15 * time.Second
 	store := runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events")
+	threads, err := store.Threads("__gql2sql_ai_threads", 3)
+	if err != nil {
+		return err
+	}
+	if err := db.QueryRowContext(lifetime, "SELECT COUNT(t.turn_no)+COUNT(t.slot)+COUNT(t.title)+COUNT(r.turn_no) FROM __gql2sql_ai_threads t JOIN __gql2sql_ai_runs r ON r.thread_id=t.id WHERE 1=0").Scan(new(int)); err != nil {
+		return errors.Join(errors.New("请先迁移对话与任务表"), err)
+	}
 	if _, err := store.Sweep(lifetime); err != nil {
 		return errors.Join(errors.New("无法回收生成任务，请检查数据库与任务表"), err)
 	}
@@ -66,38 +74,121 @@ func (my generation) register(lifetime context.Context, cfg *engine.Config, db *
 		}); err != nil {
 			return err
 		}
-		args := gql.FieldConfigArgument{
-			"model":           {Type: gql.NewNonNull(gql.String), DefaultValue: my.model, Description: "当前启用的模型。"},
-			"prompt":          {Type: gql.NewNonNull(gql.String)},
-			"outputSchema":    {Type: gql.NewNonNull(engine.JSONScalar()), Description: "JSON Schema Draft 7 对象结构。"},
-			"maxOutputTokens": {Type: gql.NewNonNull(gql.Int), DefaultValue: 2048, Description: "输出上限，256 到 8192。"},
+		if err := registerThreads(s, threads); err != nil {
+			return err
 		}
-		return s.ExternalMutation("aiObject", "生成结构化对象，使用 aiEvents 跟随或重放。", args, fields, func(p gql.ResolveParams) (any, error) {
-			owner, err := aiOwner(p.Context)
-			if err != nil {
-				return nil, err
-			}
-			tokens := p.Args["maxOutputTokens"].(int)
-			if p.Args["model"] != my.model || tokens > 8192 {
-				return nil, unavailable
-			}
-			task, err := ai.PrepareObject(my.endpoint, my.key, my.model, p.Args["prompt"].(string), p.Args["outputSchema"].(string), tokens, my.transport)
-			if err != nil {
-				return nil, err
-			}
-			id, err := store.Start(p.Context, owner, "object", my.model, ttl)
-			if err != nil {
-				return nil, err
-			}
+		launch := func(id string, run func(context.Context, func(string) error) (string, error)) {
 			go func() {
 				ctx, cancel := context.WithTimeout(lifetime, 2*time.Minute)
 				defer cancel()
-				if err := store.Work(ctx, id, ttl, task.Run); err != nil && !errors.Is(err, runs.ErrInactive) && !errors.Is(err, context.Canceled) {
-					log.Print("结构化生成未完成")
+				if err := store.Work(ctx, id, ttl, run); err != nil && !errors.Is(err, runs.ErrInactive) && !errors.Is(err, context.Canceled) {
+					log.Print("生成未完成")
 				}
 			}()
-			return map[string]any{"runId": id}, nil
-		})
+		}
+		for _, chat := range []bool{false, true} {
+			args := gql.FieldConfigArgument{
+				"model":           {Type: gql.NewNonNull(gql.String), DefaultValue: my.model, Description: "当前启用的模型。"},
+				"prompt":          {Type: gql.NewNonNull(gql.String)},
+				"maxOutputTokens": {Type: gql.NewNonNull(gql.Int), DefaultValue: 2048, Description: "输出上限，256 到 8192。"},
+			}
+			name, desc, out := "aiObject", "生成结构化对象，使用 aiEvents 跟随或重放。", fields
+			if chat {
+				name, desc = "aiChat", "发送一条消息，省略 threadId 创建对话，沿用最近 20 轮成功历史。"
+				args["threadId"] = &gql.ArgumentConfig{Type: gql.ID}
+				out = gql.Fields{"runId": {Type: gql.NewNonNull(gql.ID)}, "threadId": {Type: gql.NewNonNull(gql.ID)}}
+			} else {
+				args["outputSchema"] = &gql.ArgumentConfig{Type: gql.NewNonNull(engine.JSONScalar()), Description: "JSON Schema Draft 7 对象结构。"}
+			}
+			if err := s.ExternalMutation(name, desc, args, out, func(p gql.ResolveParams) (any, error) {
+				owner, err := aiOwner(p.Context)
+				if err != nil {
+					return nil, err
+				}
+				req := ai.Request{Endpoint: my.endpoint, Key: my.key, Model: my.model, Transport: my.transport, Prompt: p.Args["prompt"].(string), Tokens: p.Args["maxOutputTokens"].(int)}
+				if p.Args["model"] != my.model || req.Tokens > 8192 {
+					return nil, unavailable
+				}
+				if !chat {
+					req.OutputSchema = p.Args["outputSchema"].(string)
+					task, err := req.Prepare(nil)
+					if err != nil {
+						return nil, err
+					}
+					id, err := store.Start(p.Context, owner, "object", my.model, ttl)
+					if err != nil {
+						return nil, err
+					}
+					launch(id, task.Run)
+					return map[string]any{"runId": id}, nil
+				}
+				if err := req.Validate(); err != nil {
+					return nil, err
+				}
+				id, provided := p.Args["threadId"].(string)
+				if provided && id == "" {
+					return nil, unavailable
+				}
+				turn, err := threads.Start(p.Context, owner, id, req.Prompt, ttl)
+				if err != nil {
+					return nil, err
+				}
+				launch(turn.RunID, func(ctx context.Context, emit func(string) error) (string, error) {
+					previous, err := threads.Messages(ctx, db, owner, turn.ThreadID, 0, 20, true)
+					if err != nil {
+						return "", err
+					}
+					history := make([]ai.Message, len(previous))
+					for i, m := range previous {
+						history[i] = ai.Message{Role: m.Role, Content: m.Body}
+					}
+					task, err := req.Prepare(history)
+					if err != nil {
+						return "", err
+					}
+					return task.Run(ctx, emit)
+				})
+				return turn, nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return nil
+}
+
+func registerThreads(s *engine.Schema, threads *runs.Threads) error {
+	id, text, number := gql.NewNonNull(gql.ID), gql.NewNonNull(gql.String), gql.NewNonNull(gql.Int)
+	thread := gql.NewObject(gql.ObjectConfig{Name: "AiThread", Fields: gql.Fields{"id": {Type: id}, "title": {Type: text}, "turns": {Type: number}, "activeRunId": {Type: gql.ID, Description: "空字符串表示当前空闲。"}}})
+	if err := s.Query("aiThreads", gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(thread))), Description: "当前账号的对话，最多三个。"}, func(p gql.ResolveParams, r engine.Runner) (any, error) {
+		owner, err := aiOwner(p.Context)
+		if err != nil {
+			return nil, err
+		}
+		return threads.List(p.Context, r, owner)
+	}); err != nil {
+		return err
+	}
+	message := gql.NewObject(gql.ObjectConfig{Name: "AiMessage", Fields: gql.Fields{"runId": {Type: id}, "turn": {Type: number}, "role": {Type: text}, "body": {Type: text}, "status": {Type: text}}})
+	args := gql.FieldConfigArgument{"threadId": {Type: id}, "before": {Type: gql.Int}, "limit": {Type: gql.Int, DefaultValue: 20}}
+	if err := s.Query("aiMessages", gql.Field{Args: args, Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(message))), Description: "从指定轮次之前取最近的完整对话轮次，按时间顺序返回，包含未完成的提问。"}, func(p gql.ResolveParams, r engine.Runner) (any, error) {
+		owner, err := aiOwner(p.Context)
+		if err != nil {
+			return nil, err
+		}
+		before, _ := p.Args["before"].(int)
+		limit, _ := p.Args["limit"].(int)
+		return threads.Messages(p.Context, r, owner, p.Args["threadId"].(string), before, limit, false)
+	}); err != nil {
+		return err
+	}
+	return s.ExternalMutation("deleteAiThread", "删除本人空闲对话及所属任务和消息。", gql.FieldConfigArgument{"threadId": {Type: id}}, gql.Fields{"threadId": {Type: id}}, func(p gql.ResolveParams) (any, error) {
+		owner, err := aiOwner(p.Context)
+		if err != nil {
+			return nil, err
+		}
+		key := p.Args["threadId"].(string)
+		return map[string]any{"threadId": key}, threads.Delete(p.Context, owner, key)
+	})
 }

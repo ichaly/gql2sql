@@ -36,7 +36,9 @@ func enableCollections(cfg *engine.Config) {
 3. `store.Cancel(ctx, ownerID, id)` 直接取消排队任务，执行中的任务进入停止中。工作实例每隔租期的三分之一续约，间隔最长一秒。工作函数退出后提交终态并释放任务组。回收器定期调用 `store.Sweep(ctx)`，每次最多处理 200 个到期任务。失联任务记为失败，已请求停止的记为取消，不自动重放外部副作用。外部系统自己的写入仍需独立保证幂等。
 4. 事件按修订号递增。result 携带最终结果，failed 和 cancelled 不保存错误正文。action 可含部分输出，宿主需决定哪些内容允许保留。单页一次查询同时获得任务状态与事件。已结束的末页交付后自动关闭，末尾重连先返回空列表再关闭。
 
-[extensions/ai](../extensions/ai/object.go) 是可选的独立 Go 模块。PrepareObject 在预约任务之前编译 Draft 7 对象结构，禁止从文件或网络加载外部引用。根对象与 properties、items、组合分支和定义中的对象统一设置 `additionalProperties: false`，覆盖显式 true。模型请求和最终校验使用相同结构。Run 通过 OpenAI 兼容的 Chat Completions 读取 SSE，用 go-sse 解析，首个非空增量立即提交，后续按 1 KiB 或收到新片段时已过 100 ms 合并。单个提示、结构和输出各限 60 KiB，响应流最多读取 8 MiB。仅正常结束且通过 jsonschema 校验的对象可作为 result。配置和调用见[工作台生成示例](cms.md#ai-填写)。
+[Store.Threads](../extensions/runs/threads.go) 给任务增加按所有者隔离的有序轮次。宿主指定表和每人上限。对话表在 (owner_ref, slot) 上建立名为 `<表名>_slot` 的唯一约束。任务表为 (thread_id, turn_no) 建立唯一约束，删除从对话级联到任务和事件。Start 在同一事务占位或递增轮次、预约任务、写首条事件。Delete 先锁定同一行，忙碌时回滚。Messages 先取最近的若干轮，再按任务和版本读取首尾事件。limit 为 1 至 200，before 为 0 时从最新开始，正数为排他上界。completed 为真时只取成功问答。
+
+[extensions/ai](../extensions/ai/object.go) 是可选的独立 Go 模块。设置 OutputSchema 时，`Request.Prepare(nil)` 在预约任务之前编译 Draft 7 对象结构，禁止从文件或网络加载外部引用。根对象与 properties、items、组合分支和定义中的对象统一设置 `additionalProperties: false`，覆盖显式 true。模型请求和最终校验使用相同结构。Run 通过 OpenAI 兼容的 Chat Completions 读取 SSE，用 go-sse 解析，首个非空增量立即提交，后续按 1 KiB 或收到新片段时已过 100 ms 合并。单个提示、结构和输出各限 60 KiB，响应流最多读取 8 MiB。结构化输出仅在正常结束且通过 jsonschema 校验后才成为 result。普通对话不设 OutputSchema，调用 `Request.Prepare(history)` 传入服务端已完成的问答对，两种任务共用流解析与终态检查。配置和调用见[工作台生成示例](cms.md#ai-填写)。
 
 ## 事件订阅依赖
 
