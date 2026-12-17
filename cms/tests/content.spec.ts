@@ -3740,7 +3740,7 @@ async function invitationLink(email: string, issue: () => Promise<void>) {
   }
 }
 
-async function mailbox() {
+async function mailbox(rejectFirst = false) {
   const messages: string[] = []
   const smtp = new SMTPServer({
     disabledCommands: ['AUTH', 'STARTTLS'],
@@ -3749,6 +3749,9 @@ async function mailbox() {
       stream.on('data', (chunk) => (text += chunk))
       stream.on('end', () => {
         messages.push(text)
+        if (rejectFirst && messages.length === 1) {
+          return done(Object.assign(new Error('Temporary rejection'), { responseCode: 451 }))
+        }
         done()
       })
     },
@@ -3915,6 +3918,54 @@ test('邮件投递前复核收件箱和目录权限，撤权取消，提及按�
       await graphql(p, env.CMS_EDITOR_TOKEN!, 'mutation{comments(id:' + key + ',delete:true){id}}')
     }
     sql("DELETE FROM app_accounts WHERE email='" + email + "'")
+  }
+})
+
+test('通知邮件重试沿用消息编号，同内容的新通知使用独立编号', async ({ page: p, baseURL }) => {
+  test.setTimeout(75000)
+  const email = 'notice-retry@example.invalid'
+  const token = await inviteReader(p, email, '通知回执', crypto.randomUUID())
+  const pref = await graphql(p, token, 'mutation{setEmailNotifications(emailNotifications:true)}')
+  expect(pref.data.setEmailNotifications).toBe(true)
+  const id = sql("SELECT id FROM app_accounts WHERE email='" + email + "'")
+  const pending = " FROM app_notification_mail WHERE account_id='" + id + "'"
+  const send = async (origin: string) => {
+    const result = await graphql(p, env.CMS_EDITOR_TOKEN!, {
+      query: 'mutation($id:ID!){sendNotification(recipients:[$id],subject:"Retry notice",message:"Same")}',
+      variables: { id },
+    }, origin + '/graphql')
+    expect(result.errors).toBeFalsy()
+    expect(result.data.sendNotification).toBe(true)
+  }
+  const { smtp, messages } = await mailbox(true)
+  try {
+    await withPeer(p, baseURL!, {}, async (origin) => {
+      await send(origin)
+      await expect.poll(() => messages.length).toBe(1)
+    })
+    const key = sql('SELECT message_id' + pending + ' AND retry_at>0')
+    expect(key).toMatch(/^[a-f0-9-]{36}$/i)
+    const header = 'Message-ID: <' + createHash('sha256').update(key).digest('hex') + '@localhost>\r\n'
+    await withPeer(p, baseURL!, {}, async (origin) => {
+      await expect.poll(() => sql('SELECT count(*)' + pending), {
+        intervals: [1000], timeout: 40000,
+      }).toBe('0')
+      expect(messages).toHaveLength(2)
+      await send(origin)
+      await expect.poll(() => messages.length).toBe(3)
+      await expect.poll(() => sql('SELECT count(*)' + pending)).toBe('0')
+    })
+    for (const [i, mail] of messages.entries()) {
+      expect(mail).toContain('To: ' + email + '\r\n')
+      expect(mail).toContain('Subject: Retry notice\r\n')
+      const ids = mail.match(/^Message-ID: <[a-f0-9]{64}@localhost>\r\n/gm)
+      expect(ids).toHaveLength(1)
+      if (i < 2) expect(ids![0]).toBe(header)
+      else expect(ids![0]).not.toBe(header)
+    }
+    expect(sql("SELECT count(*) FROM app_notifications WHERE recipient='" + id + "' AND subject='Retry notice'")).toBe('2')
+  } finally {
+    await new Promise<void>((resolve) => smtp.close(resolve))
   }
 })
 

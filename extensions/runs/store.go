@@ -20,7 +20,7 @@ type Store struct {
 	runs, events                                      string
 	db                                                *sql.DB
 	start, claim, renew, cancel, drop                 string
-	appendEvent, finish, expired, sweep               string
+	appendEvent, finish, expired, sweep, recover      string
 	record, read                                      string
 	ask, decide, decision, resume                     string
 	hold, automatic, firstPair, ready, take, proposal string
@@ -56,8 +56,9 @@ func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 		resume:      update + "state='running' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state=" + b(3),
 		finish:      terminal + b(1) + " END" + live + " AND (state" + working + " OR state='stopping')",
 		expired:     "SELECT id FROM " + r + " WHERE lease_until<=" + b(1) + " ORDER BY lease_until,id LIMIT 200",
+		recover:     update + advance + ",state='queued',lease_until=" + b(1) + " WHERE id=" + b(2) + " AND lease_until<=" + b(3) + " AND state='running' AND revision=1",
 		sweep:       terminal + "'failed' END WHERE id=" + b(1) + " AND lease_until<=" + b(2),
-		record:      "INSERT INTO " + e + "(run_id,revision,kind,body) SELECT id,revision,CASE state WHEN 'queued' THEN 'run' WHEN 'running' THEN 'action' WHEN 'ready' THEN 'approved' WHEN 'refused' THEN 'denied' ELSE state END,CASE WHEN state IN ('cancelled','failed') THEN '' ELSE " + b(1) + " END FROM " + r + " WHERE id=" + b(2),
+		record:      "INSERT INTO " + e + "(run_id,revision,kind,body) SELECT id,revision,CASE state WHEN 'queued' THEN CASE WHEN revision=1 THEN 'run' ELSE 'retry' END WHEN 'running' THEN 'action' WHEN 'ready' THEN 'approved' WHEN 'refused' THEN 'denied' ELSE state END,CASE WHEN state IN ('cancelled','failed') THEN '' ELSE " + b(1) + " END FROM " + r + " WHERE id=" + b(2),
 		read:        "SELECT e.revision,e.kind,CASE WHEN e.revision=" + b(1) + " THEN '' ELSE e.body END FROM " + r + " r JOIN " + e + " e ON e.run_id=r.id WHERE r.owner_ref=" + b(2) + " AND r.id=" + b(3) + " AND e.revision>=" + b(4) + " ORDER BY e.revision LIMIT " + b(5),
 	}
 }
@@ -119,21 +120,22 @@ func (my *Store) Work(ctx context.Context, id string, ttl time.Duration, run fun
 	if strings.HasPrefix(id, followPrefix) || run == nil {
 		return ErrInactive
 	}
-	return my.work(ctx, id, ttl, run, nil)
+	return my.work(ctx, id, ttl, "", run, nil)
 }
 
-func (my *Store) work(ctx context.Context, id string, ttl time.Duration, run func(context.Context, func(string) error) (string, error), commit func(context.Context, string) error) error {
+func (my *Store) work(ctx context.Context, id string, ttl time.Duration, guard string, run func(context.Context, func(string) error) (string, error), commit func(context.Context, string) error) error {
 	if ttl < time.Second {
 		return ErrInactive
 	}
 	now := time.Now()
-	if err := changed(my.db.ExecContext(ctx, my.claim, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
+	if err := changed(my.db.ExecContext(ctx, my.claim+guard, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
 		return err
 	}
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
+		renew := my.renew + guard
 		ticker := time.NewTicker(min(ttl/3, time.Second))
 		defer ticker.Stop()
 		for {
@@ -143,7 +145,7 @@ func (my *Store) work(ctx context.Context, id string, ttl time.Duration, run fun
 				return
 			case <-ticker.C:
 				now := time.Now()
-				if err := changed(my.db.ExecContext(work, my.renew, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
+				if err := changed(my.db.ExecContext(work, renew, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
 					if work.Err() != nil {
 						err = nil
 					}
@@ -166,13 +168,14 @@ func (my *Store) work(ctx context.Context, id string, ttl time.Duration, run fun
 	if state == "result" && commit != nil {
 		return commit(final, body)
 	}
-	if end := my.write(final, id, body, my.finish, state, id, time.Now().UnixMilli()); end != nil {
+	if end := my.write(final, id, body, my.finish+guard, state, id, time.Now().UnixMilli()); end != nil {
 		return end
 	}
 	return errors.Join(err, monitor, ctx.Err())
 }
 
-// Sweep closes at most 200 expired tasks. Each transition rechecks the lease.
+// Sweep handles at most 200 expired tasks. Only a lost, side-effect-free
+// follow-up gets one minute for another worker to claim the next revision.
 func (my *Store) Sweep(ctx context.Context) (int, error) {
 	now := time.Now().UnixMilli()
 	ids, err := my.ids(ctx, my.expired, now)
@@ -181,7 +184,13 @@ func (my *Store) Sweep(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, id := range ids {
-		err := my.write(ctx, id, "", my.sweep, id, now)
+		err := ErrInactive
+		if strings.HasPrefix(id, followPrefix) {
+			err = my.write(ctx, id, "", my.recover, now+time.Minute.Milliseconds(), id, now)
+		}
+		if errors.Is(err, ErrInactive) {
+			err = my.write(ctx, id, "", my.sweep, id, now)
+		}
 		if errors.Is(err, ErrInactive) {
 			continue
 		}

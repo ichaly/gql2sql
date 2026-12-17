@@ -707,6 +707,17 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 	return cfg
 }
 
+func uuidDefault(driver string) string {
+	identity := "uuid()"
+	switch driver {
+	case "pgx":
+		identity = "gen_random_uuid()::text"
+	case "sqlite3":
+		identity = "lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||substr('89ab',1+(random() & 3),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))"
+	}
+	return identity
+}
+
 func seed(db *sql.DB, driver string) error {
 	existsSQL := "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('app_store','app_registrations') ORDER BY name LIMIT 1"
 	if driver == "sqlite3" {
@@ -767,7 +778,7 @@ func seed(db *sql.DB, driver string) error {
 			if err := db.QueryRow("SELECT id FROM app_registration_settings WHERE id=1 AND tenant_id='A' AND email_filter IS NOT NULL AND (default_role IS NULL OR default_role IN (SELECT name FROM app_roles WHERE tenant_id='A')) AND verify_email IN (0,1)").Scan(&id); err != nil {
 				return fmt.Errorf("请检查注册设置表及初始记录: %w", err)
 			}
-			if err := db.QueryRow("SELECT count(a.theme_overrides)+count(a.ui_appearance)+count(a.email_notifications)+count(m.retry_at) FROM app_notification_mail m JOIN app_accounts a ON a.id=m.account_id WHERE 1=0").Scan(&id); err != nil {
+			if err := db.QueryRow("SELECT count(a.theme_overrides)+count(a.ui_appearance)+count(a.email_notifications)+count(m.retry_at)+count(m.message_id) FROM app_notification_mail m JOIN app_accounts a ON a.id=m.account_id WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移账号外观和邮件偏好、通知投递表及其触发器: %w", err)
 			}
 			if err := db.QueryRow("SELECT count(status)+count(sender)+count(message)+count(comment_id) FROM app_notifications WHERE 1=0").Scan(&id); err != nil {
@@ -864,7 +875,7 @@ CREATE INDEX comment_thread ON app_comments(tenant_id,article_id,id);
 CREATE TABLE app_notifications(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,recipient VARCHAR(32) NOT NULL,article_id INTEGER,comment_id INTEGER,sender VARCHAR(32),subject VARCHAR(120) NOT NULL,message TEXT,status VARCHAR(12) NOT NULL DEFAULT 'inbox' CHECK(status IN ('inbox','archived')),state VARCHAR(12) NOT NULL DEFAULT 'unread' CHECK(state IN ('unread','read')),created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(article_id) REFERENCES app_articles(id) ON DELETE CASCADE,FOREIGN KEY(comment_id) REFERENCES app_comments(id) ON DELETE SET NULL);
 CREATE INDEX notification_comment ON app_notifications(comment_id);
 CREATE INDEX inbox ON app_notifications(tenant_id,recipient,status,id);
-CREATE TABLE app_notification_mail(notification_id INT PRIMARY KEY,account_id VARCHAR(32) NOT NULL,retry_at BIGINT NOT NULL DEFAULT 0,FOREIGN KEY(notification_id) REFERENCES app_notifications(id) ON DELETE CASCADE,FOREIGN KEY(account_id) REFERENCES app_accounts(id) ON DELETE CASCADE);
+CREATE TABLE app_notification_mail(notification_id INT PRIMARY KEY,message_id VARCHAR(36) NOT NULL DEFAULT (` + uuidDefault(driver) + `),account_id VARCHAR(32) NOT NULL,retry_at BIGINT NOT NULL DEFAULT 0,FOREIGN KEY(notification_id) REFERENCES app_notifications(id) ON DELETE CASCADE,FOREIGN KEY(account_id) REFERENCES app_accounts(id) ON DELETE CASCADE);
 CREATE INDEX notification_due ON app_notification_mail(retry_at,notification_id);
 CREATE INDEX notification_account ON app_notification_mail(account_id);
 CREATE TABLE app_products(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL,category_id INTEGER,price SMALLINT NOT NULL CHECK(price>=0), stock SMALLINT NOT NULL DEFAULT 0 CHECK(stock>=0),sort_order INT4,asset_id INTEGER,cover_kind SMALLINT NOT NULL DEFAULT 1 CHECK(cover_kind=1),specs JSON,

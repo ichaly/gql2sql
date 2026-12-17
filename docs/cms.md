@@ -653,9 +653,27 @@ mutation Delivery($enabled: Boolean!) {
 
 启用 SMTP 时，宿主从同一模型派生[只登记两份查询的实例](operations.md#按名称执行已登记操作)，分别读取通知正文和提及目录。每次投递都以收件人身份执行 `notifications(id: $id) { subject message articleId }`，跳过结果缓存。失去通知读取权限或记录不可见时取消这次投递，保留站内记录。链接文案、评论提及和流程主题跟随账号的中英文设置。手动通知保留发件人填写的主题。评论中提及的账号按收件人当前权限批量查询目录，目录不可见、账号不存在或属于其他工作区时显示「未知用户」。
 
-[投递队列](../examples/cms/notification_mail.go)只保存通知编号、账号编号和下次尝试时间。与站内记录同事务写入，回滚不发信。宿主通过引擎拥有的突变事务注册提交回调，外部事务不能直接使用此回调。启动时检查积压，空闲时等待提交唤醒。发送前重新读取当前账号和通知，通过[共用队列](extensions.md#投递租约与回执)条件更新领取 30 秒投递权，失败后重试。若 SMTP 接收后宿主未能删除任务，重试可能重复发信。示例仅对接本机测试接收器。
+[投递队列](../examples/cms/notification_mail.go)只保存通知编号、账号编号、邮件编号和下次尝试时间。与站内记录同事务写入，回滚不发信。宿主通过引擎拥有的突变事务注册提交回调，外部事务不能直接使用此回调。启动时检查积压，空闲时等待提交唤醒。发送前重新读取当前账号和通知，通过[共用队列](extensions.md#投递租约与回执)条件更新领取 30 秒投递权，失败后重试。每条待发通知在入队时获得独立 UUID，重试和重启沿用该值。示例向本机 SMTP 接收器发送的 Message-ID 为 `<UUID 的 SHA-256 十六进制摘要@localhost>`，相同正文的新通知也有不同编号。接收器可按此编号去重。SMTP 接收后如果回执丢失或宿主未能删除任务，仍可能多次投递。仅通知邮件使用持久编号。
 
 旧库需按[建表代码](../examples/cms/main.go)为 `app_accounts` 增加 `email_notifications BOOLEAN NOT NULL DEFAULT FALSE`，创建 `app_notification_mail`、外键及索引，安装 `queue_notification`、`cancel_notification` 两个触发器。SQLite 的通知主键使用 AUTOINCREMENT，旧库重建时保留原始编号、外键和索引。历史通知不补寄。
+
+已有投递表升级时先停止全部写入和投递实例并备份。按 [uuidDefault](../examples/cms/main.go) 和建表定义为 `app_notification_mail` 增加非空 `message_id VARCHAR(36)`，默认由数据库逐行生成。SQLite 需重建表，先移除引用旧表的两个触发器，复制待发记录时只指定 notification_id、account_id、retry_at，再恢复外键、索引和触发器。逐条比对这三列并确认每行都有不同的邮件编号后再启用新版。旧版已发出的邮件没有这个编号。
+
+PostgreSQL 18 已验证可直接增加带默认值的列。
+
+```sql
+ALTER TABLE app_notification_mail
+  ADD COLUMN message_id VARCHAR(36) NOT NULL DEFAULT (gen_random_uuid()::text);
+```
+
+MySQL 8.4 对非空表一步增加带 UUID 默认值的列可能报错 1674。临时库保留默认日志配置，分步执行以下语句。每步 DDL 会独立提交，先核对表中已有的列和约束。若回填中断，保留已生成的编号，只处理空值。
+
+```sql
+ALTER TABLE app_notification_mail ADD COLUMN message_id VARCHAR(36);
+UPDATE app_notification_mail SET message_id=UUID() WHERE message_id IS NULL;
+ALTER TABLE app_notification_mail MODIFY COLUMN message_id VARCHAR(36) NOT NULL;
+ALTER TABLE app_notification_mail ALTER COLUMN message_id SET DEFAULT (UUID());
+```
 
 ### 评论提及
 

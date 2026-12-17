@@ -38,7 +38,7 @@ var noticeQueries = []string{
 func (my security) deliverNotifications(db *sql.DB, d catalog.Dialect, api *engine.Engine) {
 	b := d.Bind
 	queue := outbox.New[int64](db, d, "app_notification_mail", "notification_id")
-	read := `SELECT a.email,a.ui_language,a.id
+	read := `SELECT a.email,a.ui_language,a.id,m.message_id
  FROM app_notification_mail m JOIN app_notifications n ON n.id=m.notification_id
  JOIN app_accounts a ON a.id=m.account_id AND a.tenant_id=n.tenant_id AND a.id=n.recipient
  WHERE a.email_notifications AND a.status='active' AND a.email IS NOT NULL AND m.notification_id=` + b(1) + " AND m.retry_at=" + b(2)
@@ -50,11 +50,11 @@ func (my security) deliverNotifications(db *sql.DB, d catalog.Dialect, api *engi
 			continue
 		}
 		id, until := item.ID, item.Until
-		var email, language, recipient string
-		if err = db.QueryRow(read, id, until).Scan(&email, &language, &recipient); err != nil || strings.ContainsAny(email, "\r\n") {
+		var email, language, recipient, messageID string
+		if err = db.QueryRow(read, id, until).Scan(&email, &language, &recipient, &messageID); err != nil || strings.ContainsAny(email, "\r\n") {
 			continue
 		}
-		if my.sendNotice(db, api, id, until, recipient, email, language) == nil {
+		if my.sendNotice(db, api, id, until, recipient, email, language, messageID) == nil {
 			_, _ = db.Exec(done, id, until)
 		}
 	}
@@ -62,7 +62,7 @@ func (my security) deliverNotifications(db *sql.DB, d catalog.Dialect, api *engi
 
 // A revoked or missing notification is terminal. Other failures leave the
 // task for retry. Read as the recipient without using cached results.
-func (my security) sendNotice(db *sql.DB, api *engine.Engine, id, until int64, recipient, email, language string) error {
+func (my security) sendNotice(db *sql.DB, api *engine.Engine, id, until int64, recipient, email, language, messageID string) error {
 	ctx, cancel := context.WithTimeout(session{id: recipient}.context(context.Background()), 5*time.Second)
 	defer cancel()
 	result := api.ExecuteOn(ctx, db, "", "NoticeMail", map[string]any{"id": id})
@@ -111,7 +111,7 @@ func (my security) sendNotice(db *sql.DB, api *engine.Engine, id, until int64, r
 	if time.Now().Unix()+8 >= until {
 		return unavailable
 	}
-	return my.sendMail(email, mime.BEncoding.Encode("UTF-8", subject), contentType, message)
+	return my.sendMail(email, mime.BEncoding.Encode("UTF-8", subject), contentType, message, messageID)
 }
 
 var mailSubjects = map[string]struct{ Zh, En string }{

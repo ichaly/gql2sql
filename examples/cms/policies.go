@@ -75,14 +75,7 @@ func policyDDL(driver string) string {
 		}
 		return "'" + name + "'"
 	}
-	identity := "uuid()"
-	switch driver {
-	case "pgx":
-		identity = "gen_random_uuid()::text"
-	case "sqlite3":
-		identity = "lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||substr('89ab',1+(random() & 3),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))"
-	}
-	key := "id VARCHAR(36) NOT NULL PRIMARY KEY DEFAULT (" + identity + "),sort INT4 CHECK(sort BETWEEN -2147483648 AND 2147483647),"
+	key := "id VARCHAR(36) NOT NULL PRIMARY KEY DEFAULT (" + uuidDefault(driver) + "),sort INT4 CHECK(sort BETWEEN -2147483648 AND 2147483647),"
 
 	return `CREATE TABLE app_policies(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(100) NOT NULL CHECK(trim(name)<>''),description TEXT,icon VARCHAR(64),
  state VARCHAR(12) NOT NULL DEFAULT 'active' CHECK(` + allowed(driver, "state", policyStates) + `),

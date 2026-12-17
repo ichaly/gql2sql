@@ -185,10 +185,10 @@ func (my security) send(kind, email string, mail mailOptions, token string) erro
 	} else {
 		subject = "gql2sql CMS - " + subject
 	}
-	return my.sendMail(email, subject, "text/plain; charset=UTF-8", body)
+	return my.sendMail(email, subject, "text/plain; charset=UTF-8", body, rand.Text())
 }
 
-func (my security) sendMail(email, subject, contentType, body string) error {
+func (my security) sendMail(email, subject, contentType, body, messageID string) error {
 	const sender = "cms@localhost"
 	conn, err := net.DialTimeout("tcp", my.smtp, 3*time.Second)
 	if err != nil {
@@ -211,7 +211,7 @@ func (my security) sendMail(email, subject, contentType, body string) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.Write([]byte("From: " + sender + "\r\nTo: " + email + "\r\nSubject: " + subject + "\r\nMIME-Version: 1.0\r\nContent-Type: " + contentType + "\r\n\r\n" + body + "\r\n"))
+	_, err = w.Write([]byte("Message-ID: <" + digest(messageID) + "@localhost>\r\nFrom: " + sender + "\r\nTo: " + email + "\r\nSubject: " + subject + "\r\nMIME-Version: 1.0\r\nContent-Type: " + contentType + "\r\n\r\n" + body + "\r\n"))
 	if err != nil {
 		return err
 	}

@@ -22,25 +22,8 @@ func TestFollowDecision(t *testing.T) {
 		exec(t, db, "CREATE TABLE effects(kind VARCHAR(40))")
 		t.Cleanup(func() { exec(t, db, "DROP TABLE effects") })
 		ctx := t.Context()
-		open := func() (*runs.Store, *runs.Threads) {
-			store := runs.New(db, d, "jobs", "job_events")
-			threads, err := store.Threads("threads", 3)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return store, threads
-		}
-		store, threads := open()
-		start := func(owner string) string {
-			turn, err := threads.Start(ctx, owner, "", "status", time.Minute)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := store.Work(ctx, turn.RunID, time.Minute, func(context.Context, func(string) error) (string, error) { return "open", nil }); err != nil {
-				t.Fatal(err)
-			}
-			return turn.ThreadID
-		}
+		store, threads := openThreads(t, db, d)
+		start := func(owner string) string { return startConversation(t, store, threads, owner) }
 		id, other := start("A"), start("B")
 		owner := func(context.Context) (string, error) { return "A", nil }
 		api := setup(t, db, d, &engine.Config{Policy: policy, Extensions: []engine.Extension{store.Events("events", owner), store.Review("review", "pending", "events", owner)}})
@@ -81,7 +64,7 @@ func TestFollowDecision(t *testing.T) {
 		}
 		second := start("A")
 		parent := proposal(true)
-		store, threads = open()
+		store, threads = openThreads(t, db, d)
 		if err := threads.Delete(ctx, "A", id); !errors.Is(err, runs.ErrInactive) {
 			t.Fatal(err)
 		}
@@ -105,7 +88,7 @@ func TestFollowDecision(t *testing.T) {
 			t.Fatal(err)
 		}
 		count(1, 0)
-		store, threads = open()
+		store, threads = openThreads(t, db, d)
 		ids, err := threads.Followups(ctx, "", 10)
 		if err != nil || len(ids) != 1 {
 			t.Fatal(ids, err)
@@ -148,7 +131,7 @@ func TestFollowDecision(t *testing.T) {
 		}
 		results := make(chan error, 2)
 		for range 2 {
-			_, worker := open()
+			_, worker := openThreads(t, db, d)
 			go func() { results <- worker.Follow(ctx, job, time.Minute, generate, notify) }()
 		}
 		a, b := <-results, <-results
@@ -193,4 +176,159 @@ func TestFollowDecision(t *testing.T) {
 		}
 		count(2, 1)
 	})
+}
+
+// A stalled worker can return after another instance has taken the same
+// turn. Neither its answer nor its failure may touch the replacement.
+func TestFollowRecovery(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		threadTables(t, db, d)
+		ctx := t.Context()
+		s, threads := openThreads(t, db, d)
+		other, restarted := openThreads(t, db, d)
+		thread := startConversation(t, s, threads, "A")
+		owner := func(context.Context) (string, error) { return "A", nil }
+		api := setup(t, db, d, &engine.Config{Policy: policy, Extensions: []engine.Extension{s.Events("events", owner)}})
+		var writes, notices atomic.Int32
+		notify := func(_ context.Context, _ *sql.Tx, _ runs.Followup, answer string) error {
+			notices.Add(1)
+			if answer != "fresh" {
+				return runs.ErrInactive
+			}
+			return nil
+		}
+		type row = map[string]any
+		for i, tc := range []struct {
+			state, answer string
+			revision      int
+		}{{"result", "fresh", 3}, {"failed", "", 3}, {"cancelled", "", 2}} {
+			terminal := tc.state
+			parent, err := threads.Propose(ctx, "A", thread, "close", "preview", time.Minute, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Decide(ctx, "A", parent, 2, true); err != nil {
+				t.Fatal(err)
+			}
+			if err = threads.Continue(ctx, parent, time.Minute, nil, func(context.Context, *sql.Tx, runs.Proposal) (string, error) {
+				writes.Add(1)
+				return "closed", nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ids, err := restarted.Followups(ctx, "", 10)
+			if err != nil || len(ids) != 1 {
+				t.Fatal(ids, err)
+			}
+			id := ids[0]
+			expire := func() {
+				t.Helper()
+				if _, err := db.Exec("UPDATE jobs SET lease_until=0 WHERE id="+d.Bind(1), id); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := other.Sweep(ctx); err != nil || n != 1 {
+					t.Fatal(n, err)
+				}
+				if n, err := s.Sweep(ctx); err != nil || n != 0 {
+					t.Fatal(n, err)
+				}
+			}
+			ready := make(chan struct{})
+			resume := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				done <- threads.Follow(ctx, id, time.Minute, func(ctx context.Context, _ runs.Followup) (string, error) {
+					close(ready)
+					select {
+					case <-resume:
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+					return "stale", nil
+				}, notify)
+			}()
+			select {
+			case <-ready:
+			case err := <-done:
+				t.Fatal(err)
+			}
+			if terminal == "cancelled" {
+				if err := s.Cancel(ctx, "A", id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expire()
+			queue, err := restarted.Followups(ctx, "", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if terminal == "cancelled" {
+				close(resume)
+				if err := <-done; !errors.Is(err, runs.ErrInactive) || len(queue) != 0 {
+					t.Fatal(queue, err)
+				}
+			} else {
+				if !reflect.DeepEqual(queue, ids) {
+					t.Fatal(queue)
+				}
+				err = restarted.Follow(ctx, id, time.Minute, func(_ context.Context, f runs.Followup) (string, error) {
+					close(resume)
+					if err := <-done; !errors.Is(err, runs.ErrInactive) {
+						t.Fatal(err)
+					}
+					if f.ProposalID != parent || f.Summary != "closed" || f.ThreadID != thread {
+						t.Fatal(f)
+					}
+					if terminal == "failed" {
+						expire()
+					}
+					return "fresh", nil
+				}, notify)
+				if terminal == "failed" && !errors.Is(err, runs.ErrInactive) || terminal == "result" && err != nil {
+					t.Fatal(terminal, err)
+				}
+			}
+			var state, body string
+			var revision int
+			if err := db.QueryRow("SELECT state,j.revision,e.body FROM jobs j JOIN job_events e ON j.id=e.run_id AND j.revision=e.revision WHERE j.id="+d.Bind(1)+" AND active_key IS NULL", id).Scan(&state, &revision, &body); err != nil || state != terminal || writes.Load() != int32(i+1) || notices.Load() != 1 {
+				t.Fatal(state, revision, body, writes.Load(), notices.Load(), err)
+			}
+			if body != tc.answer || revision != tc.revision {
+				t.Fatal(body, revision)
+			}
+			want := []any{row{"kind": "run", "body": "closed"}}
+			if terminal != "cancelled" {
+				want = append(want, row{"kind": "retry", "body": ""})
+			}
+			want = append(want, row{"kind": terminal, "body": tc.answer})
+			const events = `query($id:ID!){events(runId:$id){kind body}}`
+			if got := success(t, api.Execute(ctx, events, "", row{"id": id}))["events"]; !reflect.DeepEqual(got, want) {
+				t.Fatal(got, want)
+			}
+
+		}
+	})
+}
+
+func openThreads(t *testing.T, db *sql.DB, d catalog.Dialect) (*runs.Store, *runs.Threads) {
+	t.Helper()
+	store := runs.New(db, d, "jobs", "job_events")
+	threads, err := store.Threads("threads", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, threads
+}
+
+func startConversation(t *testing.T, store *runs.Store, threads *runs.Threads, owner string) string {
+	t.Helper()
+	ctx := t.Context()
+	turn, err := threads.Start(ctx, owner, "", "status", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Work(ctx, turn.RunID, time.Minute, func(context.Context, func(string) error) (string, error) { return "open", nil }); err != nil {
+		t.Fatal(err)
+	}
+	return turn.ThreadID
 }

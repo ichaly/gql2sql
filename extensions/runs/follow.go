@@ -50,42 +50,49 @@ func (my *Threads) Follow(ctx context.Context, id string, ttl time.Duration, gen
 	s := my.store
 	b := s.d.Bind
 	f := Followup{Turn: Turn{RunID: id}, ProposalID: parent}
-	return s.work(ctx, id, ttl, func(ctx context.Context, _ func(string) error) (string, error) {
-		var kind, label string
-		query := "SELECT c.owner_ref,c.thread_id,l.kind,l.body,a.body FROM " + s.runs + " c JOIN " + s.runs + " p ON p.owner_ref=c.owner_ref AND p.thread_id=c.thread_id AND p.turn_no IS NULL AND p.id=" + b(1) + " JOIN " + s.events + " l ON l.run_id=p.id AND l.revision=1 JOIN " + s.events + " a ON a.run_id=p.id AND a.revision=p.revision WHERE c.id=" + b(2) + " AND p.state='result' AND c.state='running'"
-		if err := s.db.QueryRowContext(ctx, query, parent, id).Scan(&f.Owner, &f.ThreadID, &kind, &label, &f.Summary); err != nil {
-			return "", err
+	// Fetch the immutable input before claiming. The revision fences the
+	// claim, heartbeat and every terminal transition if another worker takes over.
+	var revision int64
+	var kind, label string
+	query := "SELECT c.revision,c.owner_ref,c.thread_id,l.kind,l.body,a.body FROM " + s.runs + " c JOIN " + s.runs + " p ON p.owner_ref=c.owner_ref AND p.thread_id=c.thread_id AND p.turn_no IS NULL AND p.id=" + b(1) + " JOIN " + s.events + " l ON l.run_id=p.id AND l.revision=1 JOIN " + s.events + " a ON a.run_id=p.id AND a.revision=p.revision WHERE c.id=" + b(2) + " AND p.state='result' AND c.state='queued'"
+	if err := s.db.QueryRowContext(ctx, query, parent, id).Scan(&revision, &f.Owner, &f.ThreadID, &kind, &label, &f.Summary); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInactive
 		}
-		r, err := source(kind, label)
-		if err != nil || r.ThreadID != f.ThreadID {
-			return "", ErrInactive
-		}
-		f.Origin = r.Origin
+		return err
+	}
+	r, err := source(kind, label)
+	if err != nil || r.ThreadID != f.ThreadID || revision < 1 || revision > 2 {
+		return ErrInactive
+	}
+	f.Origin = r.Origin
+	guard := [...]string{" AND revision=1", " AND revision=2"}[revision-1]
+	return s.work(ctx, id, ttl, guard, func(ctx context.Context, _ func(string) error) (string, error) {
 		answer, err := generate(ctx, f)
 		if err == nil && strings.TrimSpace(answer) == "" {
 			return "", ErrInactive
 		}
 		return answer, err
 	}, func(ctx context.Context, body string) error {
-		err := my.completeFollowup(ctx, f, body, notify)
+		err := my.completeFollowup(ctx, f, body, guard, notify)
 		if err == nil {
 			return nil
 		}
 		// The worker has stopped. A failed local commit can be retried while
 		// the lease is still valid. Never reopen a completed or cancelled turn.
-		_, retry := s.db.ExecContext(ctx, "UPDATE "+s.runs+" SET state='queued' WHERE id="+b(1)+" AND state='running' AND lease_until>"+b(2), id, time.Now().UnixMilli())
+		_, retry := s.db.ExecContext(ctx, "UPDATE "+s.runs+" SET state='queued' WHERE id="+b(1)+" AND state='running' AND lease_until>"+b(2)+guard, id, time.Now().UnixMilli())
 		return errors.Join(err, retry)
 	})
 }
 
-func (my *Threads) completeFollowup(ctx context.Context, f Followup, body string, notify func(context.Context, *sql.Tx, Followup, string) error) error {
+func (my *Threads) completeFollowup(ctx context.Context, f Followup, body, guard string, notify func(context.Context, *sql.Tx, Followup, string) error) error {
 	s, id := my.store, f.RunID
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := s.append(ctx, tx, id, body, s.finish, "result", id, time.Now().UnixMilli()); err != nil {
+	if err := s.append(ctx, tx, id, body, s.finish+guard, "result", id, time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	var state string

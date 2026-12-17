@@ -23,7 +23,7 @@ func (my *Store) Events(name string, owner func(context.Context) (string, error)
 		}
 		cursors := s.Cursors(name)
 		item := gql.NewObject(gql.ObjectConfig{Name: strcase.ToPascal(name) + "Item", Fields: gql.Fields{
-			"kind": {Type: gql.NewNonNull(gql.String), Description: "事件类型为 run、action、asking、approved、denied、result、failed 或 cancelled。"},
+			"kind": {Type: gql.NewNonNull(gql.String), Description: "事件类型为 run、retry、action、asking、approved、denied、result、failed 或 cancelled。"},
 			"body": {Type: gql.NewNonNull(gql.String)}, "cursor": {Type: gql.NewNonNull(gql.String)},
 		}})
 		field := gql.Field{Type: gql.NewList(item), Description: "按提交顺序读取当前账号的任务事件，跟随订阅在终态后结束。", Args: gql.FieldConfigArgument{
