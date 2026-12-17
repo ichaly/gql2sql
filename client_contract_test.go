@@ -167,3 +167,8 @@ func TestGuideClient(t *testing.T) {
 		runClient(t, map[string]*engine.Engine{"/graphql": api}, "inventory", strconv.FormatBool(stats))
 	})
 }
+
+func checkOperationGuide(t *testing.T, e *engine.Engine, group string, args ...string) {
+	t.Helper()
+	runClient(t, map[string]*engine.Engine{"/graphql": e}, "dialect", append([]string{group}, args...)...)
+}

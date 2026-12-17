@@ -31,6 +31,7 @@ func TestPolygon(t *testing.T) {
 	}}
 	d := extended.Dialect{}
 	e := setup(t, db, d, &cfg)
+	checkOperationGuide(t, e, "zones")
 	type row = map[string]any
 	c := &counting{Runner: db}
 	query := func(filter string) string { return "{zones(where:{" + filter + "}){id}}" }

@@ -10,3 +10,5 @@ import (
 
 // Ordinary Go tests execute the same documents without a Node dependency.
 func checkSpecClient(t *testing.T, e *engine.Engine, docs map[string][]string, ids ...string) {}
+
+func checkOperationGuide(t *testing.T, e *engine.Engine, group string, args ...string) {}

@@ -107,17 +107,20 @@ func TestMultiColumnSearch(t *testing.T) {
 			t.Fatal(err)
 		}
 		var hits []hit
+		var rankedRows []string
 		for rows.Next() {
 			var h hit
 			if err := rows.Scan(&h.id, &h.score); err != nil {
 				t.Fatal(err)
 			}
 			hits = append(hits, h)
+			rankedRows = append(rankedRows, h.id, strconv.FormatFloat(h.score, 'g', -1, 64))
 		}
 		rows.Close()
 		if rows.Err() != nil || len(hits) != want {
 			t.Fatal(rows.Err(), hits)
 		}
+		checkOperationGuide(t, api, "search", rankedRows...)
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)

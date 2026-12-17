@@ -5,7 +5,11 @@ cd "$(dirname "$0")/../cms"
 pnpm install --frozen-lockfile
 pnpm build
 node --test tests/search.mjs tests/contract.mjs
-(cd .. && go test -tags graphql_client -race -count=1 -run "^(TestSpecification|TestGuideClient|TestGraphQLClient|TestFileClient|TestCMSClient|TestServicesClient|TestManagementClient)$" .)
+(cd .. && go test -tags graphql_client -race -count=1 -run "^(TestSpecification|TestGuideClient|TestWriteGuideClient|TestProductGuideClient|TestProjectionGuideClient|TestGraphQLClient|TestFileClient|TestCMSClient|TestServicesClient|TestManagementClient)$" .)
+(cd .. && go test -tags graphql_client,sqlite_fts5 -race -count=1 -run '^(TestPolygon|TestMultiColumnSearch)$' .)
+if [ -n "${GQL2SQL_TEST_POSTGRES:-}" ]; then
+  (cd .. && go test -tags graphql_client -race -count=1 -run '^Test(FunctionResult|SingleColumnFunction)$/^pgx$' .)
+fi
 (cd ../gateway && go test -tags graphql_client -race -count=1 -run "^TestGatewayClient$" .)
 (cd ../extensions/openapi && go test -tags graphql_client -race -count=1 -run "^TestOpenAPIClient$" .)
 (cd ../extensions/migrate && go test -tags graphql_client -race -count=1 -run "^TestMigrationClient$" .)

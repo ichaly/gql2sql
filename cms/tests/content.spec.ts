@@ -7749,6 +7749,18 @@ test('标签搜索按自省选用全文匹配或子串，计数与列表一致',
       ? "SELECT name FROM app_tags WHERE tenant_id='A' ORDER BY ts_rank(to_tsvector('simple',name),plainto_tsquery('simple','tea green')) DESC,id LIMIT 1"
       : "SELECT t.name FROM app_tags_search JOIN app_tags t ON t.id=app_tags_search.rowid WHERE app_tags_search MATCH 'tea AND green' AND t.tenant_id='A' ORDER BY bm25(app_tags_search),t.id LIMIT 1",
   )
+  const [example] = guide(schema, 'operations', 1, (name: string) => name === 'HighlightTags')
+  const highlighted = await graphql(p, env.CMS_EDITOR_TOKEN!, {
+    query: example.loc.source.body,
+    variables: { q: query },
+  })
+  expect(highlighted.errors).toBeUndefined()
+  expect(highlighted.data.tags).toHaveLength(10)
+  expect(highlighted.data.tags[0]).toEqual({
+    id: '303',
+    name: best,
+    searchHeadlineName: best.replace(/Green|Tea/g, '<b>$&</b>'),
+  })
   expect(best).toContain('Green Tea 3')
   await expect(p.locator('tbody tr').first()).toContainText(best)
   await openViews(p)

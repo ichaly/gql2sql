@@ -79,6 +79,7 @@ func TestFunctionResult(t *testing.T) {
 		}}
 		ctx := context.WithValue(t.Context(), identity{}, "A")
 		e := setup(t, db, d, &cfg)
+		checkOperationGuide(t, e, "functions")
 		t.Run("typed JSON result", func(t *testing.T) {
 			const doc = `{rows:salePayload(where:{payload:{netTotal:{gte:30}}}){netTotal} totals:salePayload{sumNetTotal}}`
 			c := &counting{Runner: db}
@@ -241,6 +242,7 @@ func TestSingleColumnFunction(t *testing.T) {
 		}}
 		ctx := t.Context()
 		api := setup(t, db, d, &cfg)
+		checkOperationGuide(t, api, "levels")
 		const doc = `query Levels($min:Int!){scoreLevels(minimum:$min,where:{pointValue:{lte:20}},orderBy:{pointValue:desc}){pointValue} totals:scoreLevels(minimum:$min){sumPointValue countRows}}`
 		for _, min := range []int{10, 20} {
 			var expected string

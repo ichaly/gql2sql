@@ -88,7 +88,7 @@ MySQL 将 BOOL、BOOLEAN 和有符号 TINYINT(1) 报告为同一种列。目录�
 例如，查找名称以 `tea_` 开头且不以 `%` 结尾的商品。下划线和百分号都按原字符匹配。
 
 ```graphql
-{
+query LiteralPrefix {
   products(where: {name: {iStartsWith: "tea_", not: {endsWith: "%"}}}) { id name }
 }
 ```
@@ -127,7 +127,7 @@ query CompareOffers($field: OffersNumericOperand!) {
 同一关联组用一次 `EXISTS` 匹配一条可见记录。要允许不同的关联记录分别满足条件，将它们写成独立的组。例如在 CMS 示例中查找同时带两个标签的商品：
 
 ```graphql
-{
+query TaggedProducts {
   products(where: {and: [
     {tags: {name: {eq: "手作"}}}
     {tags: {name: {eq: "精选"}}}
@@ -193,7 +193,7 @@ query TeamVisits($end: String!) {
 ### 方差与标准差
 
 ```graphql
-{
+query PriceVariation {
   products(orderBy: { varPopPrice: desc }) {
     categoryId
     varPopPrice
@@ -213,7 +213,7 @@ query TeamVisits($end: String!) {
 `countRows` 统计可见行数，`countCategoryId` 统计分类非空的行数，`countDistinctCategoryId` 统计出现过的不同分类数。比如分类为 7、7、8、null 时，三项依次为 4、3、2。没有非空值时去重计数为 0。文本是否相同由数据库的比较规则决定。
 
 ```graphql
-{
+query DistinctPrices {
   products {
     countRows
     countCategoryId
@@ -370,7 +370,7 @@ Computed: map[string]engine.Computed{
 ```
 
 ```graphql
-{ readings(orderBy: {id: asc}, limit: 20) { id reading position: readingRank movingAvg } }
+query RankReadings { readings(orderBy: {id: asc}, limit: 20) { id reading position: readingRank movingAvg } }
 ```
 
 `PartitionBy` 接受物理列名列表，例如 `[]string{"site", "sensor"}` 表示每个站点下的每台传感器分别计算。留空时所有可见行共用一个窗口。`OrderBy` 默认取源列，空值排在最后。排名和数值范围窗口保留并列，逐行窗口追加主键升序消除同值歧义。外层 `orderBy` 只决定结果显示顺序。
@@ -412,7 +412,7 @@ Computed: map[string]engine.Computed{
 ```
 
 ```graphql
-{
+query PeriodReadings {
   readings(orderBy: [{sensor: asc}, {stamp: asc}]) {
     sensor stamp sumReading periodRank cumulative
   }
@@ -627,7 +627,7 @@ engine.Resource{
 要按当前目标筛选来源行，在来源的 `where` 中使用联合字段。自省会列出 `FeedSubjectWhere` 下可选的集合公开名。每组填写一个非空分支，多个目标用外层 `or` 组合。
 
 ```graphql
-{
+query FeedSubjects {
   feed(where: {or: [
     {subject: {products: {category: {name: {eq: "饮品"}}}}}
     {subject: {categories: {name: {eq: "饮品"}}}}
@@ -704,7 +704,7 @@ JSONRows: map[string]engine.JSONRows{
 ```
 
 ```graphql
-{
+query CategoryCounts {
   profiles(where: {categoryCounts: {category: {name: {eq: "Books"}}}}) {
     id
     categoryCounts(orderBy: {categoryId: ascNullsLast}, limit: 2) {
@@ -754,7 +754,7 @@ Arrays: map[string]engine.Array{
 商品表的 `label_ids` 关联标签表后，可以在同一个请求中从两个方向查询。反向列表沿用普通关联的筛选、排序、计数与分页。只能从持有数组的一侧写入，禁止从标签新增输入反向插入商品。
 
 ```graphql
-{
+query ProductLabels {
   products(id: 1) { labels { id } }
   labels(id: 9) {
     products(orderBy: {id: desc}, limit: 10) { id }
@@ -878,7 +878,7 @@ mutation AdjustStock {
 例如 CMS 示例中的商品价格为必填字段，冲突处理仍需完整的新增输入。
 
 ```graphql
-mutation { products(insert: {id: 1, name: "新茶", price: 20}, onConflict: get) { name } }
+mutation GetProduct { products(insert: {id: 1, name: "新茶", price: 20}, onConflict: get) { name } }
 ```
 
 需要创建和读取权限。即使创建输入含有嵌套新增，遇到已有主键也不会留下新子项。仅支持该能力的方言会在自省里声明 `onConflict`。
@@ -908,7 +908,7 @@ mutation AddContact($email: String!, $name: String!) {
 在资源上配置 `SortField: "sort_order"`，将该物理列列入可读、可写字段。使用单列主键、支持列表和更新且没有分区读取限制的实体表。排序列须映射为 GraphQL `Int`，三库可用 `INT4`。允许空值和重复值，不要在排序列上加唯一约束。
 
 ```graphql
-mutation {
+mutation MoveProduct {
   products(id: 8, moveTo: 3) { id sortOrder }
 }
 ```
@@ -991,7 +991,7 @@ mutation FileEntries {
 按主键修改父记录时，`attach` 移入已有记录，`detach` 清空当前父记录下指定子项的可空外键。假设条目 13 尚未归档、条目 10 仍在文件夹 1 中，下面的操作会同时更名并调整归属。
 
 ```graphql
-mutation Move($add: [ID!]!, $remove: [ID!]!) {
+mutation MoveEntries($add: [ID!]!, $remove: [ID!]!) {
   folders(
     id: 1
     update: {name: "done"}
@@ -1010,7 +1010,7 @@ mutation Move($add: [ID!]!, $remove: [ID!]!) {
 在自关联表中，新增父记录并移入子记录，或按主键更新父记录并调整子记录归属时，可以用 `returning` 从本次变更的父行和子行中筛选结果。假设节点 3 已存在，下面的突变创建节点 6，并将节点 3 移至其下。
 
 ```graphql
-mutation Move($rows: NodesWhere!) {
+mutation MoveAndReturnNodes($rows: NodesWhere!) {
   nodes(
     insert: {id: 6, name: "parent"}
     attach: {nodes: {ids: [3]}}
