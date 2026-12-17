@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
@@ -115,4 +116,189 @@ func checkFieldHint(t *testing.T, db *sql.DB, api *engine.Engine, doc, field, ty
 	if issue.Message != message || len(issue.Locations) != 1 || !reflect.DeepEqual(issue.Extensions, want) {
 		t.Errorf("%s: %s %#v", doc, issue.Message, issue.Extensions)
 	}
+}
+
+type agentFixture struct{ table, columns, values, fields string }
+
+func addAgentTables(t *testing.T, db *sql.DB, cfg *engine.Config, tables ...agentFixture) {
+	t.Helper()
+	for _, tc := range tables {
+		table := cfg.StripTablePrefixes[0] + tc.table
+		if _, err := db.Exec("CREATE TABLE " + table + "(" + tc.columns + ")"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := db.Exec("DROP TABLE " + table); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := db.Exec("INSERT INTO " + table + " VALUES" + tc.values); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Resources = append(cfg.Resources, engine.Resource{Table: table, Fields: strings.Fields(tc.fields)})
+	}
+}
+
+// Agent sessions can use an explicitly published schema. Failed documents
+// do not authorize reads, fetch a catalog, or execute an inferred repair.
+func TestAgentRecovery(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "agent/grounding_test.go", 50, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		calls := 0
+		deny := false
+		cfg := engine.Config{NumericScalars: true, StripTablePrefixes: []string{"repair_"}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+			calls++
+			if deny {
+				return engine.Grant{}, engine.ErrFieldDenied
+			}
+			return engine.Grant{}, nil
+		}}
+		addAgentTables(t, db, &cfg,
+			agentFixture{"green_lots", "id INTEGER PRIMARY KEY,remaining_kg INTEGER,private_note VARCHAR(8)", "(7,132,'x')", "id remaining_kg"},
+			agentFixture{"accounts", "id INTEGER PRIMARY KEY,last_active_at TIMESTAMP NULL", "(1,'2026-05-12 00:00:00'),(2,'2026-05-13 00:00:00')", "id last_active_at"},
+			agentFixture{"account_health", "id INTEGER PRIMARY KEY,name VARCHAR(30)", "(1,'Meridian Robotics')", "id name"},
+			agentFixture{"watch_events", "id INTEGER PRIMARY KEY,watch_id INTEGER,seen BOOLEAN", "(1,5,true),(2,6,false)", "id watch_id seen"},
+		)
+		api, err := engine.New(t.Context(), db, d.dialect, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		public := strings.NewReplacer(
+			"green_lots", "greenLots", "remaining_kg", "remainingKg", "watch_events_unseen", "watchEventsUnseen",
+			"gj_watch_event", "watchEvents", "watch_id", "watchId", "display_label", "displayLabel", "wrong_count", "wrongCount",
+			"count_id", "countId", "max_id", "maxId", "account_health", "accountHealth", "open_risks", "openRisks",
+			"health_color", "healthColor", "mystery_root", "mysteryRoot", "last_active_at", "lastActiveAt", "order_by", "orderBy",
+		)
+		list := func(names ...string) row { return row{"availableFields": names, "remaining": 0} }
+		roots := list("accountHealth", "accounts", "greenLots", "watchEvents")
+		lots := list("countId", "countRemainingKg", "countRows", "cursor", "id", "remainingKg")
+		accounts := list("countId", "countLastActiveAt", "countRows", "cursor", "id", "lastActiveAt")
+		for _, tc := range []struct {
+			lines            []int
+			field, typ, hint string
+			want             row
+		}{
+			{[]int{64, 140, 240, 665}, "available", "GreenLots", "", lots},
+			{[]int{87}, "alsoBad", "GreenLots", "", lots},
+			{[]int{276}, "watchEventsUnseen", "Query", "watchEvents", nil},
+			{[]int{328}, "watchlists", "Query", "watchEvents", nil},
+			{[]int{351}, "displayLabel", "Accounts", "", accounts},
+			{[]int{374}, "wrongCount", "Accounts", "", accounts},
+			{[]int{404}, "maxId", "Accounts", "", accounts},
+			{[]int{855}, "mysteryRoot", "Query", "", roots},
+		} {
+			for _, line := range tc.lines {
+				for range 2 {
+					checkFieldHint(t, db, api, public.Replace(docs[line]), tc.field, tc.typ, tc.hint, tc.want)
+				}
+			}
+		}
+		for range 2 {
+			counter := &queryCounter{Runner: db}
+			r := api.ExecuteOn(t.Context(), counter, public.Replace(docs[829]), "", nil)
+			if len(r.Errors) != 2 || r.Data != nil || counter.statements != 0 || r.Errors[0].Message != `Cannot query field "openRisks" on type "AccountHealth".` ||
+				!reflect.DeepEqual(r.Errors[0].Extensions, list("countId", "countName", "countRows", "cursor", "id", "name")) ||
+				r.Errors[1].Message != `Cannot query field "healthColor" on type "AccountHealth".` || r.Errors[1].Extensions != nil || calls != 0 {
+				t.Fatal(r.Errors, calls, counter.statements)
+			}
+		}
+		control := compilerRows(t, db)
+		for _, line := range []int{212, 648} {
+			q := public.Replace(docs[line])
+			checkListResult(t, db, api, docs[line], q, nil, row{"greenLots": control("SELECT remaining_kg FROM repair_green_lots", 1, "remainingKg")})
+			deny = true
+			checkDenied(t, api, t.Context(), db, q, nil, 0)
+			deny = false
+		}
+		var id, watch int
+		var seen bool
+		if err := db.QueryRow("SELECT id,watch_id,seen FROM repair_watch_events WHERE seen=false ORDER BY id LIMIT 1").Scan(&id, &watch, &seen); err != nil {
+			t.Fatal(err)
+		}
+		checkListResult(t, db, api, docs[311], public.Replace(docs[311]), nil, row{"watchEvents": []row{{"id": id, "watchId": watch, "seen": seen}}})
+		var latest string
+		if err := db.QueryRow("SELECT MAX(last_active_at) FROM repair_accounts").Scan(&latest); err != nil {
+			t.Fatal(err)
+		}
+		checkListResult(t, db, api, docs[542], public.Replace(docs[542]), nil, row{"maxAnchor": []row{{"lastActiveAt": latest[:10] + "T00:00:00Z"}}})
+		for line, where := range map[int]string{389: "", 562: " WHERE last_active_at>='2026-05-13'"} {
+			checkListResult(t, db, api, docs[line], public.Replace(docs[line]), nil, row{"accounts": control("SELECT COUNT(id) FROM repair_accounts"+where, 1, "countId")})
+		}
+		// A newly published schema may make exactly the same source valid.
+		addAgentTables(t, db, &cfg, agentFixture{"roast_batches", "id INTEGER PRIMARY KEY", "(9)", "id"})
+		next, err := engine.New(t.Context(), db, d.dialect, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := strings.Replace(docs[183], "roast_batches", "roastBatches", 1)
+		checkFieldHint(t, db, api, q, "roastBatches", "Query", "", roots)
+		checkListResult(t, db, next, docs[183], q, nil, row{"roastBatches": control("SELECT id FROM repair_roast_batches", 1, "id")})
+	})
+}
+
+func TestAgentDocuments(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "agent/grounding_test.go", 50, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		deny := false
+		cfg := engine.Config{NumericScalars: true, StripTablePrefixes: []string{"evidence_"},
+			Policy: func(context.Context, engine.Access) (engine.Grant, error) {
+				if deny {
+					return engine.Grant{}, engine.ErrFieldDenied
+				}
+				return engine.Grant{}, nil
+			}, Revision: func(context.Context, engine.Runner, string, string) (string, error) { return "1", nil }}
+		addAgentTables(t, db, &cfg,
+			agentFixture{"production_orders", "id INTEGER PRIMARY KEY,status VARCHAR(10),quantity_bags INTEGER,requested_ship_date VARCHAR(10)", "(1,'queued',240,'2026-07-28'),(2,'done',10,'2026-07-20')", "id status quantity_bags requested_ship_date"},
+			agentFixture{"roast_schedule", "id INTEGER PRIMARY KEY,target_output_kg INTEGER", "(5,132)", "id target_output_kg"},
+			agentFixture{"invoices", "id VARCHAR(10) PRIMARY KEY,status VARCHAR(8)", "('A','paid'),('B','pending')", "id status"},
+		)
+		api, err := engine.New(t.Context(), db, d.dialect, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		public := strings.NewReplacer("production_orders", "productionOrders", "roast_schedule", "roastSchedule", "quantity_bags", "quantityBags", "requested_ship_date", "requestedShipDate", "target_output_kg", "targetOutputKg")
+		dynamic, saved := public.Replace(docs[108]), public.Replace(docs[681])
+		restricted, err := api.WithDocuments([]string{saved})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msg := rejectDocument(t, db, restricted, dynamic); msg != "unregistered document" {
+			t.Fatal(msg)
+		}
+		control := compilerRows(t, db)
+		checkListResult(t, db, api, docs[108], dynamic, nil, row{"productionOrders": control("SELECT id FROM evidence_production_orders WHERE status='queued'", 1, "id"), "roastSchedule": control("SELECT id FROM evidence_roast_schedule", 1, "id")})
+		items := control("SELECT quantity_bags,requested_ship_date FROM evidence_production_orders ORDER BY id", 2, "quantityBags", "requestedShipDate")
+		checkListResult(t, db, restricted, docs[681], saved, nil, row{"productionOrders": items, "roastSchedule": control("SELECT target_output_kg FROM evidence_roast_schedule", 1, "targetOutputKg")})
+		var a, b, status string
+		if err := db.QueryRow("SELECT a.id,b.id,a.status FROM evidence_invoices a CROSS JOIN evidence_invoices b WHERE a.id='A' AND b.id='B'").Scan(&a, &b, &status); err != nil || a != "A" || b != "B" || status != "paid" {
+			t.Fatal(err, a, b, status)
+		}
+		observed := new(atomic.Bool)
+		if d.name == "sqlite" {
+			observed = watchReads(t, db)
+		}
+		for _, tc := range []struct {
+			line int
+			want []row
+			miss bool
+		}{
+			{593, []row{{"id": a}}, true}, {594, []row{{"id": b}}, true}, {593, []row{{"id": a}}, false},
+			{504, []row{{"id": a}, {"id": b}}, true}, {504, []row{{"id": a}, {"id": b}}, false},
+			{621, []row{{"id": a, "status": status}}, true},
+		} {
+			observed.Store(false)
+			res := api.Execute(t.Context(), docs[tc.line], "", nil)
+			got, err := json.Marshal(res.Data)
+			want, _ := json.Marshal(row{"invoices": tc.want})
+			if len(res.Errors) != 0 || result(got, err, want).status != "matched" || d.name == "sqlite" && observed.Load() != tc.miss {
+				t.Fatal(tc.line, res.Errors, string(got), tc.miss)
+			}
+		}
+		deny = true
+		observed.Store(false)
+		res := api.Execute(t.Context(), docs[593], "", nil)
+		if len(res.Errors) != 1 || res.Errors[0].Message != "access denied" || res.Data != nil || observed.Load() {
+			t.Fatal(res.Errors)
+		}
+	})
 }

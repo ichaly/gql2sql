@@ -15148,3 +15148,38 @@ test('商品按整数主键双向续页，非法位置不返回数据', async ({
     expect(invalid.data ?? null).toBeNull()
   }
 })
+
+test('库存字段纠错后重新授权，撤权不返回缓存数据', async ({ page }) => {
+  const admin = (doc: string) => graphql(page, env.CMS_ADMIN_TOKEN!, doc)
+  const editor = (doc: string) => graphql(page, env.CMS_EDITOR_TOKEN!, doc)
+  const typo = '{products(id:1){id stoc}}'
+  const query = '{products(id:1){id stock}}'
+  expect(validate(schema, parse(query))).toEqual([])
+  const [error] = validate(schema, parse(typo))
+  const issue = 'Cannot query field "stoc" on type "Products".'
+  expect(error?.message).toBe(issue + ' Did you mean "stock"?')
+  expect(validate(schema, parse('{products{sumStock}}'))).toEqual([])
+  const invalid = await admin(typo)
+  expect(invalid.data ?? null).toBeNull()
+  expect(invalid.errors).toEqual([
+    { message: issue + ' Did you mean "stock" or "sumStock"?', locations: error!.locations },
+  ])
+  const stock = Number(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1"))
+  const expected = { products: [{ id: '1', stock }] }
+  expect((await editor(query)).data).toEqual(expected)
+  const rule = await admin(
+    'mutation{restrictions(insert:{role:"editor",collection:"products",operation:"access",fieldName:"stock"}){id}}',
+  )
+  expect(rule.errors).toBeFalsy()
+  const id = rule.data.restrictions[0].id
+  try {
+    expect(await editor(typo)).toEqual(invalid)
+    const denied = await editor(query)
+    expect(denied.errors?.map((e: Error) => e.message)).toEqual(['access denied'])
+    expect(denied.data ?? null).toBeNull()
+    expect((await admin(query)).data).toEqual(expected)
+  } finally {
+    expect((await admin(`mutation{restrictions(id:${id},delete:true){id}}`)).errors).toBeFalsy()
+  }
+  expect((await editor(query)).data).toEqual(expected)
+})

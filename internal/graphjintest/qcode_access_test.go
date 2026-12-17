@@ -232,7 +232,7 @@ func compilerRows(t *testing.T, db *sql.DB) func(string, int, ...string) []map[s
 			r := row{}
 			dest := make([]any, len(fields))
 			for i, field := range fields {
-				if field == "name" || field == "region" {
+				if field == "name" || field == "region" || field == "requestedShipDate" {
 					dest[i] = new(string)
 				} else {
 					dest[i] = new(int)

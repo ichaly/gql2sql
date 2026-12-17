@@ -1,12 +1,18 @@
 package gql2sql
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
+	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/internal/querylimit"
+	"github.com/gql-go/graphql/gqlerrors"
+	"github.com/gql-go/graphql/language/ast"
 	"github.com/gql-go/graphql/language/parser"
 )
 
@@ -170,4 +176,74 @@ mutation CreateUser { users(insert: { id: 1 }) { id } }`, "mutation"},
 			t.Fatal(tc.doc, op, err)
 		}
 	}
+}
+
+func TestRepeatedFieldError(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT, private_note TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	api, err := New(t.Context(), db, sqlite.Dialect{}, Config{Resources: []Resource{{Table: "items", Fields: []string{"id", "label"}}}, Policy: func(context.Context, Access) (Grant, error) { t.Error("unexpected authorization"); return Grant{}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const allowed = "{items{id}}"
+	limited, err := api.WithDocuments([]string{allowed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const doc = "query Q{items{...Part}}\nfragment Part on Items {\n alias:missingValue\n}"
+	first := api.Execute(t.Context(), doc, "Q", nil)
+	if len(first.Errors) != 1 || first.Data != nil || api.rejected.Len() != 1 || api.parsed.Contains(doc) {
+		t.Fatal(first.Errors)
+	}
+	want, _ := json.Marshal(first)
+	if strings.Contains(string(want), "privateNote") || !strings.Contains(string(want), "availableFields") {
+		t.Fatal(string(want))
+	}
+	check := func() {
+		r := api.Execute(t.Context(), doc, "Q", nil)
+		if got, _ := json.Marshal(r); string(got) != string(want) {
+			t.Error(string(got))
+			return
+		}
+		issue := r.Errors[0]
+		original := issue.OriginalError().(*gqlerrors.Error)
+		field := original.Nodes[0].(*ast.Field)
+		if field.Name.Value != "missingValue" || field.Alias.Value != "alias" || issue.Locations[0].Line != 3 || string(original.Source.Body) != doc {
+			t.Error(issue)
+			return
+		}
+		issue.Extensions["availableFields"].([]string)[0] = "changed"
+		issue.Extensions["remaining"] = 42
+		field.Name.Value = "changed"
+		original.Source.Body[0] = 'x'
+		issue.Locations[0].Line = 99
+	}
+	var group sync.WaitGroup
+	for range 16 {
+		group.Go(check)
+	}
+	group.Wait()
+	check()
+	if r := limited.Execute(t.Context(), doc, "Q", nil); len(r.Errors) != 1 || r.Errors[0].Message != "unregistered document" || r.Errors[0].Extensions != nil {
+		t.Fatal(r.Errors)
+	}
+	for _, q := range []string{"{items{missingA missingB}}", "{items(unknown:1){id}}", "{items{"} {
+		if r := api.Execute(t.Context(), q, "", nil); len(r.Errors) == 0 || api.rejected.Len() != 1 {
+			t.Fatal(q, r.Errors)
+		}
+	}
+	for i := range 65 {
+		api.Execute(t.Context(), fmt.Sprintf("{items{unknown%d}}", i), "", nil)
+	}
+	if api.rejected.Len() != 64 || !api.parsed.Contains(allowed) {
+		t.Fatal(api.rejected.Len(), api.parsed.Len())
+	}
+	check()
 }

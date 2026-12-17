@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -275,6 +276,61 @@ func (my *Engine) validInput(typ, v any) bool {
 	return true
 }
 
+// Remember only a single schema error, never the rejected source, arguments,
+// response objects or request identity. Keep failed documents out of parsed.
+type fieldIssue struct {
+	start, remaining  int
+	original, message string
+	fields            []string
+}
+
+func (my *Engine) validateDocument(doc string, parsed *ast.Document) []gqlerrors.FormattedError {
+	key := sha256.Sum256([]byte(doc))
+	if issue, ok := my.rejected.Get(key); ok {
+		// Reattach the field from this parse so callers own the entire error,
+		// including the original AST and source locations.
+		var field *ast.Field
+		visitor.Visit(parsed, &visitor.VisitorOptions{ShareAncestors: true, Enter: func(p visitor.VisitFuncParams) (string, any) {
+			if f, ok := p.Node.(*ast.Field); ok && f.Loc != nil && f.Loc.Start == issue.start {
+				field = f
+				return visitor.ActionBreak, nil
+			}
+			return visitor.ActionNoChange, nil
+		}}, nil)
+		if field != nil {
+			r := gqlerrors.FormatError(gqlerrors.NewError(issue.original, []ast.Node{field}, "", nil, nil, nil))
+			r.Message = issue.message
+			if issue.fields != nil {
+				r.Extensions = fieldChoices(slices.Clone(issue.fields), issue.remaining)
+			}
+			return []gqlerrors.FormattedError{r}
+		}
+	}
+	issues := gql.ValidateDocument(&my.schema, variableDefaults(parsed, nil), nil).Errors
+	if len(issues) == 0 {
+		return nil
+	}
+	first := &issues[0]
+	my.validationHint(first)
+	if len(issues) != 1 || len(first.Message) > 4096 || !strings.HasPrefix(first.Message, `Cannot query field "`) {
+		return issues
+	}
+	original, ok := first.OriginalError().(*gqlerrors.Error)
+	if !ok || len(original.Nodes) != 1 {
+		return issues
+	}
+	if field, ok := original.Nodes[0].(*ast.Field); ok && field.Loc != nil {
+		fields, _ := first.Extensions["availableFields"].([]string)
+		remaining, _ := first.Extensions["remaining"].(int)
+		my.rejected.Add(key, fieldIssue{field.Loc.Start, remaining, original.Message, first.Message, slices.Clone(fields)})
+	}
+	return issues
+}
+
+func fieldChoices(names []string, remaining int) map[string]any {
+	return map[string]any{"availableFields": names, "remaining": remaining}
+}
+
 // Preserve the validator's message, location and spelling suggestions.
 func (my *Engine) validationHint(issue *gqlerrors.FormattedError) {
 	if my.managed || issue.Extensions != nil {
@@ -324,7 +380,7 @@ func (my *Engine) validationHint(issue *gqlerrors.FormattedError) {
 	} else if len(choices) > 0 {
 		slices.Sort(choices)
 		n := min(len(choices), 24)
-		issue.Extensions = map[string]any{"availableFields": choices[:n], "remaining": len(choices) - n}
+		issue.Extensions = fieldChoices(choices[:n], len(choices)-n)
 	}
 }
 

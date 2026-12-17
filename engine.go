@@ -248,6 +248,7 @@ type Engine struct {
 	schema                   gql.Schema
 	persisted                *lru.Cache[[sha256.Size]byte, string]
 	parsed                   *lru.Cache[string, *ast.Document]
+	rejected                 *lru.Cache[[sha256.Size]byte, fieldIssue]
 	results                  *lru.Cache[[sha256.Size]byte, string]
 	maxRegisteredDefinitions int
 	documents                map[string]bool
@@ -329,6 +330,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	parsed, _ := lru.New[string, *ast.Document](256)
 	results, _ := lru.New[[sha256.Size]byte, string](256)
 	e := &Engine{maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results}
+	e.rejected, _ = lru.New[[sha256.Size]byte, fieldIssue](64)
 	key := slices.Clone(c.CursorKey)
 	if key == nil {
 		key = make([]byte, subtle.AESSIVKeySize)
@@ -1055,12 +1057,8 @@ func (my *Engine) prepare(doc string) (*ast.Document, []gqlerrors.FormattedError
 			return nil, gqlerrors.FormatErrors(errors.New("mutation blocked on read-only data source"))
 		}
 	}
-	valid := gql.ValidateDocument(&my.schema, variableDefaults(parsed, nil), nil)
-	if !valid.IsValid {
-		if len(valid.Errors) > 0 {
-			my.validationHint(&valid.Errors[0])
-		}
-		return nil, valid.Errors
+	if issues := my.validateDocument(doc, parsed); len(issues) != 0 {
+		return nil, issues
 	}
 	my.parsed.Add(doc, parsed)
 	return parsed, nil
