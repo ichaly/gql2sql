@@ -56,10 +56,28 @@ func (my Position) updateRetry(ctx context.Context, now int64, changes string, a
 // Restart allows the owner to retry a stopped subscription. Never grant
 // callers direct write access to state, retry_at, failure_count or fence.
 func (my *Inbox) Restart(resource string) engine.Action {
+	return my.transition(resource, "error", "active", "重新启动一条因连续失败而停止的本人订阅，保留审批、游标与已投递事件。")
+}
+
+// Pause invalidates the current observer without losing its checkpoint.
+func (my *Inbox) Pause(resource string) engine.Action {
+	return my.transition(resource, "active", "paused", "暂停本人的订阅，保留审批、游标与重试记录。")
+}
+
+// Resume keeps any outstanding retry deadline and prior approvals.
+func (my *Inbox) Resume(resource string) engine.Action {
+	return my.transition(resource, "paused", "active", "恢复本人已暂停的订阅，仍需符合原有审批与重试条件。")
+}
+
+func (my *Inbox) transition(resource, from, to, description string) engine.Action {
 	b := my.d.Bind
-	query := "UPDATE " + my.rules + " SET state='active',failure_count=0,retry_at=NULL,last_error=NULL,fence=" + b(1) + ",updated_at=" + b(2) +
-		" WHERE id=" + b(3) + " AND owner_ref=" + b(4) + " AND state='error' AND (expires_at IS NULL OR expires_at>" + b(5) + ")"
-	return engine.Action{Resource: resource, Description: "重新启动一条因连续失败而停止的本人订阅，保留审批、游标与已投递事件。", ReadKeys: []string{"state", "failure_count", "retry_at"},
+	reset := ""
+	if from == "error" {
+		reset = "failure_count=0,retry_at=NULL,last_error=NULL,"
+	}
+	query := "UPDATE " + my.rules + " SET state='" + to + "'," + reset + "fence=" + b(1) + ",updated_at=" + b(2) +
+		" WHERE id=" + b(3) + " AND owner_ref=" + b(4) + " AND state='" + from + "' AND (expires_at IS NULL OR expires_at>" + b(5) + ")"
+	return engine.Action{Resource: resource, Description: description, ReadKeys: []string{"state", "failure_count", "retry_at"},
 		Rows: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) ([]any, error) {
 			keys := args["keys"].([]any)
 			if len(keys) != 1 || g.Tenant == "" {

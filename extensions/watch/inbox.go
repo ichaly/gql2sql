@@ -28,7 +28,7 @@ type Inbox struct {
 	rules, samples, load, advance, insert, terminal, active string
 	digest                                                  digestQueries
 	queue                                                   outbox.Queue[string]
-	readDelivery, complete, approved                        string
+	readDelivery, complete, approved, lockOrigin            string
 }
 
 var ErrStale = errors.New("watch position no longer current")
@@ -47,13 +47,17 @@ func NewInbox(db *sql.DB, d catalog.Dialect, rules, events string, limit int) (*
 	const enabled = " AND state='active' AND (flow_hash='' OR (flow_hash=approved_flow_hash AND " + action + "))"
 	base := "INSERT INTO " + e + "(id,owner_ref,watch_id,revision,data_json,data_truncated,created_at,action_hash,severity,summary,data_hash,is_absence,delivery_status,retry_at,seen) SELECT " +
 		b(1) + ",owner_ref,id,revision," + b(2) + "," + b(3) + ",updated_at,action_hash," + b(4) + "," + b(5) + ","
-	return &Inbox{db: db, d: d, rules: r, cleanup: cleanupQueries(d, r, e), limit: limit,
+	var locked string
+	if lock, ok := d.(interface{ LockRows() string }); ok {
+		locked = "SELECT r.action_hash,r.fence,e.receipt_json FROM " + e + " e JOIN " + r + " r ON r.id=e.watch_id AND r.owner_ref=e.owner_ref WHERE e.id=" + b(1) + " AND e.owner_ref=" + b(2) + " AND e.watch_id=" + b(3) + " AND e.revision=" + b(4) + " AND e.delivery_status=" + b(5) + " AND r.state='active' AND (r.expires_at IS NULL OR r.expires_at>" + b(6) + ") AND r.action_hash<>'' AND e.action_hash=r.action_hash AND r.action_hash=r.approved_hash AND (r.flow_hash='' OR r.flow_hash=r.approved_flow_hash)" + lock.LockRows()
+	}
+	return &Inbox{db: db, lockOrigin: locked, d: d, rules: r, cleanup: cleanupQueries(d, r, e), limit: limit,
 		active:       "SELECT owner_ref,id,fence FROM " + r + " WHERE state='active' AND " + eligible + " AND action_hash=" + b(1) + " AND flow_hash=" + b(2) + " AND (expires_at IS NULL OR expires_at>" + b(3) + ") AND (retry_at IS NULL OR retry_at<=" + b(4) + ") ORDER BY id",
 		samples:      "SELECT owner_ref,watch_id,data_json FROM " + e + " WHERE owner_ref=" + b(1) + " AND watch_id=" + b(2) + " AND data_truncated=FALSE AND is_digest=FALSE AND is_absence=FALSE ORDER BY created_at DESC,revision DESC LIMIT " + b(3),
 		digest:       digestSQL(d, r, e, eligible),
 		queue:        outbox.New[string](db, d, events, "id"),
-		readDelivery: "SELECT e.owner_ref,e.watch_id,e.revision,e.data_json,e.data_truncated,CASE WHEN e.is_digest THEN 'digest' ELSE 'notify' END,COALESCE(e.severity,''),COALESCE(e.summary,''),e.action_hash,r.action_hash,CASE WHEN r.flow_hash='' OR r.flow_hash=r.approved_flow_hash THEN 1 ELSE 0 END,r.approved_hash FROM " + e + " e LEFT JOIN " + r + " r ON r.id=e.watch_id AND r.owner_ref=e.owner_ref WHERE e.id=" + b(1) + " AND e.retry_at=" + b(2) + " AND e.delivery_status='pending'",
-		approved:     " AND EXISTS (SELECT 1 FROM " + r + " r WHERE r.id=" + e + ".watch_id AND r.owner_ref=" + e + ".owner_ref AND r.action_hash=" + e + ".action_hash AND " + eligible + ")",
+		readDelivery: "SELECT e.owner_ref,e.watch_id,e.revision,e.data_json,e.data_truncated,CASE WHEN e.is_digest THEN 'digest' ELSE 'notify' END,COALESCE(e.severity,''),COALESCE(e.summary,''),e.action_hash,r.action_hash,CASE WHEN r.state='paused' THEN -1 WHEN r.flow_hash='' OR r.flow_hash=r.approved_flow_hash THEN 1 ELSE 0 END,r.approved_hash,COALESCE(r.fence,'') FROM " + e + " e LEFT JOIN " + r + " r ON r.id=e.watch_id AND r.owner_ref=e.owner_ref WHERE e.id=" + b(1) + " AND e.retry_at=" + b(2) + " AND e.delivery_status='pending'",
+		approved:     " AND EXISTS (SELECT 1 FROM " + r + " r WHERE r.id=" + e + ".watch_id AND r.owner_ref=" + e + ".owner_ref AND r.state<>'paused' AND r.action_hash=" + e + ".action_hash AND " + eligible + ")",
 		complete:     "UPDATE " + e + " SET retry_at=NULL, delivery_status=" + b(1) + ", delivery_attempts=delivery_attempts+" + b(2) + ", receipt_json=" + b(3) + ", completed_at=" + b(4) + " WHERE id=" + b(5) + " AND retry_at=" + b(6) + " AND delivery_status='pending'",
 		load:         "SELECT owner_ref,id,fence,revision,data_hash,cursor_value,failure_count,last_data_at,absence_at,absence_count FROM " + r + " WHERE owner_ref=" + b(1) + " AND id=" + b(2) + enabled + " AND (expires_at IS NULL OR expires_at>" + b(3) + ") AND (retry_at IS NULL OR retry_at<=" + b(4) + ")",
 		advance:      "UPDATE " + r + " SET last_data_at=" + b(1) + ",absence_at=" + b(2) + ",absence_count=" + b(3) + ",data_hash=" + b(4) + ",cursor_value=" + b(5) + ",revision=revision+1,failure_count=0,retry_at=NULL,last_error=NULL,updated_at=" + b(6) + " WHERE owner_ref=" + b(7) + " AND id=" + b(8) + " AND fence=" + b(9) + " AND revision=" + b(10) + enabled + " AND (expires_at IS NULL OR expires_at>" + b(11) + ") AND failure_count=" + b(12),

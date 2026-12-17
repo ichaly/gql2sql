@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"time"
 )
 
@@ -51,10 +52,40 @@ func (my *Store) Decide(ctx context.Context, owner, id string, revision int64, a
 	return my.write(ctx, id, "", my.decide, held, state, id, time.Now().UnixMilli(), owner, revision)
 }
 
+// Origin identifies the immutable event behind a proposal. These values
+// are visible to the owner. Keep private validation data in the source.
+type Origin struct {
+	Kind, ID, EventID string
+	Revision          int64
+}
+
+type BindOrigin func(context.Context, *sql.Tx, string, string) (Origin, error)
+type CheckOrigin func(context.Context, *sql.Tx, string, string, Origin) error
+
+type record struct {
+	Label  string
+	Origin Origin
+}
+
+func source(kind, body string) (string, *Origin, error) {
+	if kind == "run" {
+		return body, nil, nil
+	}
+	var r record
+	if kind != "origin" || json.Unmarshal([]byte(body), &r) != nil || r.Label == "" || !r.Origin.valid() {
+		return "", nil, ErrInactive
+	}
+	return r.Label, &r.Origin, nil
+}
+
+func (my Origin) valid() bool {
+	return my.Kind != "" && my.ID != "" && my.EventID != "" && my.Revision > 0
+}
+
 // Propose holds one transaction-safe operation without a running worker.
 // Label and preview are public, immutable event bodies. The deadline includes
 // the time needed to process the decision. No heartbeat extends it.
-func (my *Store) Propose(ctx context.Context, owner, slot, label, preview string, ttl time.Duration) (string, error) {
+func (my *Store) Propose(ctx context.Context, owner, slot, label, preview string, ttl time.Duration, bind BindOrigin) (string, error) {
 	if owner == "" || slot == "" || label == "" || preview == "" || ttl < time.Second {
 		return "", ErrInactive
 	}
@@ -67,7 +98,22 @@ func (my *Store) Propose(ctx context.Context, owner, slot, label, preview string
 	if err := changed(tx.ExecContext(ctx, my.hold, id, owner, slot, time.Now().Add(ttl).UnixMilli())); err != nil {
 		return "", err
 	}
-	if _, err := tx.ExecContext(ctx, my.questions, id, label, id, preview); err != nil {
+	kind := "run"
+	if bind != nil {
+		origin, err := bind(ctx, tx, owner, id)
+		if err != nil {
+			return "", err
+		}
+		if !origin.valid() {
+			return "", ErrInactive
+		}
+		raw, err := json.Marshal(record{label, origin})
+		if err != nil {
+			return "", err
+		}
+		kind, label = "origin", string(raw)
+	}
+	if _, err := tx.ExecContext(ctx, my.questions, id, kind, label, id, preview); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -85,12 +131,15 @@ func (my *Store) Ready(ctx context.Context, after string, limit int) ([]string, 
 	return my.ids(ctx, my.ready, time.Now().UnixMilli(), after, limit)
 }
 
-type Proposal struct{ Owner, Label, Preview string }
+type Proposal struct {
+	Owner, Label, Preview string
+	Origin                *Origin
+}
 
 // Apply serializes workers on the run row. Only approved decisions invoke
 // apply. Reauthorize inside the callback and use the given transaction for
 // all effects. Errors roll back the claim and writes together for retry.
-func (my *Store) Apply(ctx context.Context, id string, apply func(context.Context, *sql.Tx, Proposal) (string, error)) error {
+func (my *Store) Apply(ctx context.Context, id string, check CheckOrigin, apply func(context.Context, *sql.Tx, Proposal) (string, error)) error {
 	if apply == nil {
 		return ErrInactive
 	}
@@ -103,12 +152,24 @@ func (my *Store) Apply(ctx context.Context, id string, apply func(context.Contex
 		return err
 	}
 	var p Proposal
-	var decision, body string
-	if err := tx.QueryRowContext(ctx, my.proposal, id).Scan(&p.Owner, &p.Label, &p.Preview, &decision); err != nil {
+	var kind, decision, body string
+	if err := tx.QueryRowContext(ctx, my.proposal, id).Scan(&p.Owner, &kind, &p.Label, &p.Preview, &decision); err != nil {
 		return err
 	}
 	switch decision {
 	case "approved":
+		p.Label, p.Origin, err = source(kind, p.Label)
+		if err != nil {
+			return err
+		}
+		if (check == nil) != (p.Origin == nil) {
+			return ErrInactive
+		}
+		if check != nil {
+			if err := check(ctx, tx, p.Owner, id, *p.Origin); err != nil {
+				return err
+			}
+		}
 		body, err = apply(ctx, tx, p)
 		if err != nil {
 			return err

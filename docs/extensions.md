@@ -56,13 +56,27 @@ func enableCollections(cfg *engine.Config) {
 
 一次批准只执行一个预先指定的本库事务时，使用 [Store.Propose](../extensions/runs/approval.go)。任务与两条事件同时提交，等待期间不占用连接，无需存活的工作进程。普通模型对话中途的 Ask 仍由当前工作进程继续处理。
 
-1. 宿主调用 `store.Propose(ctx, owner, slot, label, preview, ttl)`。label 和 preview 对任务所有者可见，不能包含凭证。使用稳定的操作版本和参数，明确校验批准后要执行的内容。ttl 从提交申请时开始，需覆盖等待和执行。
+1. 宿主调用 `store.Propose(ctx, owner, slot, label, preview, ttl, bind)`。label 和 preview 对任务所有者可见，不能包含凭证。使用稳定的操作版本和参数，明确校验批准后要执行的内容。ttl 从提交申请时开始，需覆盖等待和执行。
 2. 继续通过同一个 Review 注册的查询、决定突变和 Events 查看结果。拒绝后仍需由后台收尾，事件为 denied 和空正文的 result，不会调用业务回调。
 3. 受信工作进程调用 `store.Ready(ctx, after, limit)` 获取所有租户已决定且未过期的任务编号。limit 为 1 到 200。按编号升序扫描，下一页从上一页末项之后开始。每轮扫描重新从空字符串开始，避免遗漏稍后决定的较小编号。高频轮询时按实际数据分布评估任务表 (state, id) 索引。
-4. 对每项调用 `store.Apply(ctx, id, apply)`。回调接收 context、事务和 Proposal。宿主用可信身份重新授权，检查 Owner、Label 和 Preview，然后用 ExecuteOn 在传入事务内执行固定操作，核对返回值和预期影响行数。禁止自行提交事务、调用不可回滚的外部服务或把审批正文当作可执行文档。
+4. 对每项调用 `store.Apply(ctx, id, check, apply)`。回调接收 context、事务和 Proposal。宿主用可信身份重新授权，检查 Owner、Label 和 Preview，然后用 ExecuteOn 在传入事务内执行固定操作，核对返回值和预期影响行数。禁止自行提交事务、调用不可回滚的外部服务或把审批正文当作可执行文档。
 5. 业务变更与终态事件一起提交。竞争失败、取消或超期返回 ErrInactive。回调或事务失败会回滚，宿主可在原截止时间内退避重试。长期无法完成的任务由 Cancel 或 Sweep 结束。重试可能多次进入回调，原子性只覆盖同一数据库事务。
 
 表结构沿用现有定义。自行限制 state 的宿主需要允许 held、ready 和 refused。参见[独立用例](../run_mutation_test.go)与[文章送审验证](../examples/cms/approval_test.go)。
+
+### 审批来源
+
+普通申请的 bind 和 check 均传 nil。由订阅事件发起时，使用下列两步。两个扩展必须使用同一数据库及相同的所有者标识。示例中的 item 来自 Inbox.Take，resolve 由宿主重新计算已审核动作摘要。
+
+```go
+id, err := store.Propose(ctx, item.Owner, slot, label, preview, ttl, item.BindOrigin)
+// 经 Review 决定后，由受信进程从 Ready 取回 id。
+err = store.Apply(ctx, id, box.CheckOrigin(resolve), apply)
+```
+
+[BindOrigin](../extensions/watch/origin.go) 使用传入事务，一起记录申请、来源和事件投递回执。delivered 表示事件已移交给审批队列。业务是否写入由任务终态表示。回执只保存任务编号和观察版本摘要。待办可选取 `origin { kind id eventId revision }`。普通申请此字段为空，观察任务的 kind 为 watch，id 是规则编号，revision 是事件修订号。
+
+批准后必须在同一事务中复核来源。CheckOrigin 锁定规则及事件，核对任务编号、所有者、动作和流程批准、版本、有效期及最新动作摘要。来源丢失、已暂停或版本变化时阻止写入。清理历史前请考虑审批期限。永久失效的申请可由宿主取消。业务回调还要检查当前写权限和预计影响范围。
 
 ### 模型工具
 
@@ -254,6 +268,8 @@ subscription Badge {
 在未取消且位置有效的订阅失败时调用 `terminal, err := pos.Fail(ctx, 0)`。每次失败用一次条件更新换发 fence，按 1、2、4、8 秒依次延长等待时间，默认第五次连续失败停止，状态为 error。第二个参数可指定正整数上限，最长等待五分钟。只持久化固定错误标识，原始错误交由宿主处理。等待期间 Active 和 Load 均拒绝启动，实际启动时间还取决于调度周期。成功帧会清除失败状态，数据与游标相同时不增加事件。已取消、被替换或被撤销的观察任务不能写入新的失败状态。
 
 用 `cfg.Actions["restartWatch"] = box.Restart("WatchRule")` 注册重启动作。规则必须以 owner_ref 作为归属键，允许读取 state、failure_count、retry_at，禁止直接修改这些字段。只允许单个本人可见、未过期且处于 error 的规则，重置失败次数和排期。保留审批、事件与检查点，审批不齐时不会启动观察。
+
+用 `box.Pause("WatchRule")` 和 `box.Resume("WatchRule")` 分别注册暂停与恢复动作。两者只接受单个本人可见的有效规则，变更时轮换观察版本，保留审批、游标、失败次数及重试时间。暂停期间领取的事件记为 suppressed，正在投递的事件不能在暂停状态下提交成功回执。外部已发出的消息无法撤回。
 
 ### 无事件提醒
 

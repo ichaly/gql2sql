@@ -228,7 +228,7 @@ func TestResumeProposal(t *testing.T) {
 		const doc = `mutation {products(where:{id:{eq:1},name:{eq:"open"}},update:{name:"closed"},expectedCount:1){id name}}`
 		propose := func(slot string) string {
 			t.Helper()
-			id, err := store().Propose(ctx, "A", slot, "Close", preview, time.Minute)
+			id, err := store().Propose(ctx, "A", slot, "Close", preview, time.Minute, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +255,7 @@ func TestResumeProposal(t *testing.T) {
 			}
 			return ids[0]
 		}
-		if _, err := store().Propose(ctx, "A", "one", "Close", "rollback", time.Minute); err == nil {
+		if _, err := store().Propose(ctx, "A", "one", "Close", "rollback", time.Minute, nil); err == nil {
 			t.Fatal("invalid event committed")
 		}
 		id := propose("one")
@@ -314,17 +314,17 @@ func TestResumeProposal(t *testing.T) {
 			}
 			return string(raw), nil
 		}
-		if err := store().Apply(ctx, reject, apply); err != nil || calls.Load() != 0 {
+		if err := store().Apply(ctx, reject, nil, apply); err != nil || calls.Load() != 0 {
 			t.Fatal(err, calls.Load())
 		}
 		check(reject, "result", "open", 4)
-		if err := store().Apply(ctx, id, apply); err == nil || calls.Load() != 1 || ready("") != id {
+		if err := store().Apply(ctx, id, nil, apply); err == nil || calls.Load() != 1 || ready("") != id {
 			t.Fatal(err, calls.Load())
 		}
 		check(id, "ready", "open", 3)
 		results := make(chan error, 2)
 		for range 2 {
-			go func() { results <- store().Apply(ctx, id, apply) }()
+			go func() { results <- store().Apply(ctx, id, nil, apply) }()
 		}
 		a, b := <-results, <-results
 		if !(a == nil && errors.Is(b, runs.ErrInactive) || b == nil && errors.Is(a, runs.ErrInactive)) || calls.Load() != 2 || ready("") != "" {
@@ -353,7 +353,7 @@ func TestResumeProposal(t *testing.T) {
 			t.Fatal(err)
 		}
 		exec(t, db, "UPDATE tasks SET lease_until=0 WHERE state='ready'")
-		if ready("") != "" || !errors.Is(store().Apply(ctx, expired, apply), runs.ErrInactive) || calls.Load() != 2 {
+		if ready("") != "" || !errors.Is(store().Apply(ctx, expired, nil, apply), runs.ErrInactive) || calls.Load() != 2 {
 			t.Fatal("expired write")
 		}
 		if n, err := store().Sweep(ctx); err != nil || n != 1 {
@@ -370,7 +370,7 @@ func BenchmarkPropose(b *testing.B) {
 		ctx := b.Context()
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := store.Propose(ctx, "A", rand.Text(), "Close", `{"id":"1","name":"closed"}`, time.Minute); err != nil {
+			if _, err := store.Propose(ctx, "A", rand.Text(), "Close", `{"id":"1","name":"closed"}`, time.Minute, nil); err != nil {
 				b.Fatal(err)
 			}
 		}

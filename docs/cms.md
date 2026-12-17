@@ -26,7 +26,7 @@ mutation Chat($prompt: String!, $thread: ID, $stock: AiToolApproval! = disabled,
   aiChat(prompt: $prompt, threadId: $thread, stockTool: $stock, context: $context) { threadId runId }
 }
 query Pending($after: ID) {
-  aiPendingTools(after: $after, limit: 3) { runId body cursor }
+  aiPendingTools(after: $after, limit: 3) { runId body cursor origin { kind id eventId revision } }
 }
 mutation Review($id: ID!, $question: String!, $allow: Boolean!) {
   reviewAiTool(runId: $id, cursor: $question, allow: $allow) { runId }
@@ -71,7 +71,7 @@ Messages 每次按轮读取，按时间正序返回。将最早的 turn 作为 b
 
 提问前可在「本次向模型提供库存」选择「每次询问」或「本轮自动允许」。默认禁用，每轮结束后恢复禁用。允许时会向模型提供该账号可读的商品编号和库存量，后续问答也可能引用回复里的库存信息。模型只能指定一个商品编号，不能提供查询文档。
 
-重新打开助手，点击「待确认」进入对应对话。Pending 返回本人仍有效的待办，使用 runId 翻页，使用 cursor 提交决定。调用 Chat 时可将 stock 设为 `ask`。订阅 Generation 收到 asking 后展示 body 中的商品编号。将该事件的 cursor 传给 Review 的 question，id 仍用本次 runId。拒绝时只向模型返回拒绝消息。允许后以当前权限执行 `products(id: $id) { id stock }`，结果始终为列表。等待期间可关闭面板再打开，或用 Cancel 停止。审批时间计入两分钟任务上限，过期后请重新提问。
+重新打开助手，点击「待确认」进入对应对话。Pending 返回本人仍有效的待办，使用 runId 翻页，使用 cursor 提交决定。普通库存工具的 origin 为空。调用 Chat 时可将 stock 设为 `ask`。订阅 Generation 收到 asking 后展示 body 中的商品编号。将该事件的 cursor 传给 Review 的 question，id 仍用本次 runId。拒绝时只向模型返回拒绝消息。允许后以当前权限执行 `products(id: $id) { id stock }`，结果始终为列表。等待期间可关闭面板再打开，或用 Cancel 停止。审批时间计入两分钟任务上限，过期后请重新提问。
 
 `always` 允许本轮内的多次库存查询。`disabled` 不向模型声明这个工具。启用多实例时各实例要共享任务表和引擎游标密钥，才能在另一实例直接复用已收到的游标。
 
@@ -583,7 +583,7 @@ mutation {
 
 ### 补货提醒
 
-使用普通账号登录，进入通知收件箱，选择「补货提醒」。创建后输入模拟的低库存商品数，先预览，再分别批准流程与通知。模拟数量为零时忽略，正数时通知。实际观察时，库存低于 20 的商品数保持正数且连续 24 小时不变会再通知一次。重新启动后从本次观察开始计时。旧规则需要迁移动作摘要并重新批准，不能沿用旧通知的批准。预览不会发送消息。两项都批准后开始观察，撤回任一项即可停用。账号仍可从原有邮件偏好决定是否收取邮件。旧示例库须先按[示例建表定义](../examples/cms/stock_watch.go)迁移两张表和索引。
+使用普通账号登录，进入通知收件箱，选择「补货提醒」。创建后输入模拟的低库存商品数，先预览，再分别批准流程与通知。模拟数量为零时忽略，正数时通知。实际观察时，库存低于 20 的商品数保持正数且连续 24 小时不变会再通知一次。重新启动后从本次观察开始计时。旧规则需要迁移动作摘要并重新批准，不能沿用旧通知的批准。预览不会发送消息。两项都批准后开始观察。临时停用可选择「暂停提醒」，以后选择「恢复提醒」即可沿用原审批和进度。撤回任一项批准后需要重新批准才能启用。账号仍可从原有邮件偏好决定是否收取邮件。旧示例库须先按[示例建表定义](../examples/cms/stock_watch.go)迁移两张表和索引。
 
 ```graphql
 mutation CreateStockWatch { createStockWatch }
@@ -600,6 +600,12 @@ mutation StockAction($id: ID!, $hash: String!, $decision: WatchActionDecision!) 
   reviewStockAction(keys: [$id], expectedActionHash: $hash, decision: $decision) {
     id approvedHash rejectedHash
   }
+}
+mutation PauseStock($id: ID!) {
+  pauseStockWatch(keys: [$id]) { id state }
+}
+mutation ResumeStock($id: ID!) {
+  resumeStockWatch(keys: [$id]) { id state }
 }
 mutation RestartStock($id: ID!) {
   restartStockWatch(keys: [$id]) { id state failureCount retryAt approvedHash approvedFlowHash }

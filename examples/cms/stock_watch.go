@@ -64,6 +64,8 @@ func registerStockWatch(cfg *engine.Config, db *sql.DB, d catalog.Dialect, notic
 		return id, err
 	}}
 	cfg.Actions["restartStockWatch"] = box.Restart(resource)
+	cfg.Actions["pauseStockWatch"] = box.Pause(resource)
+	cfg.Actions["resumeStockWatch"] = box.Resume(resource)
 	cfg.Actions["reviewStockAction"] = box.ReviewAction(resource, w.resolve)
 	cfg.Actions["reviewStockFlow"] = box.ReviewFlow(resource, watch.FlowPreview{
 		Resolve: func(context.Context, engine.Runner, string, string) (string, error) { return flow, nil },

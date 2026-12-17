@@ -448,7 +448,7 @@ export async function discover() {
   chatEnabled.value = streams && actions('aiChat', 'deleteAiThread','reviewAiTool') &&
     ['aiThreads', 'aiMessages', 'aiPendingTools'].every(name => __schema.queryType.fields.some((f: Row) => f.name === name))
   stockWatchEnabled.value =
-    sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction', 'restartStockWatch') &&
+    sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction', 'restartStockWatch', 'pauseStockWatch', 'resumeStockWatch') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'stockWatches')
   projectEnabled.value =
     __schema.queryType.fields.some((f: Row) => f.name === 'loginProjects') &&

@@ -48,7 +48,7 @@ func TestHeldFlow(t *testing.T) {
 	}
 	const label = "submitReview"
 	const preview = `{"id":"981009","from":"draft","to":"review"}`
-	id, err := store().Propose(ctx, owner, "submit:981009", label, preview, time.Minute)
+	id, err := store().Propose(ctx, owner, "submit:981009", label, preview, time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +103,12 @@ func TestHeldFlow(t *testing.T) {
 	}
 	// A fresh instance must recheck the actor, not trust the stored label.
 	actor.id = "other"
-	if err := store().Apply(ctx, id, apply); err == nil {
+	if err := store().Apply(ctx, id, nil, apply); err == nil {
 		t.Fatal("other tenant executed the task")
 	}
 	check("draft", 0)
 	actor.id = "editor"
-	err = store().Apply(ctx, id, func(ctx context.Context, tx *sql.Tx, p runs.Proposal) (string, error) {
+	err = store().Apply(ctx, id, nil, func(ctx context.Context, tx *sql.Tx, p runs.Proposal) (string, error) {
 		if _, err := apply(ctx, tx, p); err != nil {
 			return "", err
 		}
@@ -118,10 +118,10 @@ func TestHeldFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("draft", 0)
-	if err := store().Apply(ctx, id, apply); err != nil {
+	if err := store().Apply(ctx, id, nil, apply); err != nil {
 		t.Fatal(err)
 	}
-	if err := store().Apply(ctx, id, apply); !errors.Is(err, runs.ErrInactive) {
+	if err := store().Apply(ctx, id, nil, apply); !errors.Is(err, runs.ErrInactive) {
 		t.Fatal(err)
 	}
 	check("review", 1)

@@ -73,6 +73,13 @@ func (my *Store) Events(name string, owner func(context.Context) (string, error)
 					continue
 				}
 				after = seq
+				if kind == "origin" {
+					body, _, err = source(kind, body)
+					if err != nil {
+						return page, err
+					}
+					kind = "run"
+				}
 				row := map[string]any{"kind": kind, "body": body}
 				if selected {
 					page.Cursor, err = c.Encode([]any{strconv.FormatInt(after, 10)})
@@ -148,14 +155,22 @@ func (my *Store) pending(s *engine.Schema, name string, cursors engine.CursorFac
 		def = maxRows
 	}
 	text := gql.NewNonNull(gql.String)
+	origin := gql.NewObject(gql.ObjectConfig{Name: strcase.ToPascal(name) + "Origin", Fields: gql.Fields{
+		"kind": {Type: text}, "id": {Type: gql.NewNonNull(gql.ID)}, "eventId": {Type: gql.NewNonNull(gql.ID)}, "revision": {Type: gql.NewNonNull(gql.ID)},
+	}})
 	item := gql.NewObject(gql.ObjectConfig{Name: strcase.ToPascal(name) + "Item", Fields: gql.Fields{
-		"runId": {Type: gql.NewNonNull(gql.ID)}, "body": {Type: text}, "cursor": {Type: text, Description: "提交决定时使用的待审事件游标。"},
+		"origin": {Type: origin, Description: "发起本次审批的来源及事件。"},
+		"runId":  {Type: gql.NewNonNull(gql.ID)}, "body": {Type: text}, "cursor": {Type: text, Description: "提交决定时使用的待审事件游标。"},
 	}})
 	field := gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(item))), Description: "当前账号待确认的任务，按任务编号升序，after 不包含边界。", Args: gql.FieldConfigArgument{
 		"after": {Type: gql.ID}, "limit": {Type: gql.Int, DefaultValue: def},
 	}}
 	b := my.d.Bind
-	query := "SELECT r.id,r.revision,e.body FROM " + my.runs + " r JOIN " + my.events + " e ON e.run_id=r.id AND e.revision=r.revision WHERE r.owner_ref=" + b(1) + " AND r.active_key IS NOT NULL AND r.state IN ('asking','held') AND r.lease_until>" + b(2) + " AND r.id>" + b(3) + " ORDER BY r.id LIMIT " + b(4)
+	from := " FROM " + my.runs + " r JOIN " + my.events + " e ON e.run_id=r.id AND e.revision=r.revision"
+	where := " WHERE r.owner_ref=" + b(1) + " AND r.active_key IS NOT NULL AND r.state IN ('asking','held') AND r.lease_until>" + b(2) + " AND r.id>" + b(3) + " ORDER BY r.id LIMIT " + b(4)
+	const columns = "SELECT r.id,r.revision,e.body"
+	query := columns + from + where
+	withOrigin := columns + ",o.body" + from + " LEFT JOIN " + my.events + " o ON o.run_id=r.id AND o.revision=1 AND o.kind='origin'" + where
 	return s.Query(name, field, func(p gql.ResolveParams, r engine.Runner) (any, error) {
 		user, err := owner(p.Context)
 		if err != nil {
@@ -166,20 +181,38 @@ func (my *Store) pending(s *engine.Schema, name string, cursors engine.CursorFac
 		if user == "" || limit < 1 || limit > maxRows {
 			return nil, ErrInactive
 		}
-		rows, err := r.QueryContext(p.Context, query, user, time.Now().UnixMilli(), after, limit)
+		projection := engine.Projection(p.Info)
+		include := projection("origin")
+		statement := query
+		if include {
+			statement = withOrigin
+		}
+		rows, err := r.QueryContext(p.Context, statement, user, time.Now().UnixMilli(), after, limit)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
-		selected := engine.Projection(p.Info)("cursor")
+		selected := projection("cursor")
 		result := []any{}
 		var id, body string
 		var seq int64
+		var raw *string
+		dest := []any{&id, &seq, &body}
+		if include {
+			dest = append(dest, &raw)
+		}
 		for rows.Next() {
-			if err := rows.Scan(&id, &seq, &body); err != nil {
+			if err := rows.Scan(dest...); err != nil {
 				return nil, err
 			}
 			row := map[string]any{"runId": id, "body": body}
+			if raw != nil {
+				_, o, err := source("origin", *raw)
+				if err != nil {
+					return nil, err
+				}
+				row["origin"] = map[string]any{"kind": o.Kind, "id": o.ID, "eventId": o.EventID, "revision": strconv.FormatInt(o.Revision, 10)}
+			}
 			if selected {
 				c, err := cursors([]string{user, id})
 				if err != nil {

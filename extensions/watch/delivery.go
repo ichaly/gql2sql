@@ -48,6 +48,7 @@ type Delivery struct {
 	Revision                   int64
 	Data                       json.RawMessage
 	Truncated                  bool
+	fence                      string
 	box                        *Inbox
 	lease                      outbox.Lease[string]
 }
@@ -67,12 +68,18 @@ func (my *Inbox) Take(ctx context.Context, ttl time.Duration, resolve ResolveAct
 	var event string
 	var allowed int
 	var current, approved sql.NullString
-	err = my.db.QueryRowContext(ctx, my.readDelivery, lease.ID, lease.Until).Scan(&item.Owner, &item.WatchID, &item.Revision, &raw, &item.Truncated, &item.Verdict, &item.Severity, &item.Summary, &event, &current, &allowed, &approved)
+	err = my.db.QueryRowContext(ctx, my.readDelivery, lease.ID, lease.Until).Scan(&item.Owner, &item.WatchID, &item.Revision, &raw, &item.Truncated, &item.Verdict, &item.Severity, &item.Summary, &event, &current, &allowed, &approved, &item.fence)
 	if err == sql.ErrNoRows || err == nil && !time.Now().Before(item.Deadline()) {
 		return Delivery{}, 0, ErrStale
 	}
 	if err != nil {
 		return Delivery{}, 0, err
+	}
+	if allowed < 0 {
+		if err := item.finish(ctx, my.db, "suppressed", 0, map[string]any{"status": "paused"}); err != nil {
+			return Delivery{}, 0, err
+		}
+		return Delivery{}, 0, ErrStale
 	}
 	if !current.Valid || allowed == 0 || event != current.String || event != "" && (event != approved.String || resolve == nil) {
 		return item.reject(ctx, current.Valid)

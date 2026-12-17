@@ -9,6 +9,7 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/extensions/runs"
 	"gitee.com/ichaly/gql2sql/extensions/watch"
 	gql "github.com/gql-go/graphql"
 )
@@ -24,6 +25,15 @@ func TestStockWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
+	store := runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events")
+	owner := func(ctx context.Context) (string, error) {
+		who, _ := ctx.Value(identity{}).(session)
+		if !who.read || who.share != "" || who.id == "" {
+			return "", unavailable
+		}
+		return who.id, nil
+	}
+	cfg.Extensions = append(cfg.Extensions, store.Events("watchRunEvents", owner), store.Review("decideWatch", "watchProposals", "watchRunEvents", owner))
 	api, err := engine.New(ctx, db, d, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -197,4 +207,91 @@ func TestStockWatch(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM app_notifications WHERE recipient='editor' AND subject='" + subject + "'").Scan(&n); err != nil || n != 2 {
 		t.Fatal(err, n)
 	}
+	// GraphJin serv/approvals_test.go:323,579. Propose a fixed pause from
+	// an actual event. Neither preview nor approval may pause the observer.
+	if _, err := db.Exec("DELETE FROM app_restrictions WHERE id=928765"); err != nil {
+		t.Fatal(err)
+	}
+	call("editor", flow, row{"id": id, "hash": w.flow, "decision": "approve"}, true)
+	rules, err = w.Active(ctx, w.action, w.flow)
+	if err != nil || len(rules) != 1 {
+		t.Fatal(err, rules)
+	}
+	pos, err = w.Load(ctx, "editor", rules[0].ID, rules[0].Fence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := session{id: "editor"}.context(ctx)
+	result := api.Execute(user, stockSelection, "", nil)
+	if _, ok, err := pos.Record(ctx, result, watch.Frame{}); err != nil || !ok {
+		t.Fatal(err, ok, result.Errors)
+	}
+	item, _, err = w.Take(ctx, time.Minute, w.resolve)
+	if err != nil || item.Revision != 4 {
+		t.Fatal(err, item)
+	}
+	const pause = `mutation($id:ID!){pauseStockWatch(keys:[$id]){id state}}`
+	const resume = `mutation($id:ID!){resumeStockWatch(keys:[$id]){id state}}`
+	vars := row{"id": id}
+	call("other", pause, vars, false)
+	call("editor", resume, vars, false)
+	expect := row{"pauseStockWatch": []any{row{"id": id, "state": "paused"}}}
+	perform := func(tx *sql.Tx) error {
+		res := api.ExecuteOn(user, tx, pause, "", vars)
+		if len(res.Errors) > 0 || !reflect.DeepEqual(res.Data, expect) {
+			return fmt.Errorf("pause: %v %v", res.Errors, res.Data)
+		}
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = perform(tx)
+	if end := tx.Rollback(); err != nil || end != nil {
+		t.Fatal(err, end)
+	}
+	const pending = `{watchProposals{runId body cursor origin{kind id eventId revision}}}`
+	run, err := store.Propose(ctx, "editor", "pause", "pauseStockWatch", "paused", time.Minute, item.BindOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call("other", pending, nil, true)["watchProposals"]; !reflect.DeepEqual(got, []any{}) {
+		t.Fatal(got)
+	}
+	proposals := call("editor", pending, nil, true)["watchProposals"].([]any)
+	if len(proposals) != 1 {
+		t.Fatal(proposals)
+	}
+	q := proposals[0].(row)
+	if q["runId"] != run || q["body"] != "paused" || !reflect.DeepEqual(q["origin"], row{"kind": "watch", "id": id, "eventId": item.ID, "revision": "4"}) {
+		t.Fatal(q)
+	}
+	call("editor", `mutation($id:ID!,$cursor:String!){decideWatch(runId:$id,cursor:$cursor,allow:true){runId}}`, row{"id": run, "cursor": q["cursor"]}, true)
+	check := func(state string) {
+		t.Helper()
+		var value string
+		if err := db.QueryRow("SELECT state FROM app_stock_watches WHERE owner_ref='editor' AND revision=4 AND approved_hash=action_hash AND approved_flow_hash=flow_hash").Scan(&value); err != nil || value != state {
+			t.Fatal(value, err)
+		}
+	}
+	check("active")
+	if err := store.Apply(ctx, run, w.CheckOrigin(w.resolve), func(ctx context.Context, tx *sql.Tx, p runs.Proposal) (string, error) {
+		if p.Owner != "editor" || p.Label != "pauseStockWatch" || p.Origin.ID != id || p.Preview != "paused" {
+			return "", unavailable
+		}
+		return "paused", perform(tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("paused")
+	call("editor", pause, vars, false)
+	call("other", resume, vars, false)
+	if _, err := w.Load(ctx, "editor", item.WatchID, rules[0].Fence); err != watch.ErrStale {
+		t.Fatal(err)
+	}
+	if got := call("editor", resume, vars, true); !reflect.DeepEqual(got, row{"resumeStockWatch": []any{row{"id": id, "state": "active"}}}) {
+		t.Fatal(got)
+	}
+	check("active")
 }

@@ -127,3 +127,53 @@ func TestWatchRetry(t *testing.T) {
 		check(2, 2, 0)
 	})
 }
+
+func TestWatchPause(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		box := inboxFixture(t, db, d)
+		ctx := context.WithValue(t.Context(), identity{}, "A")
+		pos, err := box.Load(ctx, "A", "orders", "v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := 1; n <= 2; n++ {
+			var ok bool
+			pos, ok, err = pos.Record(ctx, &gql.Result{Data: map[string]any{"orders": []any{n}}}, watch.Frame{Cursor: "last"})
+			if err != nil || !ok {
+				t.Fatal(err, ok)
+			}
+		}
+		item, retry, err := box.Take(ctx, time.Minute, nil)
+		if err != nil || retry != 0 {
+			t.Fatal(err, retry)
+		}
+		exec(t, db, "UPDATE watch_rules SET failure_count=2,retry_at=4000000000000 WHERE id='orders'")
+		const resource = "WatchRule"
+		api := setup(t, db, d, &engine.Config{Policy: policy, Resources: []engine.Resource{{Name: resource, Table: "watch_rules", Tenant: "owner_ref", Fields: []string{"id", "state", "failure_count", "retry_at"}, Operations: []string{"get", "list"}}}, Actions: map[string]engine.Action{"pauseWatch": box.Pause(resource), "resumeWatch": box.Resume(resource)}})
+		for _, step := range []struct{ field, state string }{{"pauseWatch", "paused"}, {"resumeWatch", "active"}} {
+			doc := "mutation{" + step.field + `(keys:["orders"]){id state failureCount}}`
+			if len(api.Execute(context.WithValue(ctx, identity{}, "B"), doc, "", nil).Errors) == 0 {
+				t.Fatal("foreign transition")
+			}
+			got := success(t, api.Execute(ctx, doc, "", nil))[step.field]
+			if !reflect.DeepEqual(got, []any{map[string]any{"id": "orders", "state": step.state, "failureCount": 2}}) || len(api.Execute(ctx, doc, "", nil).Errors) == 0 {
+				t.Fatal(got)
+			}
+			if step.state == "paused" {
+				if err := item.Complete(ctx, db, true, 1, map[string]any{"sent": true}); err != watch.ErrStale {
+					t.Fatal(err)
+				}
+				exec(t, db, "UPDATE watch_events SET retry_at=0")
+				for range 2 {
+					if _, _, err := box.Take(ctx, time.Minute, nil); err != watch.ErrStale {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		var n int
+		if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM watch_events WHERE delivery_status='suppressed' AND retry_at IS NULL AND delivery_attempts=0) FROM watch_rules WHERE id='orders' AND state='active' AND revision=2 AND cursor_value='last' AND fence<>'v1' AND retry_at=4000000000000 AND failure_count=2").Scan(&n); err != nil || n != 2 {
+			t.Fatal(err, n)
+		}
+	})
+}

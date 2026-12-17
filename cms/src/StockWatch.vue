@@ -17,16 +17,16 @@ const flow = computed(() => !!rule.value && rule.value.approvedFlowHash === rule
 const action = computed(() => !!rule.value && rule.value.approvedHash === rule.value.actionHash)
 
 const active = computed(() => rule.value?.state === 'active' && flow.value && action.value)
-async function update(target?: 'create' | 'flow' | 'action' | 'restart', decision?: 'preview' | 'approve' | 'reject') {
+async function update(target?: 'create' | 'flow' | 'action' | 'restart' | 'pause' | 'resume', decision?: 'preview' | 'approve' | 'reject') {
   if (busy.value) return
   busy.value = true
   failed.value = false
   try {
     if (target === 'create') await request('mutation {createStockWatch}')
-    if (target === 'restart') {
+    if (target === 'restart' || target === 'pause' || target === 'resume') {
       rule.value = (await request(
-        `mutation RestartStock($id:ID!){restartStockWatch(keys:[$id])${selection}}`, { id: rule.value!.id },
-      )).restartStockWatch[0]
+        `mutation StockState($id:ID!){result:${target}StockWatch(keys:[$id])${selection}}`, { id: rule.value!.id },
+      )).result[0]
     } else if (target === 'flow' || target === 'action') {
       const isFlow = target === 'flow'
       const data = await request(isFlow
@@ -64,6 +64,10 @@ async function update(target?: 'create' | 'flow' | 'action' | 'restart', decisio
             <p role="alert">{{ tr('连续失败，提醒已停止。请检查补货清单权限。', 'Alerts stopped after repeated failures. Check low stock access.') }}</p>
             <UButton :disabled="busy" @click="update('restart')">{{ tr('重新启动', 'Restart alerts') }}</UButton>
           </div>
+          <div v-else-if="rule.state === 'paused'" class="flex items-center justify-between gap-2">
+            <UBadge color="neutral">{{ tr('提醒已暂停', 'Alerts paused') }}</UBadge>
+            <UButton :disabled="busy" @click="update('resume')">{{ tr('恢复提醒', 'Resume alerts') }}</UButton>
+          </div>
           <p v-else-if="active && rule.retryAt" role="status">
             {{ tr('读取失败，等待重试', 'Read failed. Retrying at') }}
             {{ new Date(Number(rule.retryAt)).toLocaleTimeString() }}
@@ -71,6 +75,9 @@ async function update(target?: 'create' | 'flow' | 'action' | 'restart', decisio
           <div v-else><UBadge :color="active ? 'success' : 'neutral'">
             {{ active ? tr('提醒已启用', 'Alerts active') : tr('提醒未启用', 'Alerts inactive') }}
           </UBadge></div>
+          <UButton v-if="active" class="justify-self-end" variant="outline" :disabled="busy" @click="update('pause')">
+            {{ tr('暂停提醒', 'Pause alerts') }}
+          </UButton>
           <form class="flex items-end gap-3" @submit.prevent="update('flow', 'preview')">
             <label class="control grow">{{ tr('模拟低库存商品数', 'Sample low stock count') }}
               <input v-model.number="count" type="number" min="0" max="2147483647" required />
