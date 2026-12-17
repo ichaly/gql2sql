@@ -532,3 +532,30 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 | serv/internal_store_graphql 17、28、40、78、85、88、132、133、137、144 | 上游内部角色可读受限表并按文本主键写入。项目业务实例无内部根，直接提交均拒绝。另在显式资源上用有类型变量、宿主预置所有者和同一文本主键完成插入、更新、删除，每次严格核对返回列表和数据库内容及数量，不创建内部角色 |
 | serv/discovery_coordination 519、520、530，serv/execute_truncation 30、37、62 | 上游刷新后发现新增 email 和改名列 full_name，满页提示可能截断。TestCompilerSchemaPublication 已验证相同 DDL、独立 SQL、发布和第二实例读取 fullName，自动刷新属于宿主。满页提示复用 [PageInfo](22-compatibility.md#执行结果的页长提示) |
 | serv/metadata 299、319、337、501 | 上游流程增改删同步目录镜像。工作流是宿主数据，沿用[流程发现](22-compatibility.md#工作流目录发现)对照。未把示例目录搜索计成上游脚本执行或源码镜像 |
+
+## 任务、会话和评估工具 {#suite-service-journal}
+
+以下 80 个位置按上游文件和行号列出，Go 文件省略 `_test.go`。同一语句的重复调用和宿主专属行为只记来源。新增证据见[任务日志](../../internal/graphjintest/service_journal_test.go)、[评估](../../internal/graphjintest/agent_eval_test.go)、[远程读取](../../internal/graphjintest/agent_remote_test.go)和[演示业务](../../internal/graphjintest/demo_test.go)。
+
+| 文件及行 | 上游原预期、项目契约与证据 |
+|---|---|
+| cmd/cmd_env 22、29，cmd/eval_author 172，cmd/eval_external 147、190、279、280、340，cmd/eval_pool 28，cmd/eval_serve_wiring 201，serv/eval_score_http 21、36 | 上游将计数用于环境、评分和并发评估。TestAgentEvaluation 严格核对计数列表，未知根 nope 在 SQL 前拒绝。克隆环境、评分与报告属宿主 |
+| cmd/eval_authored_e2e 261 | 上游内联读取文件。项目只发布类型化文本，TestAgentEvaluation 核对 policy-overview.md 和 SLA 内容，只开一次文件，无 SQL |
+| serv/corpus/001.gql 1 | 与 core 语料相同。TestReplay 对照 query_relations 的 SQL，限制 20 ≤ id < 28，价格降序，去重后依次为 27、20，平局保留 20 |
+| serv/outcomes 14、22、23、27、58、192 | 上游按路径与阈值判断任务结果。TestAgentEvaluation 核对总数和已关闭数，计数为零也返回含一行的列表，无选择条件删除被拒绝。JSON 路径、时间和评分由宿主处理 |
+| cmd/demo_failed_write 65、236 | 上游失败后修正付款和工单。TestDemoWorkload 核对未知 paymentReference 和 notes 无 SQL，修正后核对 900001、480000、引用、时间、解决说明和计数从 0 到 1。枚举见 TestAgentValues，修复提示属宿主 |
+| cmd/eval_integration 106、215、274，cmd/training_tasks 55、68 | 上游评估命名读取、无效根、付款权限及训练写入。TestAgentEvaluation 检查命名读取不自动登记、拒绝时无 SQL 和授权结果，训练数据按实际入库行核对 |
+| cmd/eval_integration 411、554，cmd/demo_catalog_evidence 90、148 | 上游检查监听登记、健康路由及目录样本。项目将业务取样与管理目录分离，见 TestAgentCatalog、TestAgentValues、TestAgentRemotePath 和[目录样本](22-compatibility.md#目录样本与加载通知)。CLI 和服务状态属宿主 |
+| cmd/training_tasks 90、94、107、110 | 上游读取最新事件并确认已读。TestAgentPostState 按 createdAt 排序，隔离另一租户更新的事件，验证未读列表从一行变空及已读结果。续读见 TestWatchResume，未隐式追加游标字段 |
+| cmd/eval_reset_race 91、92 | 上游重置运行中的环境。TestCancelDuringSnapshot、TestWatchActive 和 TestWatchReconnect 覆盖取消、停用和重连授权。替换数据库文件由宿主管理 |
+| cmd/mcp_artifacts 78、137 | 上游预览和导入 user_lookup。TestCompilerDocumentVersions 和 TestServicePublishedSelection 以不可变版本验证替换与选择，Git 导入和预览属宿主 |
+| cmd/demo_account_health 135、147、199 | 上游展示账户健康关联。TestDemoEvidence 核对 Meridian Robotics、Avery Chen 和四行顺序 red 4、green 0、yellow 1、red 3，精确检查一次 SQL 和一批加载键。替换加载器数据后得到 blue、Operator Own、9。传输见 TestAccountSources，演示服务启动属宿主 |
+| cmd/cmd_demo 386，cmd/postgres_store 153、357，cmd/start_config 446、590，cmd/sample_data 174 | 上游启动后读取咖啡示例。TestDemoEvidence 对照 SQL 核对客户和三笔订单关联及拒绝路径。启动参数、样本安装由宿主处理 |
+| serv/tasks_verify 18、19、356、365 | 上游校验 Late 任务验证器。项目显式登记命名读取，未登记读取和写入在 SQL 前拒绝，验证器 JSON 解析属宿主 |
+| cmd/postgres_store 183、195、226–229、405、411 | 上游验证共享存储及私有表。TestServiceJournal 重建第二个引擎读取同库持久数据，核对新增前后三行、四行及私有根和 schema 参数被拒绝。未模拟登录与进程重启 |
+| serv/tasks_flow 23、38、44、57 | 上游单对象插入并写 task_id。项目用单元素列表及 task.connect，TestServiceJournal 对照租户内 SQL JOIN，另一租户读取为空，关联不存在和跨租户目标均返回 relation target unavailable |
+| serv/tasks_notices 127、147、152 | 上游提示依赖语句分类。TestServiceJournal 保留目标中的 insert: 文本，暂停写入时两条读取仍合法。提示文字属宿主 |
+| serv/threads_graphql 14、44、80、92、97 | 上游按身份访问会话。TestServiceJournal 核对标题、未读、消息顺序与租户隔离，管理员显式映射到 A。持久消息另见 TestThreads |
+| serv/annotations 104、397、410，serv/feedback 46，serv/skills 17、31 | 上游含批注审核、自己消息的评价和个人或共享技能。TestAgentWrites 覆盖暂停写入与归属，TestServiceJournal 验证任务结果，TestRunReview 覆盖审核。评分、技能发布规则属宿主，不向引擎添加业务根 |
+| serv/upload_storage 39 | 上游为 multipart 存储路径模板，无可执行 GraphQL 操作，交由上传宿主处理 |
+| serv/warehouse_source 146 | 上游依赖环境指定的外部仓库。该仓库方言在三库范围外，不计 SQL 通过 |

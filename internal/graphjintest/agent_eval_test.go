@@ -115,6 +115,40 @@ func TestAgentEvaluation(t *testing.T) {
 				run(docs[line], "accounts", want)
 			}
 		}
+		// Count probes are shared by CLI and service evaluators. Keep the
+		// source positions independent of the SQL result assertions.
+		if cases.documentAt(t, "serv/corpus/001.gql", 1, 1) != cases.documentAt(t, "core/corpus/1", 1, 1) {
+			t.Fatal("product range corpus diverged")
+		}
+		for _, tc := range []struct {
+			path  string
+			count int
+		}{
+			{"cmd/cmd_env", 2}, {"cmd/eval_author", 1}, {"cmd/eval_external", 5},
+			{"cmd/eval_pool", 1}, {"cmd/eval_serve_wiring", 1}, {"serv/eval_score_http", 2},
+		} {
+			for _, doc := range compilerDocuments(t, cases, tc.path+"_test.go", tc.count) {
+				switch {
+				case strings.Contains(doc, "nope"):
+					if msg := rejectDocument(t, db, api, doc); !strings.Contains(msg, "nope") {
+						t.Fatal(msg)
+					}
+				case strings.Contains(doc, "invoices"):
+					run(doc, "invoices", control("SELECT COUNT(id) FROM eval_invoices WHERE tenant='A'", 1, "count_id"))
+				default:
+					run(doc, "accounts", control("SELECT COUNT(id) FROM eval_accounts WHERE tenant='A'", 1, "count_id"))
+				}
+			}
+		}
+		outcomes := compilerDocuments(t, cases, "serv/outcomes_test.go", 6)
+		for _, line := range []int{14, 192} {
+			run(outcomes[line], "orders", control("SELECT COUNT(id) FROM eval_orders WHERE tenant='A'", 1, "count_id"))
+		}
+		run(outcomes[58], "orders", control("SELECT COUNT(id) FROM eval_orders WHERE tenant='A' AND status='closed'", 1, "count_id"))
+		if msg := rejectDocument(t, db, api, outcomes[22]); msg != "update and delete require a selector, insert and upsert forbid one" {
+			t.Fatal(msg)
+		}
+
 		accounts([]int{748, 749}, "COUNT(mrr_cents)", "", "count_mrr_cents")
 		accounts([]int{750}, "COUNT(mrr_cents)", "", "known")
 		accounts([]int{751}, "COUNT(mrr_cents),SUM(mrr_cents)", "", "count_mrr_cents", "sum_mrr_cents")
@@ -225,6 +259,10 @@ func TestAgentEvaluation(t *testing.T) {
 				t.Fatal(doc, string(got), r.Errors, c.statements, opens)
 			}
 		}
+		overview := compilerDocuments(t, cases, "cmd/eval_authored_e2e_test.go", 1)[261]
+		store["policy-overview.md"] = store[key]
+		checkFile(overview, 1, row{"key": "policy-overview.md", "text": "SLA"})
+
 		for _, line := range []int{511, 512} {
 			checkFile(docs[line], 1, row{"data": "U0xB"})
 		}
@@ -308,14 +346,16 @@ func TestAgentEvaluation(t *testing.T) {
 // A successful write alone cannot establish the requested result. Verify the
 // target, collateral rows and rollback using the same transaction as the API.
 func TestAgentPostState(t *testing.T) {
-	compilerDatabases(t, checkedInventory(t), "agent/eval/runner_test.go", 19, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+	cases := checkedInventory(t)
+	training := compilerDocuments(t, cases, "cmd/training_tasks_test.go", 6)
+	compilerDatabases(t, cases, "agent/eval/runner_test.go", 19, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 		type row = map[string]any
 		cfg := engine.Config{NumericScalars: true, StripTablePrefixes: []string{"episode_"}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{Tenant: "A"}, nil }}
 		addAgentTables(t, db, &cfg,
 			agentFixture{"accounts", "id INTEGER PRIMARY KEY,tenant VARCHAR(4),mrr INTEGER", "(1,'A',12),(2,'A',7),(3,'B',90)", "id mrr"},
 			agentFixture{"payments", "id INTEGER PRIMARY KEY,tenant VARCHAR(4),reference VARCHAR(32)", "(2,'B','PAY-EVAL-002')", "id reference"},
 			agentFixture{"gj_watch", "id INTEGER PRIMARY KEY,tenant VARCHAR(4),name VARCHAR(32)", "(2,'B','reference')", "id name"},
-			agentFixture{"gj_watch_event", "id VARCHAR(16) PRIMARY KEY,tenant VARCHAR(4),seen BOOLEAN", "('event','A',false),('other','B',false)", "id seen"},
+			agentFixture{"gj_watch_event", "id VARCHAR(16) PRIMARY KEY,tenant VARCHAR(4),seen BOOLEAN,created_at INTEGER", "('event','A',false,1),('other','B',false,2)", "id seen created_at"},
 		)
 		for i := range cfg.Resources {
 			r := &cfg.Resources[i]
@@ -406,9 +446,17 @@ func TestAgentPostState(t *testing.T) {
 			if err := tx.QueryRow("SELECT name FROM episode_gj_watch WHERE tenant='A' AND id=1").Scan(&name); err != nil || name != "reference" {
 				t.Fatal(err, name)
 			}
+			latest := func(line int, want []row) {
+				t.Helper()
+				q := strings.NewReplacer("gj_watch_event", "gjWatchEvent", "created_at", "createdAt", "order_by", "orderBy").Replace(training[line])
+				checkListResult(t, tx, api, training[line], q, nil, row{"gjWatchEvent": want})
+			}
+			latest(90, []row{{"seen": false}})
 			read(tx, 336, "gjWatchEvent", row{"seen": false})
 			write(tx, 377, "gjWatchEvent", "event")
 			read(tx, 338, "gjWatchEvent", row{"seen": true})
+			latest(90, []row{})
+			latest(94, []row{{"seen": true}})
 			var n int
 			if err := tx.QueryRow("SELECT COUNT(*) FROM episode_gj_watch_event WHERE (id='event' AND tenant='A' AND seen) OR (id='other' AND tenant='B' AND NOT seen)").Scan(&n); err != nil || n != 2 {
 				t.Fatal(err, n)

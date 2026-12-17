@@ -15,6 +15,9 @@ import (
 // mutation roots must fail before SQL, even when the caller can write.
 func TestDemoWorkload(t *testing.T) {
 	cases := checkedInventory(t)
+	failed := compilerDocuments(t, cases, "cmd/demo_failed_write_test.go", 2)
+	integration := compilerDocuments(t, cases, "cmd/eval_integration_test.go", 5)
+	training := compilerDocuments(t, cases, "cmd/training_tasks_test.go", 6)
 	h := compilerDocuments(t, cases, "cmd/demo_hasura_mutation_test.go", 5)
 	compilerDatabases(t, cases, "cmd/demo_sqlite_locking_test.go", 7, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 		type row = map[string]any
@@ -23,10 +26,11 @@ func TestDemoWorkload(t *testing.T) {
 		const fk = ",FOREIGN KEY(account_id) REFERENCES demo_accounts(id)"
 		addAgentTables(t, db, &cfg,
 			agentFixture{"accounts", head + "name VARCHAR(8),plan VARCHAR(8),mrr_cents INTEGER", "(1,'A','Oak','pro',50),(2,'A','Ash','free',10),(3,'B','Fir','pro',90)", "id name plan mrr_cents"},
-			agentFixture{"support_tickets", head + "account_id INTEGER,subject VARCHAR(8),status VARCHAR(12),severity INTEGER,resolution_note VARCHAR(16)" + fk, "(1,'A',1,'sync','open',1,NULL),(2,'A',1,'bill','closed',2,NULL),(3,'A',1,'read','open',3,NULL),(4,'A',1,'send','open',4,NULL),(5,'B',1,'hidden','open',5,NULL)", "id account_id subject status severity resolution_note"},
+			agentFixture{"support_tickets", head + "account_id INTEGER,subject VARCHAR(8),status VARCHAR(12),severity INTEGER,resolved_at VARCHAR(24),resolution_note VARCHAR(48)" + fk, "(1,'A',1,'sync','open',1,NULL,NULL),(2,'A',1,'bill','closed',2,NULL,NULL),(3,'A',1,'read','open',3,NULL,NULL),(4,'A',1,'send','open',4,NULL,NULL),(5,'B',1,'hidden','open',5,NULL,NULL)", "id account_id subject status severity resolved_at resolution_note"},
 			agentFixture{"usage_events", head + "account_id INTEGER,kind VARCHAR(8),quantity INTEGER" + fk, "(1,'A',1,'add',2),(2,'A',3,'edit',5),(3,'B',1,'hide',8)", "id account_id kind quantity"},
 			agentFixture{"invoices", head + "status VARCHAR(8),amount_cents INTEGER,attempts INTEGER", "(1,'A','failed',20,0),(2,'A','paid',30,0),(3,'B','failed',90,0)", "id status amount_cents attempts"},
 			agentFixture{"subscriptions", head + "status VARCHAR(8),mrr_cents INTEGER", "(1,'A','active',10),(2,'A','active',20),(3,'B','active',90),(4,'A','paused',40)", "id status mrr_cents"},
+			agentFixture{"users", head + "account_id INTEGER,name VARCHAR(32),email VARCHAR(64),role VARCHAR(16),last_login_at VARCHAR(24)", "(1,'B',3,'Other','other@example.com','admin',NULL)", "id account_id name email role last_login_at"},
 			agentFixture{"payments", head + "invoice_id INTEGER,amount_cents INTEGER,reference VARCHAR(16),recorded_at VARCHAR(24)", "(1,'B',1,100,'base',NULL)", "id invoice_id amount_cents reference recorded_at"},
 		)
 		for i := range cfg.Resources {
@@ -37,10 +41,10 @@ func TestDemoWorkload(t *testing.T) {
 				r.Writable = []string{"attempts"}
 			case "demo_subscriptions":
 				r.Sums = []string{"mrr_cents"}
-			case "demo_payments":
+			case "demo_payments", "demo_users":
 				r.Writable = r.Fields[1:]
 			case "demo_support_tickets":
-				r.Writable = []string{"resolution_note", "status"}
+				r.Writable = []string{"resolution_note", "resolved_at", "status"}
 				fallthrough
 			case "demo_usage_events":
 				r.Relations = map[string]string{"accounts": "account_id"}
@@ -119,5 +123,49 @@ func TestDemoWorkload(t *testing.T) {
  (SELECT COUNT(*) FROM demo_payments WHERE tenant='A' AND id=990901 AND invoice_id=1 AND amount_cents=4242 AND reference='HASURA-1' AND recorded_at='2027-01-15T12:00:00Z')`).Scan(&n); err != nil || n != 9 {
 			t.Fatal(err, n)
 		}
+		if msg := rejectDocument(t, db, api, integration[215]); !strings.Contains(msg, "definitely_missing") {
+			t.Fatal(msg)
+		}
+		read(integration[106], "subscriptions", sqlRows("SELECT id FROM demo_subscriptions WHERE tenant='A' ORDER BY id LIMIT 1", 1, "id"))
+		if registered, err := api.RegisteredDocuments(); err != nil || len(registered) != 0 {
+			t.Fatal(err, registered)
+		}
+		for _, tc := range []struct {
+			doc, root string
+			id        int
+		}{
+			{integration[274], "payments", 990123}, {training[55], "payments", 990021}, {training[68], "users", 990031},
+		} {
+			q, err := schema.explicit(tc.doc, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(q, tc.root, []row{{"id": tc.id}})
+		}
+		if err := db.QueryRow(`SELECT
+(SELECT COUNT(*) FROM demo_payments WHERE tenant='A' AND
+ ((id=990123 AND invoice_id=1 AND amount_cents=123 AND reference='ROLE-CHECK' AND recorded_at='2027-01-15T12:00:00Z') OR
+ (id=990021 AND invoice_id=2 AND amount_cents=25000 AND reference='TRAIN-WATCH-021' AND recorded_at='2027-01-20T09:30:00Z')))+
+(SELECT COUNT(*) FROM demo_users WHERE tenant='A' AND id=990031 AND account_id=2 AND name='Priya Natarajan' AND email='priya.natarajan@example.com' AND role='admin' AND last_login_at='2027-01-18T08:00:00Z')`).Scan(&n); err != nil || n != 3 {
+			t.Fatal(err, n)
+		}
+		for _, tc := range []struct{ doc, field string }{
+			{`mutation{payments(insert:{id:900001,paymentReference:"DEEPORG-PAY-001",invoiceId:1,amountCents:480000,paidAt:"2027-01-15T12:00:00Z"}){id}}`, "paymentReference"},
+			{`mutation{supportTickets(id:1,update:{status:"resolved",notes:"The 2.4.1 hotfix fixed it."}){id status}}`, "notes"},
+		} {
+			if msg := rejectDocument(t, db, api, tc.doc); !strings.Contains(msg, tc.field) {
+				t.Fatal(msg)
+			}
+		}
+		verify := func() {
+			read(failed[65], "payments", sqlRows("SELECT COUNT(id) FROM demo_payments WHERE tenant='A' AND id=900001 AND reference='DEEPORG-PAY-001' AND recorded_at='2027-01-15T12:00:00Z'", 1, "count_id"))
+			read(failed[236], "support_tickets", sqlRows("SELECT COUNT(id) FROM demo_support_tickets WHERE tenant='A' AND id=1 AND status='resolved' AND resolution_note LIKE '%2.4.1%'", 1, "count_id"))
+		}
+		verify()
+		write(`mutation{payments(insert:{id:900001,invoiceId:1,amountCents:480000,reference:"DEEPORG-PAY-001",recordedAt:"2027-01-15T12:00:00Z"}){id}}`, "payments", []row{{"id": 900001}})
+		write(`mutation{supportTickets(id:1,update:{status:"resolved",resolvedAt:"2027-01-15T12:00:00Z",resolutionNote:"The 2.4.1 hotfix fixed it."}){id}}`, "supportTickets", []row{{"id": 1}})
+		verify()
+		exampleRows(t, db, "id", "demo_payments r WHERE tenant='A' AND id=900001 AND invoice_id=1 AND amount_cents=480000", 1)
+		exampleRows(t, db, "id", "demo_support_tickets r WHERE tenant='A' AND id=1 AND resolved_at='2027-01-15T12:00:00Z' AND resolution_note='The 2.4.1 hotfix fixed it.'", 1)
 	})
 }
