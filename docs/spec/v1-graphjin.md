@@ -270,3 +270,29 @@
 另三个 SQL 声明无同名 integration 位置。UnrestrictedBypassesImplicitTemporal 在 review-fixture 的 analytics_mode_partition_test.go 96，PerDBOverride 检查数据库覆盖和继承配置，两项均有三库 partitions 项目证据。TestIntrospection 检查生成文件非空，原夹具只记 PostgreSQL，项目标准自省另验。共 191 + 4 + 4 + 3 = 202 个 SQL 声明。
 
 从 coverage.tsv 仅取 scope 为 sql 且对应数据库 explicit 非 not-applicable 的数据库、函数对。与 project.tsv 的 passed 键集严格相等，526 行无重复，双向差集为空。上游 skipped 仍要求项目证据。另 130 个 inventory 声明按[独立验收入口](#graphjin-独立验收入口)核对，不能用此连接推断其通过。
+
+## 经营分析示例 {#dashboard-examples}
+
+固定版本 examples 下有 33 个 other-suite 位置。本批核对 17 份业务文档与 7 份宿主文档。以下文件均在各自 queries 目录中。
+
+[TestReplay 的 dashboard_examples](../../internal/graphjintest/examples_test.go) 读取原始 .graphql 文件，使用真实自省结果解析公开字段。按项目约定将 order_by 和下划线字段转换为小驼峰，必要时用 GraphQL 别名保留原文响应键。三个数据库分别在九张小表上验证两个租户，包含空值、零用量和小数平均值。日期以整数表示先后，本组不验证时区或日期序列化。
+
+| 来源 | 上游预期与项目验证 |
+| --- | --- |
+| saas-ops 的 active_account_mrr、active_subscription_mrr、active_subscription_seats | 过滤 active，分别核对账户月收入、订阅月收入与席位总数，区分账户和订阅口径 |
+| churn_risk_account_count、failed_invoice_amount、failed_invoice_count | 只统计流失风险账户和失败发票，金额、数量分别与 SQL 聚合对照 |
+| open_critical_ticket_count、open_ticket_count、recent_usage_quantity、subscription_seat_average | 区分严重且未关单与所有未关单，核对用量总和与全部可见订阅的平均席位 |
+| churn_risk_context、mrr_summary_context、ticket_sla_context | 每份三个列表，独立 SQL 分别查出 2/2/2、2/3/3、2/3/2 行。逐字段按顺序核对，包括缺失的最后活动时间 |
+| contoso 的 open_stores_count、recent_orders_summary、store_sales_summary、top_selling_products | 使用 store_key 和 order_key 等主键。分别核对营业门店数、订单日期倒序及空交付日、门店主键升序、销量前五。跨租户最高销量不可见，同租户第六名也不能进入结果 |
+
+每份业务文档成功时只执行一条数据 SQL。每次只拒绝一个根字段，轮流覆盖全部根字段，严格要求单个 access denied 错误、无数据、零条数据 SQL。正常查询后在同一引擎实例执行拒绝检查。
+
+coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别说明排除理由，未将其记为项目 SQL 查询通过。
+
+| 文档 | 排除范围和已有参照 |
+| --- | --- |
+| CatalogExplorer、DashboardCatalog | gj_catalog 的内部对象类别和系统能力清单属于上游控制台。项目管理目录按已授权工作区展示资源，见 TestCatalogSearch、TestWorkspaceVersions |
+| CodeInsight | gj_code 提供宿主源码索引，业务数据库不发布源码。独立索引和变更监听见 TestLiveCodeIndex |
+| ConfigViewer | gj_config 返回上游活动配置与文件路径。项目由控制台管理版本和预览，不把宿主配置文件映射到业务表，见 TestWorkspaceVersions |
+| DashboardSecurity、SecurityAudit | gj_security 的摘要、发现项和安全报告绑定上游诊断模型。项目直接验证策略和撤权行为，不提供该诊断数据表 |
+| RuntimeDashboard | gj_runtime 的节点、存储与进程阶段取决于上游服务部署。引擎由宿主嵌入，不负责该运行时清单 |
