@@ -838,3 +838,81 @@ paths:
 		}
 	})
 }
+
+// The host publishes a new schema generation when attaching or detaching
+// a source. A retained local resource must work through the same pool.
+func TestServiceSourcePublication(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "serv/config_preview_drift_test.go", 2, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		const spec = `
+openapi: 3.0.3
+info: {title: Forum, version: '1'}
+paths:
+  /latest:
+    get:
+      operationId: latest
+      responses:
+        '200':
+          description: Posts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: {type: string}
+                    title: {type: string}
+`
+		var calls atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Method != "GET" || r.URL.RequestURI() != "/latest" {
+				t.Error(r.Method, r.URL.RequestURI())
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `[{"id":"1","title":"Hello"}]`)
+		}))
+		defer srv.Close()
+		source := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"latest": {Name: "forumLatest"}}, Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil }}
+		cfg := exampleConfig("published_")
+		addAgentTables(t, db, &cfg, agentFixture{"logs", "id INTEGER PRIMARY KEY,tenant VARCHAR(2)", "(1,'A'),(2,'B')", "id"})
+		local := map[string]any{"logs": compilerRows(t, db)("SELECT id FROM published_logs WHERE tenant='A'", 1, "id")}
+		for _, enabled := range []bool{true, false} {
+			view := cfg
+			if enabled {
+				view.Extensions = []engine.Extension{source.Register}
+			}
+			api := exampleEngine(t, db, d, view)
+			defer api.Retire()
+			schema, err := discover(t.Context(), api)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := findField(schema["Query"].Fields, "forumLatest"); ok != enabled {
+				t.Fatal(enabled)
+			}
+			checkListResult(t, db, api, "local", "{logs{id}}", nil, local)
+			if enabled {
+				q, err := schema.explicit(docs[152], nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := &queryCounter{Runner: db}
+				r := api.ExecuteOn(t.Context(), c, q, "", nil)
+				got, err := json.Marshal(r.Data)
+				if err != nil || len(r.Errors) != 0 || c.statements != 0 || string(got) != `{"forum_latest":[{"id":"1","title":"Hello"}]}` {
+					t.Fatal(err, r.Errors, c.statements, string(got))
+				}
+			} else {
+				for _, line := range []int{152, 162} {
+					if msg := rejectDocument(t, db, api, strings.Replace(docs[line], "forum_latest", "forumLatest", 1)); !strings.Contains(msg, "forumLatest") {
+						t.Fatal(msg)
+					}
+				}
+			}
+			if calls.Load() != 1 {
+				t.Fatal(enabled, calls.Load())
+			}
+		}
+	})
+}

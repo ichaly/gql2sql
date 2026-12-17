@@ -485,3 +485,25 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 | serv/artifacts 21、70、112、200、223 | 上游初始化文件、隔离用户保存项、锁定类别禁止写删。项目用独立文档集隔离，运行期无增删文档的业务根。类别锁和存储迁移属于宿主 |
 | serv/config_saved_queries 15、16、22、41、47 | 上游修剪正文、拒绝非法路径、写入和移除文件。项目只登记完整文档，不接收文件路径，按[版本](22-compatibility.md#注册文档版本)替换，文件更新协议不适用 |
 | serv/revision_signal 19、30、38、49、83、256、265 | 上游内部修订信号不对公众或管理员开放，私有读取可越过默认页长，漏通知时扫描存储。项目没有该内部表、角色或目录根，宿主按已发布版本换代，直接改底层存储且未发布不保证生效。未将宿主扫描计作订阅通过 |
+
+## 服务端权限和配置发布 {#suite-service-roles}
+
+以下 78 个位置沿用固定上游行号，省略 `_test.go`。同一文档的不同调用分别列入。三库执行见[角色与首次启动](../../internal/graphjintest/service_roles_test.go)、[外部源上下线](../../internal/graphjintest/remote_test.go)、[数据源权限](../../internal/graphjintest/source_access_test.go)和[工作区版本](../../admin/workspace_test.go)。涉及身份的测试直接注入宿主确认的身份，不计作上游登录协议验证。
+
+| 文件及行 | 上游原预期、项目契约与依据 |
+|---|---|
+| cmd/agentic_roles 139、157、179、182、188 | 上游按地区限制销售、按本人邮箱限制代表、对销售隐藏工资表和目录项。TestServiceRoleScopes 用两份公开 schema，销售见 1、3，合计 400，代表见 2、4 且叠加 EMEA 后为空，管理员见 1–4。检查工资查询、不可见根的自省和零 SQL 拒绝。上游代理目录由实例自省替代 |
+| cmd/agentic_roles 423、425、426 | 上游将企业账户过滤传给两张子表，显式放开后发票总额变为 700，订阅表隐藏。项目按[已登记关联](../policy.md)启用 Inherit。按独立 JOIN 和子查询核对发票 1、3 及账户计划、两行合计 400、订阅表一行。取消发票继承仍保留租户条件，核对三行合计 700。隐藏的订阅表统计零 SQL 拒绝 |
+| cmd/agentic_access 83、84、93、230、231 | 上游切换订单可见性，客户表保留，隐藏表与不存在的表同样不可读。项目用实例控制发布范围，在两份真实自省中检查根，对照有权订单及两份客户查询，隐藏订单和不存在的 nosuch 均按标准校验拒绝。TestHiddenSourceTables 另验证隐藏与物理缺失。代理目录和访问设置页面由宿主负责 |
+| cmd/agentic_access 149，cmd/agentic_roles 196、200 | 上游调整表和角色后保留任务。任务是代理服务的内部数据，不在引擎中建表或增加 gj_task |
+| cmd/agentic_accounts 90、271，cmd/agentic_first_boot 67、87、110 | 上游匿名读失败，成员和管理员可读，初始禁止写。TestServiceFirstBoot 对照两行有序结果，同一正文切回匿名零 SQL 拒绝。只读实例即使配置了可写列也要拒绝插入，核对错误全文、空数据、零 SQL 和库内总数 |
+| cmd/agentic_accounts 62、162、281，cmd/agentic_first_boot 63、94，serv/auth_store 530 | 上游限制配置和目录访问，禁止读取会话表。项目业务实例不挂管理接口，六份原文对应的根均不出现在自省中，提交时校验失败且零 SQL。管理权限由工作区 Identify 独立检查。账号邀请、密码登录和上游私有会话表不移入引擎 |
+| serv/source_mode_http 41、135、211、267、268、274、300 | 上游按账户过滤，缺少身份不能用参数补齐，首角色与管理员并集行数分别为 2 和 3。宿主决定生效范围，项目交替执行相同文档验证 2、3、2。成员 1 与支持人员 2、3 合并后仍需满足账户条件，逐行对照 1 → 1、3 → 1。受限实例没有 accountId，显式查询报错。TestSourceModeGrants 另验列范围。角色选择与令牌验证属于宿主 |
+| serv/source_mode_http 65、81、132、139、210、464，serv/security_roots_access 41、51、78 | 上游按角色开放目录、安全摘要和配置，记录脱敏拒绝事件，支持配置覆盖。项目业务实例无这些系统根。管理端权限与业务端独立，见[控制面](#surface-control)。上游运行时事件格式、根级别开关与安全报告不适用 |
+| serv/agent_config_guard 67、169、226、332、354、369、384、538、614、638、651、661 | 上游拒绝普通用户提议配置、过滤目录和错误提示、隐藏敏感字段。项目不提供代理提案或管理根提示，业务自省只描述所选实例。宿主使用授权后的工作区，凭据留在宿主，见[配置](../config-storage.md)。不使用访问策略替代 schema 隐藏 |
+| serv/agent_config_guard 695、784、815 | 上游执行系统根示例、提示拆分混合请求、只展示新增检查结果。项目按已发布 schema 组合查询，TestWorkspaceComposition 验证组合查询和混合突变拒绝。代理诊断文案与规则扫描差异不适用 |
+| serv/config_preview_drift 152、162 | 上游添加远程操作取得 Hello，移除后不可查询，其他连接仍在。TestServiceSourcePublication 通过 OpenAPI 扩展发布 forumLatest 并在新一代移除。三库各验证一次 HTTPS、远端查询不执行本地 SQL、完整列表、下线后两份查询均不发请求。原连接的本地查询两次均一条 SQL。由宿主重建实例，不复刻上游源补丁协议 |
+| serv/store_config_apply 125、132、150、158，cmd/agentic_connect 203 | 上游在业务只读时另存配置，拒绝过期写入并在重启后保留连接。项目用独立版本存储，预览绑定配置和目录，发布校验版本。TestWorkspaceVersions 覆盖三库和文件，TestWorkspaceRecovery 验证恢复，TestCompilerSchemaPublication 核对第二工作区。上游连接向导、局部补丁序列化不适用 |
+| serv/config_mutation_deadline 14–18、52，serv/config 56 | 上游识别配置突变以延长时限，并解析来源授权过滤文本。项目沿用调用方 context，无按根改时限的分支。宿主用类型化 IDSet 表达允许集合，TestServiceRoleScopes 核对交集，无独立过滤字符串配置语言 |
+| serv/agent_profiles 126，serv/agent_selection 60、98，serv/service_identity 31、64 | 上游按账号隔离代理资料、过滤代理索引、限制服务身份委派。资料、代理索引和代用户运行属于宿主。项目登记文档按宿主显式选集隔离，见[服务端登记文档](#suite-service-docs)，不从文档推断服务身份 |
+| serv/routes_security 42 | 上游在受保护的 OpenAPI 文档路由预置 listUsers。项目 OpenAPI 扩展消费远端规范，不提供该路由。入口认证由宿主负责，不计为扩展操作通过 |
