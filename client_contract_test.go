@@ -1,0 +1,98 @@
+//go:build graphql_client
+
+package gql2sql_test
+
+import (
+	"context"
+	"database/sql"
+	"net/http"
+	"net/http/httptest"
+	osExec "os/exec"
+	"strconv"
+	"testing"
+	"time"
+
+	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/dialect/sqlite/extended"
+)
+
+// Use an independent client over HTTP, including the actual subscription transport.
+func TestGraphQLClient(t *testing.T) {
+	testDatabases(t, checkGraphQLClient)
+	t.Run("extended", func(t *testing.T) {
+		db := database(t, extended.Driver, ":memory:")
+		db.SetMaxOpenConns(1)
+		checkGraphQLClient(t, db, extended.Dialect{})
+	})
+}
+
+func checkGraphQLClient(t *testing.T, db *sql.DB, d catalog.Dialect) {
+	exec(t, db, "CREATE TABLE client_categories(id VARCHAR(16) PRIMARY KEY,tenant VARCHAR(4) NOT NULL,title VARCHAR(64) NOT NULL)")
+	t.Cleanup(func() { exec(t, db, "DROP TABLE client_categories") })
+	exec(t, db, "CREATE TABLE client_order_items(id VARCHAR(16) PRIMARY KEY,tenant VARCHAR(4) NOT NULL,category_id VARCHAR(16),unit_price SMALLINT NOT NULL,internal_note VARCHAR(64), FOREIGN KEY(category_id) REFERENCES client_categories(id))")
+	t.Cleanup(func() { exec(t, db, "DROP TABLE client_order_items") })
+	exec(t, db, "INSERT INTO client_categories VALUES ('a','A','Office'),('b','B','Other')")
+	exec(t, db, "INSERT INTO client_order_items VALUES ('x','A','a',5,'private'),('y','A',NULL,9,NULL),('z','B','b',3,NULL)")
+	cfg := engine.Config{
+		Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+			g, err := policy(ctx, a)
+			if g.Tenant == "B" && a.Action == "update" {
+				return engine.Grant{}, engine.ErrFieldDenied
+			}
+			return g, err
+		},
+		Refresh: 25 * time.Millisecond, DefaultLimit: 12, StripTablePrefixes: []string{"client_"},
+		Resources: []engine.Resource{
+			{Table: "client_categories", Tenant: "tenant", Fields: []string{"id", "title"}},
+			{Table: "client_order_items", Tenant: "tenant", Fields: []string{"id", "category_id", "unit_price"}, Writable: []string{"category_id", "unit_price"}, Relations: map[string]string{"category": "category_id"}, Delete: true, Sums: []string{"unit_price"}},
+		},
+	}
+	api := setup(t, db, d, &cfg)
+	defer api.Retire()
+	locked, err := api.WithDocuments([]string{"query List { orderItems(orderBy:{id:asc}) { id } }"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locked.Retire()
+	cfg.ReadOnly = true
+	read := setup(t, db, d, &cfg)
+	defer read.Retire()
+	endpoints := map[string]*engine.Engine{"/graphql": api, "/read": read, "/locked": locked}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenant := r.Header.Get("X-Tenant")
+		e := endpoints[r.URL.Path]
+		if e == nil || tenant != "A" && tenant != "B" {
+			http.NotFound(w, r)
+			return
+		}
+		e.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identity{}, tenant)))
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, regex := d.(catalog.Regexp)
+	_, stats := d.(catalog.Statistics)
+	var squares float64
+	if err := db.QueryRow(`SELECT SUM((unit_price-m)*(unit_price-m)) FROM client_order_items
+ CROSS JOIN (SELECT AVG(unit_price) AS m FROM client_order_items WHERE tenant='A') means
+ WHERE tenant='A'`).Scan(&squares); err != nil || squares != 8 {
+		t.Fatal(err, squares)
+	}
+	output, err := osExec.CommandContext(ctx, "node", "cms/tests/engine.mjs", srv.URL, strconv.FormatBool(regex), strconv.FormatBool(stats), strconv.FormatFloat(squares, 'g', -1, 64)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("graphql client: %v\n%s", err, output)
+	}
+	t.Log(string(output))
+	// The failed second root must roll back the first, and neither tenant nor
+	// the private column may change during the authorized writes.
+	var total, matched int
+	err = db.QueryRow(`SELECT COUNT(*), COUNT(CASE WHEN
+   (id='x' AND tenant='A' AND category_id='a' AND unit_price=7 AND internal_note='private') OR
+   (id='y' AND tenant='A' AND category_id IS NULL AND unit_price=9 AND internal_note IS NULL) OR
+   (id='z' AND tenant='B' AND category_id='b' AND unit_price=3 AND internal_note IS NULL)
+   THEN 1 END) FROM client_order_items`).Scan(&total, &matched)
+	if err != nil || total != 3 || matched != 3 {
+		t.Fatal(total, matched, err)
+	}
+}

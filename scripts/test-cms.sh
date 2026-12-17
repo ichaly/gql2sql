@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../cms"
 pnpm install --frozen-lockfile
 pnpm build
 node --test tests/search.mjs tests/contract.mjs
+(cd .. && go test -tags graphql_client -race -count=1 -run "^TestGraphQLClient$" .)
 pnpm exec playwright install chromium
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
