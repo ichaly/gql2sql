@@ -1262,11 +1262,21 @@ func (my clientSchema) columnMeasure(row string, f *ast.Field) {
 	default:
 		return
 	}
-	column, ok := f.Arguments[0].Value.(*ast.EnumValue)
-	if !ok {
+	var column string
+	switch v := f.Arguments[0].Value.(type) {
+	case *ast.EnumValue:
+		column = v.Value
+	case *ast.StringValue:
+		// A literal must name a real public column. Never normalize arbitrary text into a metric.
+		field, ok := findField(my[row].Fields, strcase.ToCamel(v.Value))
+		if !ok || v.Value != field.Name && v.Value != strcase.ToSnake(field.Name) {
+			return
+		}
+		column = field.Name
+	default:
 		return
 	}
-	metric, ok := findField(my[row].Fields, strcase.ToCamel(f.Name.Value+"_"+column.Value))
+	metric, ok := findField(my[row].Fields, strcase.ToCamel(f.Name.Value+"_"+column))
 	if !ok {
 		return
 	}

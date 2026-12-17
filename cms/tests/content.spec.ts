@@ -3081,6 +3081,32 @@ test('持久化仪表盘聚合复用授权字段与单次请求', async ({ page:
   await inventory.getByRole('button', { name: '编辑面板' }).click()
   await expect(indicator).toHaveValue('countDistinctCategoryId')
   const stockRows = "from app_products where tenant_id='A'"
+  const uncategorized = await graphql(
+    p,
+    env.CMS_EDITOR_TOKEN!,
+    'mutation{products(insert:{name:"未分类计数样品",price:0}){id categoryId}}',
+  )
+  expect(uncategorized.data.products).toEqual([{ id: expect.anything(), categoryId: null }])
+  const [rows, known, unique] = sql(
+    `select count(*), count(category_id), count(distinct category_id) ${stockRows}`,
+  ).split('|')
+  expect(Number(rows)).toBeGreaterThan(Number(known))
+  expect(Number(known)).toBeGreaterThan(Number(unique))
+  for (const [metric, label, expected] of [
+    ['countRows', '记录数', rows],
+    ['countCategoryId', '非空数', known],
+    ['countDistinctCategoryId', '去重计数', unique],
+  ]) {
+    await indicator.selectOption(metric)
+    await button(p, '保存').click()
+    await expect(inventory.locator('strong')).toHaveText(expected)
+    await expect(inventory.locator('small')).toHaveText(label)
+    await inventory.getByRole('button', { name: '编辑面板' }).click()
+    await expect(indicator).toHaveValue(metric)
+  }
+  const [{ id }] = uncategorized.data.products
+  const removed = await graphql(p, env.CMS_EDITOR_TOKEN!, `mutation{products(id:${id},delete:true){id}}`)
+  expect(removed.data.products).toEqual([{ id }])
   expect(validate(schema, parse(conditionalValue))).toEqual([])
   const priced = await graphql(p, env.CMS_EDITOR_TOKEN!, conditionalValue)
   expect(priced.errors).toBeFalsy()
@@ -9103,6 +9129,7 @@ test('时间序列按月汇总评论并恢复面板', async ({ page: p }) => {
     '2024-02-01 00:00:00',
     '2024-02-29 23:59:59',
     '2024-03-01 00:00:00',
+    '2024-04-01 00:00:00',
     '2025-01-01 00:00:00',
   ]
   sql(
@@ -9124,17 +9151,64 @@ test('时间序列按月汇总评论并恢复面板', async ({ page: p }) => {
     await expect(
       chart.locator('circle title').filter({ hasText: /2024-02|2024-03|2025-01/ }),
     ).toHaveCount(3)
-    await expect(chart.locator('line')).toHaveCount(1)
+    const curves = chart.locator('path[fill="none"]')
+    const area = chart.locator('path[fill]:not([fill="none"])')
+    await expect(curves).toHaveCount(1)
+    await expect(curves).toHaveAttribute('d', /C/)
+    await expect(area).toHaveAttribute('fill', /^url\(#/)
+    await expect(chart.locator('text')).toHaveCount(2)
+    await expect(p.locator('figcaption')).toHaveText(/2024-02/)
+    const points = chart.locator('circle title')
+    const before = await points.allTextContents()
+    expect(before).toContain('2024-04 · 1')
     const lines = p.locator('div.line').filter({ hasText: /2024-02|2025-01/ })
     const n = sql(
       "select count(*) from app_comments where tenant_id='A' and created_at>='2024-02-01' and created_at<'2024-03-01'",
     )
     await expect(lines.locator('span')).toHaveText(['2024-02', '2025-01'])
     await expect(lines.locator('strong')).toHaveText([n, '1'])
+    await button(p, '编辑面板').click()
+    await p.getByLabel('曲线类型').selectOption('stepline')
+    await p.getByLabel('区域填充').selectOption('solid')
+    await p.getByRole('checkbox', { name: '显示横轴' }).click()
+    await p.getByRole('checkbox', { name: '显示纵轴' }).click()
+    await button(p, '保存').click()
+    await expect(area).toHaveAttribute('fill', 'currentColor')
+    expect(JSON.parse(sql("select criteria from app_panels where title='月度评论'")).chart).toEqual({
+      curveType: 'stepline',
+      fillType: 'solid',
+      showXAxis: false,
+      showYAxis: false,
+    })
     await p.reload()
     await p.getByRole('link', { name: '仪表盘' }).click()
     await p.getByLabel('选择仪表盘').selectOption({ label: '评论趋势' })
     await expect(lines.locator('strong')).toHaveText([n, '1'])
+    await expect(points).toHaveText(before)
+    await expect(chart.locator('text')).toHaveCount(0)
+    await expect(p.locator('figcaption')).toHaveCount(0)
+    await expect(curves).toHaveCount(1)
+    expect((await curves.getAttribute('d'))!.match(/L/g)).toHaveLength(4)
+    await button(p, 'English').click()
+    await button(p, 'Edit panel').click()
+    await expect(p.getByLabel('Curve type')).toHaveValue('stepline')
+    await expect(p.getByLabel('Area fill')).toHaveValue('solid')
+    await p.getByLabel('Curve type').selectOption('straight')
+    await p.getByLabel('Area fill').selectOption('disabled')
+    await p.getByRole('checkbox', { name: 'Show X axis' }).click()
+    await p.getByRole('checkbox', { name: 'Show Y axis' }).click()
+    await button(p, 'Save').click()
+    await button(p, '简体中文').click()
+    await expect(chart.locator('text')).toHaveCount(2)
+    await expect(area).toHaveCount(0)
+    await expect(curves).toHaveCount(1)
+    expect((await curves.getAttribute('d'))!.match(/L/g)).toHaveLength(2)
+    await expect(points).toHaveText(before)
+    await button(p, '编辑面板').click()
+    await p.getByLabel('分组').selectOption('')
+    await button(p, '保存').click()
+    await expect(chart).toHaveCount(0)
+    expect(sql("select count(*) from app_panels where title='月度评论' and criteria is null")).toBe('1')
     await button(p, '删除仪表盘').click()
     await button(p, '确认删除').click()
     await expect(button(p, '添加面板')).toHaveCount(0)

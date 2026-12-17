@@ -32,7 +32,7 @@ import {
 import RelationInput from './RelationInput.vue'
 import PanelGrid from './PanelGrid.vue'
 import { periodIndex, periodLabel } from './period'
-import TimeSeries from './TimeSeries.vue'
+import TimeSeries, { chartDefaults } from './TimeSeries.vue'
 import FilterRules from './FilterRules.vue'
 import { display, label, message, tr } from './locale'
 const { boards, panels, collections } = defineProps<{
@@ -40,6 +40,7 @@ const { boards, panels, collections } = defineProps<{
   panels: Collection
   collections: Collection[]
 }>()
+const chart = ref({ ...chartDefaults })
 const parent = panels.fields.find((f) => f.control === 'dashboard')!
 const audience = boards.fields.find((f) => f.control === 'dashboardAudience')
 const destination = ref('')
@@ -148,6 +149,7 @@ function dateBounds({ start, end, days, zone = 'UTC' }: Row) {
 }
 const emptyFilter = () => ({ filters: [], combine: 'and' })
 function resetMetric() {
+  chart.value = { ...chartDefaults }
   form.value.criteria = emptyFilter()
   Object.assign(form.value, { metric: 'countRows', dimension: '' })
   factors.value = ['', '']
@@ -314,6 +316,7 @@ async function load(refresh = false) {
           !where &&
           !ranged &&
           !p.criteria.zone &&
+          !(field?.unit && p.criteria.chart) &&
           !(p.criteria.fill === true && canFill(p.metric, p.dimension))
         )
           continue
@@ -647,6 +650,7 @@ function open(kind: 'board' | 'panel' | 'copy', row?: Row, remove = false) {
   action.value = kind
   entry.value = kind === 'copy' ? undefined : row
   deleting.value = remove
+  chart.value = { ...chartDefaults, ...row?.criteria?.chart }
   const [metric, ...pair] = (row?.metric ?? 'countRows').split(':')
   factors.value = pair.length === 2 ? pair : ['', '']
   form.value =
@@ -703,6 +707,10 @@ async function save() {
           error.value = tr('请重新选择分组。', 'Choose a valid group.')
           return
         }
+        if (patch.dimension?.includes(':') && Object.entries(chartDefaults).some(
+          ([key, value]) => chart.value[key as keyof typeof chartDefaults] !== value,
+        )) patch.criteria.chart = { ...chart.value }
+        else delete patch.criteria.chart
         if (!canFill(patch.metric, patch.dimension) || !patch.criteria.fill)
           delete patch.criteria.fill
         if (!patch.dimension?.includes(':') || !patch.criteria.days) delete patch.criteria.days
@@ -719,6 +727,7 @@ async function save() {
         }
         if (
           !patch.criteria.filters.length &&
+          !patch.criteria.chart &&
           !patch.criteria.fill &&
           !patch.criteria.start &&
           !patch.criteria.end &&
@@ -865,6 +874,7 @@ async function save() {
       <p v-if="!values['p' + i]?.length">{{ tr('暂无可用数据', 'No data available') }}</p>
       <TimeSeries
         v-else-if="card.dimension?.includes(':')"
+        :chart="card.criteria?.chart ?? undefined"
         :unit="card.dimension.split(':')[1]"
         :rows="values['p' + i]" />
       <div v-for="(row, j) in values['p' + i]" :key="j">
@@ -1132,6 +1142,24 @@ async function save() {
                 </select>
               </label>
               <template v-if="form.criteria && form.dimension?.includes(':')">
+                <label class="control">
+                  {{ tr('曲线类型', 'Curve type') }}
+                  <select v-model="chart.curveType">
+                    <option value="smooth">{{ tr('平滑', 'Smooth') }}</option>
+                    <option value="straight">{{ tr('直线', 'Straight') }}</option>
+                    <option value="stepline">{{ tr('阶梯', 'Stepline') }}</option>
+                  </select>
+                </label>
+                <label class="control">
+                  {{ tr('区域填充', 'Area fill') }}
+                  <select v-model="chart.fillType">
+                    <option value="gradient">{{ tr('渐变', 'Gradient') }}</option>
+                    <option value="solid">{{ tr('纯色', 'Solid') }}</option>
+                    <option value="disabled">{{ tr('无填充', 'None') }}</option>
+                  </select>
+                </label>
+                <UCheckbox v-model="chart.showXAxis" :label="tr('显示横轴', 'Show X axis')" />
+                <UCheckbox v-model="chart.showYAxis" :label="tr('显示纵轴', 'Show Y axis')" />
                 <label v-if="zoned" class="control">
                   {{ tr('报表时区', 'Report time zone') }}
                   <select

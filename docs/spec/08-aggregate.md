@@ -8,6 +8,8 @@
 
 ## A01 全局统计 {#a01}
 
+[可空列计数](22-compatibility.md#可空列计数与跨来源结果)区分所有可见行、非空值及不同非空值。列值为 0 时参与计数，null 不参与列计数。别名仅改变响应键，不能改变所选列、统计函数或授权。独立 CMS 在同一商品集合上比较 countRows、countCategoryId 和 countDistinctCategoryId，分别以 COUNT(*)、COUNT(category_id) 和 COUNT(DISTINCT category_id) 为准。
+
 [公式及缓存对照](22-compatibility.md#表达式与角色过滤)核对全局统计只有一行，分组与别名排序依照独立 SQL。缓存命中时仍保持相同的列表形状。
 
 三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
