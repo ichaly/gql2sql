@@ -1,3 +1,4 @@
+import { guide } from './guide.mjs'
 import assert from 'node:assert/strict'
 import { parse, validate } from 'graphql'
 import { createClient } from 'graphql-sse'
@@ -122,6 +123,8 @@ try {
     ],
   )
   await apply(document, '1', '1', '2')
+  guide(schema, 'admin', 3)
+  guide(schema, 'console', 6)
   await frame(loaded, { engineConfig: { loadedRevision: '2' } })
 } finally {
   await loaded.return()

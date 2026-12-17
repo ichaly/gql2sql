@@ -1,9 +1,11 @@
+import { guide } from './guide.mjs'
 import assert from 'node:assert/strict'
 import { parse, validate } from 'graphql'
 import { createClient } from 'graphql-sse'
 import { checked, discover, send, execute } from './client.mjs'
 
 const schema = await discover('/graphql')
+guide(schema, 'extensions', 1, (name) => name === 'CreateWidget')
 const labels = schema.getQueryType().getFields().labels
 assert.equal(String(labels.type), '[ApiLabels!]')
 assert.equal(String(schema.getType('ApiLabels').getFields().fullName.type), 'String!')

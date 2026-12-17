@@ -45,7 +45,7 @@ func TestFileClient(t *testing.T) {
 			views[tenant] = idx
 		}
 		var opens, denials atomic.Int32
-		docs := files.Source{Name: "docs", MaxBytes: 4, MaxLimit: 2, Open: func(ctx context.Context, key string) (fs.File, string, error) {
+		policies := files.Source{Name: "policies", MaxBytes: 4, MaxLimit: 2, Open: func(ctx context.Context, key string) (fs.File, string, error) {
 			if !strings.HasPrefix(key, ctx.Value(identity{}).(string)+"/") {
 				denials.Add(1)
 				return nil, "", fs.ErrPermission
@@ -54,12 +54,12 @@ func TestFileClient(t *testing.T) {
 			f, err := store.Open(key)
 			return f, "/" + key, err
 		}}
-		cfg.Extensions = []engine.Extension{docs.Register}
+		cfg.Extensions = []engine.Extension{policies.Register}
 		direct := setup(t, db, d, &cfg)
 		defer direct.Retire()
-		docs.Index = func(ctx context.Context) (*files.Index, error) { return views[ctx.Value(identity{}).(string)], nil }
+		policies.Index = func(ctx context.Context) (*files.Index, error) { return views[ctx.Value(identity{}).(string)], nil }
 		chunk := files.Chunks{Table: "reports", Name: "reportPart", Data: "body", Version: "rev", MIME: "kind", Size: "size"}
-		cfg.Extensions = []engine.Extension{docs.Register, chunk.Register}
+		cfg.Extensions = []engine.Extension{policies.Register, chunk.Register}
 		api := setup(t, db, d, &cfg)
 		defer api.Retire()
 		runClient(t, map[string]*engine.Engine{"/graphql": api, "/direct": direct, "/off": off}, "files", strings.TrimPrefix(body, "data:"+kind+";base64,"), rev, kind)

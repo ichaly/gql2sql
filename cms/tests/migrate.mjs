@@ -1,6 +1,7 @@
+import { guide } from './guide.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { parse, validate } from 'graphql'
+import { parse, print, separateOperations, validate } from 'graphql'
 import { checked, discover, send, types, execute } from './client.mjs'
 
 const [, , , vendor, target] = process.argv
@@ -39,11 +40,11 @@ assert.deepEqual(types(schema.getMutationType().getFields().schemaApply.args), {
   version: 'String!',
   hash: 'String!',
 })
-const snapshot = 'query Snapshot { schemaSnapshot(source: store) { source vendor document hash } }'
-const preview =
-  'query Preview { schemaDiff(source: store, version: "v2") { hash statements transactional dropsData } }'
-const apply =
-  'mutation Apply($hash: String!) { schemaApply(source: store, version: "v2", hash: $hash) { hash statements transactional dropsData } }'
+const [operations] = guide(schema, 'extensions', 1, (name) => name === 'Snapshot')
+const { Snapshot, Preview, Apply } = separateOperations(operations)
+const snapshot = print(Snapshot)
+const preview = print(Preview)
+const apply = print(Apply)
 for (const doc of [
   '{schemaSnapshot(source:other){hash}}',
   '{schemaDiff(source:store){hash}}',

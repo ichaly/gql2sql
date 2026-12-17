@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { guide } from './guide.mjs'
 import {
   buildClientSchema,
   getIntrospectionQuery,
@@ -39,6 +40,8 @@ test('从真实自省构造商品示例的比较和排序，并核对完整返�
     assert.ok(validate(schema, parse(doc)).length)
     assert.ok(run(doc, 'A', false).errors.length)
   }
+  const [catalog] = guide(schema, 'operations', 1, (name) => name === 'Catalog')
+  guide(schema, 'many', 2, (name) => name === 'setProductTags')
   for (const tenant of ['A', 'B']) {
     const fixture = {
       categories: { id: '1', name: '文具' },
@@ -46,11 +49,28 @@ test('从真实自省构造商品示例的比较和排序，并核对完整返�
       products: {
         categoryId: '1',
         stock: '0',
-        ...(tenant === 'A'
-          ? { id: '1', name: '铅笔', price: 3 }
-          : { id: '2', name: '钢笔', price: 15 }),
+        ...(tenant === 'A' ? { id: '1', name: '铅笔', price: 3 } : { id: '2', name: '钢笔', price: 15 }),
       },
     }
+    const page = run(catalog.loc.source.body, tenant)
+    const cursor = page.data.products[0].cursor
+    assert.equal(typeof cursor, 'string')
+    assert.ok(cursor.length)
+    const { id, name: productName } = fixture.products
+    assert.deepEqual(page, {
+      data: {
+        products: [
+          {
+            id,
+            cursor,
+            name: productName,
+            category: { name: '文具' },
+            tags: tenant === 'A' ? [{ name: '新品' }] : [],
+          },
+        ],
+        total: [{ countRows: '1' }],
+      },
+    })
     const cases = []
     for (const [name, root] of Object.entries(schema.getQueryType().getFields())) {
       const row = fixture[name]
@@ -68,10 +88,7 @@ test('从真实自省构造商品示例的比较和排序，并核对完整返�
                 ? '{isNull:false}'
                 : JSON.stringify(row[key])
           const matches = !['lt', 'gt', 'neq', 'notIn', 'not'].includes(op)
-          cases.push([
-            `${name}(where:{${key}:{${op}:${operand}}}){id}`,
-            matches ? [{ id: row.id }] : [],
-          ])
+          cases.push([`${name}(where:{${key}:{${op}:${operand}}}){id}`, matches ? [{ id: row.id }] : []])
         }
       }
       for (const [key, field] of inputs('orderBy')) {
@@ -84,10 +101,7 @@ test('从真实自省构造商品示例的比较和排序，并核对完整返�
         if (key === 'category') {
           for (const column of Object.values(field.type.getFields()))
             for (const { name: dir } of column.type.getValues())
-              cases.push([
-                `${name}(orderBy:{category:{${column.name}:${dir}}}){id}`,
-                [{ id: row.id }],
-              ])
+              cases.push([`${name}(orderBy:{category:{${column.name}:${dir}}}){id}`, [{ id: row.id }]])
           continue
         }
         assert.equal(String(field.type), 'SortDirection')

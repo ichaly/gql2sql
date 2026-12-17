@@ -1,9 +1,11 @@
+import { guide } from './guide.mjs'
 import assert from 'node:assert/strict'
 import { parse, validate } from 'graphql'
 import { createClient } from 'graphql-sse'
 import { checked, discover, send, types, execute } from './client.mjs'
 
 const schema = await discover('/graphql')
+guide(schema, 'extensions', 1, (name) => name === 'ping')
 const read = await discover('/read')
 const off = await discover('/off')
 const { taskEvents, pending } = schema.getQueryType().getFields()

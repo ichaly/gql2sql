@@ -1,3 +1,4 @@
+import { guide } from './guide.mjs'
 import { createClient } from 'graphql-sse'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -288,6 +289,9 @@ test('通知归档批量移动和恢复保留已读状态，仅收件人可操�
 })
 
 test('自省示例全部通过客户端校验，商品关联与统计对照独立 SQL', async ({ page }) => {
+  const mutations = schema.getMutationType()!.getFields()
+  for (const name of ['aiObject', 'aiChat', 'aiFileUpload']) expect(mutations[name]).toBeUndefined()
+  guide(schema, 'cms', 66, (name?: string) => name !== 'Generate' && name !== 'AttachPDF')
   const examples = new Map<string, string[]>()
   for (const type of Object.values(schema.getTypeMap())) {
     if (!isObjectType(type) || type.name.startsWith('__')) continue
@@ -14907,6 +14911,7 @@ async function withChat(
         const files = actions.aiChat.args.find(arg => arg.name === 'files')
         expect(actions.aiChat.args.some(arg => arg.name === 'file')).toBe(false)
         if (name === 'fixture-pdf') {
+          guide(schema, 'cms', 68)
           expect(actions.aiFileUpload).toBeDefined()
           expect(String(files?.type)).toBe('[ID!]')
         } else {

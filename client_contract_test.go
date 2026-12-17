@@ -19,11 +19,15 @@ import (
 
 // Use an independent client over HTTP, including the actual subscription transport.
 func TestGraphQLClient(t *testing.T) {
-	testDatabases(t, checkGraphQLClient)
+	clientDatabases(t, checkGraphQLClient)
+}
+
+func clientDatabases(t *testing.T, check func(*testing.T, *sql.DB, catalog.Dialect)) {
+	testDatabases(t, check)
 	t.Run("extended", func(t *testing.T) {
 		db := database(t, extended.Driver, ":memory:")
 		db.SetMaxOpenConns(1)
-		checkGraphQLClient(t, db, extended.Dialect{})
+		check(t, db, extended.Dialect{})
 	})
 }
 
@@ -124,4 +128,42 @@ func checkSpecClient(t *testing.T, e *engine.Engine, docs map[string][]string, i
 		t.Fatal(err)
 	}
 	testclient.Run(t, e, "cms/tests/spec.mjs", string(data))
+}
+
+func TestGuideClient(t *testing.T) {
+	clientDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		for _, table := range []struct{ name, fields, rows string }{
+			{"users", "name VARCHAR(8)", "(7,'A','Ada'),(8,'B','Bob')"},
+			{"customers", "user_id INTEGER,FOREIGN KEY(user_id) REFERENCES users(id)", "(11,'A',7),(12,'B',8)"},
+			{"products", "name VARCHAR(32),country_code VARCHAR(8),stock SMALLINT,price SMALLINT", "(1,'A','Tea','CN',4,10),(2,'A','Cup','CN',2,20),(3,'B','Book','US',8,99)"},
+			{"purchases", "quantity SMALLINT,product_id INTEGER,customer_id INTEGER,FOREIGN KEY(product_id) REFERENCES products(id),FOREIGN KEY(customer_id) REFERENCES customers(id)", "(1,'A',3,1,11),(2,'A',1,2,11),(3,'B',7,3,12)"},
+		} {
+			exec(t, db, "CREATE TABLE "+table.name+"(id INTEGER PRIMARY KEY,tenant_id VARCHAR(4),"+table.fields+")")
+			t.Cleanup(func() { exec(t, db, "DROP TABLE "+table.name) })
+			exec(t, db, "INSERT INTO "+table.name+" VALUES"+table.rows)
+		}
+		cfg := engine.Config{Policy: policy, Refresh: time.Second, Discovery: &engine.Discovery{Overrides: []engine.Resource{
+			{Table: "users", Sums: []string{"id"}},
+			{Table: "customers", Sums: []string{"id"}},
+			{Table: "products", Loaders: map[string]engine.Loader{"label": {Key: "name", Load: func(_ context.Context, _ engine.Runner, keys []string) (map[string]any, error) {
+				labels := make(map[string]any, len(keys))
+				for _, key := range keys {
+					labels[key] = "Label: " + key
+				}
+				return labels, nil
+			}}}},
+		}}}
+		api := setup(t, db, d, &cfg)
+		defer api.Retire()
+		var amount, quantity, weighted, stock int
+		err := db.QueryRow(`SELECT SUM(p.quantity*i.price),SUM(p.quantity),SUM(p.quantity*u.id),(SELECT SUM(stock*price) FROM products WHERE stock>=4 AND tenant_id='A')
+   FROM purchases p JOIN products i ON i.id=p.product_id AND i.tenant_id=p.tenant_id
+   JOIN customers c ON c.id=p.customer_id AND c.tenant_id=p.tenant_id JOIN users u ON u.id=c.user_id AND u.tenant_id=p.tenant_id
+   WHERE p.tenant_id='A'`).Scan(&amount, &quantity, &weighted, &stock)
+		if err != nil || amount != 50 || quantity != 4 || weighted != 28 || stock != 40 {
+			t.Fatal(err, amount, quantity, weighted, stock)
+		}
+		_, stats := d.(catalog.Statistics)
+		runClient(t, map[string]*engine.Engine{"/graphql": api}, "inventory", strconv.FormatBool(stats))
+	})
 }
