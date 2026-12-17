@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import SelectionTags from './SelectionTags.vue'
 import RemoveAction from './RemoveAction.vue'
+import type { tableScope } from '../tableScope'
 import DocumentSignatures from './DocumentSignatures.vue'
 import type { Config, Bindings, Resource, State } from '../api'
 const props = defineProps<{
@@ -10,8 +12,10 @@ const props = defineProps<{
   loadedSources: string[]
   loadedDocuments: State['loadedDocuments']
   tables: string[]
+  scope: ReturnType<typeof tableScope>
 }>()
 const emit = defineEmits<{ patch: [value: Partial<Config>]; replace: [value: Config] }>()
+const tableLabel = computed(() => (props.scope.specified ? '表清单' : '排除表清单'))
 const gateway = computed(() => props.doc.gateway ?? { services: [], relations: [] })
 const from = ref(''),
   to = ref(''),
@@ -88,12 +92,12 @@ function link() {
         表发现模式
         <USelect
           aria-label="表发现模式"
-          :model-value="Array.isArray(doc.tables) ? 'select' : 'auto'"
+          :model-value="scope.specified ? 'select' : 'auto'"
           :items="[
             { label: '自动发现', value: 'auto' },
             { label: '指定表清单', value: 'select' },
           ]"
-          @update:model-value="emit('patch', { tables: $event === 'auto' ? undefined : [] })" />
+          @update:model-value="emit('patch', scope.switchMode($event === 'select'))" />
       </label>
       <label>
         订阅刷新间隔（毫秒）
@@ -140,15 +144,19 @@ function link() {
           :items="bindings.actions ?? []"
           @update:model-value="emit('patch', { actions: $event })" />
       </label>
-      <label v-if="Array.isArray(doc.tables)" class="wide">
-        表清单
+      <label class="wide">
+        {{ tableLabel }}
         <USelectMenu
           multiple
-          aria-label="表清单"
-          placeholder="选择数据表"
-          :model-value="doc.tables"
+          :aria-label="tableLabel"
+          :placeholder="scope.specified ? '选择数据表' : '选择要排除的数据表'"
+          :model-value="scope.selected"
           :items="tables"
-          @update:model-value="emit('patch', { tables: $event })" />
+          @update:model-value="emit('patch', scope.update($event))">
+          <template v-if="scope.selected.length" #default>
+            <SelectionTags :items="scope.selected" />
+          </template>
+        </USelectMenu>
       </label>
     </div>
   </section>

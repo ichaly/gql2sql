@@ -68,7 +68,9 @@ defineExpose({ rows })
           class="flex flex-1 min-w-0 items-center gap-2 text-left"
           :to="{ query: { folder: row[c.key] } }">
           <UIcon name="i-lucide-folder" class="shrink-0 text-primary" />
-          <span class="truncate" :title="title(row)">{{ title(row) }}</span>
+          <UTooltip :text="title(row)">
+            <span class="truncate">{{ title(row) }}</span>
+          </UTooltip>
         </component>
       </component>
     </div>

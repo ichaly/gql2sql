@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { load, history, snapshot, preview, mutate, moduleName } from './api'
 import DocumentSignatures from './components/DocumentSignatures.vue'
 import type { Config, ConfigEvent, Diff, Resource, Table, State, Version } from './api'
+import { tableScope } from './tableScope'
 import FieldIcon from './components/FieldIcon.vue'
 import ConsoleNav from './components/ConsoleNav.vue'
 import { zh_cn } from '@nuxt/ui/locale'
@@ -50,11 +51,17 @@ const dirty = computed(
   () =>
     !!state.value && JSON.stringify(doc.value) !== JSON.stringify(JSON.parse(state.value.document)),
 )
+const selectableTables = computed(() =>
+  tables.value
+    .filter((t) => !t.locked && !state.value?.locked?.includes(t.name))
+    .map((t) => t.name),
+)
+const scope = computed(() => tableScope(doc.value, selectableTables.value))
 const navigation = computed(() => ({
   tables: tables.value,
   selected: selected.value,
   section: section.value,
-  exclude: doc.value.exclude ?? [],
+  exclude: scope.value.hidden,
 }))
 const fieldColumns = [
   { accessorKey: 'name', header: '字段名' },
@@ -247,10 +254,18 @@ onMounted(() =>
                 资源配置
                 <UIcon name="i-lucide-chevron-right" />
                 数据表
+                <UBadge v-if="current?.viewKey != null" variant="subtle" color="neutral">
+                  只读视图 · {{ current.viewKey || '无唯一键' }}
+                </UBadge>
               </div>
               <h1>{{ section === '资源配置' ? selected || '数据表' : section }}</h1>
-              <p v-if="section === '资源配置' && current?.estimatedRows != null" class="catalog-comment">
+              <p
+                v-if="section === '资源配置' && current?.estimatedRows != null"
+                class="catalog-comment">
                 约 {{ current.estimatedRows }} 行
+              </p>
+              <p v-if="section === '资源配置' && scope.hidden.includes(selected)" class="muted">
+                此表已隐藏，请在引擎设置中调整。
               </p>
               <p v-if="section === '资源配置' && current?.comment" class="catalog-comment">
                 {{ current.comment }}
@@ -280,23 +295,10 @@ onMounted(() =>
                 :items="resourceTabs"
                 :ui="{ trigger: 'flex-none', content: 'pt-3' }">
                 <template #fields>
-                  <div class="section-head">
-                    <h2>
-                      <UIcon name="i-lucide-columns-3" />
-                      字段可见性
-                      <span class="count">{{ current.columns.length }}</span>
-                      <UBadge v-if="current.viewKey != null" variant="subtle" color="neutral">
-                        只读视图 · {{ current.viewKey || '无唯一键' }}
-                      </UBadge>
-                    </h2>
-                    <USwitch
-                      size="sm"
-                      label="隐藏整表"
-                      :disabled="!!locked(selected)"
-                      :model-value="!!(hidden(selected) || locked(selected))"
-                      @update:model-value="toggle(selected)" />
-                  </div>
-                  <UTable class="fields" :data="current.columns" :columns="fieldColumns">
+                  <UTable
+                    class="fields rounded-t-md"
+                    :data="current.columns"
+                    :columns="fieldColumns">
                     <template #name-cell="{ row }">
                       <span class="flex items-center gap-2">
                         <FieldIcon :column="row.original" />
@@ -337,7 +339,7 @@ onMounted(() =>
                         "
                         :disabled="
                           !!(
-                            hidden(selected) ||
+                            scope.hidden.includes(selected) ||
                             current.viewKey === row.original.name ||
                             locked(selected + '.' + row.original.name)
                           )
@@ -365,7 +367,8 @@ onMounted(() =>
           <Settings
             v-if="section === '引擎设置' && state"
             :doc="doc"
-            :tables="tables.map((t) => t.name)"
+            :tables="selectableTables"
+            :scope="scope"
             :bindings="state.bindings"
             :loaded-sources="state.loadedSources"
             :loaded-documents="state.loadedDocuments"
@@ -375,7 +378,11 @@ onMounted(() =>
           <section v-if="section === '版本历史'" class="panel">
             <div class="flex items-center justify-between">
               <h2>版本历史</h2>
-              <UButton variant="ghost" label="刷新记录" :loading="busy" @click="run(() => listHistory())" />
+              <UButton
+                variant="ghost"
+                label="刷新记录"
+                :loading="busy"
+                @click="run(() => listHistory())" />
             </div>
             <details class="mb-4">
               <summary class="cursor-pointer">本实例最近操作 · {{ events.length }}</summary>
@@ -383,11 +390,13 @@ onMounted(() =>
               <div v-for="(event, i) in events" :key="i" class="entry">
                 <span>
                   <b>{{ eventLabels[event.operation] }}</b>
-                  <template v-if="event.revision"> · v{{ event.revision }}</template>
+                  <template v-if="event.revision">· v{{ event.revision }}</template>
                   <br />
                   <small>{{ event.createdAt }}</small>
                 </span>
-                <span v-if="event.errorCount" class="text-error">失败 · {{ event.errorCount }} 个错误</span>
+                <span v-if="event.errorCount" class="text-error">
+                  失败 · {{ event.errorCount }} 个错误
+                </span>
                 <span v-else>成功 · {{ event.changeCount }} 项配置变化</span>
               </div>
             </details>
@@ -467,9 +476,12 @@ onMounted(() =>
     </UModal>
     <UModal v-model:open="confirm" :title="restore ? '预览回滚' : '预览发布'">
       <template #body>
-        <p v-if="diff" class="text-sm text-muted" :title="diff.catalogRevision">
-          目录 {{ diff.catalogRevision.slice(0, 12) }} · 预览有效至 {{ new Date(diff.expiresAt).toLocaleTimeString() }}
-        </p>
+        <UTooltip v-if="diff" :text="diff.catalogRevision">
+          <p class="text-sm text-muted">
+            目录 {{ diff.catalogRevision.slice(0, 12) }} · 预览有效至
+            {{ new Date(diff.expiresAt).toLocaleTimeString() }}
+          </p>
+        </UTooltip>
         <section v-for="k in ['added', 'removed'] as const" :key="k" class="diff-section">
           <h3>{{ k === 'added' ? '新增字段和参数' : '移除字段和参数' }}</h3>
           <ul v-if="diff?.[k]?.length" class="changes">

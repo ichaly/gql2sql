@@ -29,31 +29,32 @@ function step(event: KeyboardEvent, delta: number) {
 }
 </script>
 <template>
-  <span
-    role="separator"
-    tabindex="0"
-    aria-orientation="vertical"
-    :aria-label="tr('列宽 ', 'Column width ') + (index + 1)"
-    :aria-description="label"
-    :aria-valuemin="minWidth"
-    :aria-valuemax="maxWidth"
-    :aria-valuenow="width"
-    :title="
+  <UTooltip :text="
       tr(
         '拖动或按左右键调整列宽，双击或按 Delete 恢复自动宽度',
         'Drag or use arrow keys to resize. Double-click or press Delete to reset.',
       )
-    "
-    class="resize-column"
-    :style="{ transform: 'translateX(' + offset + 'px)' }"
-    @pointerdown.prevent="begin"
-    @pointermove="drag"
-    @pointerup="drag"
-    @lostpointercapture="offset = 0"
-    @dblclick="emit('resize')"
-    @keydown.left.prevent="step($event, -10)"
-    @keydown.right.prevent="step($event, 10)"
-    @keydown.delete.prevent="emit('resize')" />
+    ">
+    <span
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      :aria-label="tr('列宽 ', 'Column width ') + (index + 1)"
+      :aria-description="label"
+      :aria-valuemin="minWidth"
+      :aria-valuemax="maxWidth"
+      :aria-valuenow="width"
+      class="resize-column"
+      :style="{ transform: 'translateX(' + offset + 'px)' }"
+      @pointerdown.prevent="begin"
+      @pointermove="drag"
+      @pointerup="drag"
+      @lostpointercapture="offset = 0"
+      @dblclick="emit('resize')"
+      @keydown.left.prevent="step($event, -10)"
+      @keydown.right.prevent="step($event, 10)"
+      @keydown.delete.prevent="emit('resize')" />
+  </UTooltip>
 </template>
 <style scoped>
 .resize-column {

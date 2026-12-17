@@ -54,7 +54,6 @@ const nav = [
         v-for="t in visible"
         :key="t.name"
         :aria-description="t.comment || undefined"
-        :title="t.comment ? t.name + ' · ' + t.comment : t.name"
         class="table-link"
         icon="i-lucide-sheet"
         :ui="{ leadingIcon: 'size-5' }"
@@ -63,16 +62,28 @@ const nav = [
         active-color="primary"
         active-variant="soft"
         @click="emit('pick', t.name)">
-        <span class="min-w-0 text-left">
-          <span class="block wrap-anywhere whitespace-normal">{{ t.name }}</span>
-          <span
-            aria-hidden="true"
-            v-if="t.comment"
-            class="block wrap-anywhere whitespace-normal font-sans text-xs text-muted">
-            {{ t.comment }}
+        <UTooltip
+          :text="t.comment ? t.name + ' · ' + t.comment : t.name"
+          :ui="{
+            content: 'h-auto max-w-[min(24rem,90vw)] py-1',
+            text: 'whitespace-normal wrap-anywhere',
+          }">
+          <span class="min-w-0 flex-1 text-left">
+            <span class="block truncate">{{ t.name }}</span>
+            <span
+              aria-hidden="true"
+              v-if="t.comment"
+              class="block wrap-anywhere whitespace-normal font-sans text-xs text-muted">
+              {{ t.comment }}
+            </span>
           </span>
-        </span>
-        <small v-if="exclude.includes(t.name)">隐藏</small>
+        </UTooltip>
+        <UTooltip v-if="exclude.includes(t.name)" text="已隐藏">
+          <span class="flex shrink-0">
+            <UIcon name="i-lucide-eye-off" class="size-4 text-muted" aria-hidden="true" />
+            <span class="sr-only">已隐藏</span>
+          </span>
+        </UTooltip>
       </UButton>
       <div role="status">
         <div v-if="search && !visible.length" class="empty">

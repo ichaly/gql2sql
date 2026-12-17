@@ -129,7 +129,6 @@ main {
   overflow-wrap: anywhere;
 }
 .heading,
-.section-head,
 .entry {
   display: flex;
   align-items: center;
@@ -226,9 +225,6 @@ footer > span,
 }
 .field-name { font-weight: 600; }
 .compact-type { display: none; }
-.section-head {
-  margin-bottom: 16px;
-}
 .catalog-comment {
   display: block;
   margin-top: 2px;
@@ -418,7 +414,6 @@ html {
   }
 }
 @media (max-width: 750px) {
-  :root { --control-height: 40px; }
   .shell > header { padding: 0 12px; gap: 8px; }
   .brand-caption, .rail, .rail-handle { display: none; }
   .brand { font-size: 1rem; gap: 6px; }
@@ -438,7 +433,6 @@ html {
     margin-bottom: 16px;
   }
   .panel [role="tab"] { flex: 1; padding-inline: 4px; }
-  .section-head { flex-wrap: wrap; }
   .fields th, .fields td { padding: 10px 6px; font-size: .75rem; }
   .field-status { font-size: .75rem; gap: 5px; }
   .fields :is(th, td):nth-child(2) { display: none; }

@@ -95,13 +95,16 @@ async function run(flow?: Flow) {
         @keydown.enter.prevent />
       <span v-if="!matches.length">{{ tr('没有匹配的流程', 'No matching flows') }}</span>
       <div v-for="flow in matches" :key="flow.id" class="grid gap-1 max-w-sm">
-        <UButton
-          type="button"
-          :disabled="busy || disabled || (!flow.optional && !ids.length)"
-          :title="!flow.optional && !ids.length ? tr('请先选择记录', 'Select items first') : undefined"
-          @click="run(flow)">
-          {{ flow.confirmation ? flow.name + '…' : tr('执行', 'Run') + ' ' + flow.name }}
-        </UButton>
+        <UTooltip :text="!flow.optional && !ids.length ? tr('请先选择记录', 'Select items first') : undefined">
+          <span class="grid">
+            <UButton
+              type="button"
+              :disabled="busy || disabled || (!flow.optional && !ids.length)"
+              @click="run(flow)">
+              {{ flow.confirmation ? flow.name + '…' : tr('执行', 'Run') + ' ' + flow.name }}
+            </UButton>
+          </span>
+        </UTooltip>
         <div v-if="flow.tags?.length" class="flex flex-wrap gap-1">
           <UBadge v-for="(tag, i) in flow.tags" :key="i" color="neutral" variant="subtle">{{ tag }}</UBadge>
         </div>

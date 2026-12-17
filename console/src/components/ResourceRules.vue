@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SelectionTags from './SelectionTags.vue'
 import type { Lists, Resource, Table } from '../api'
 const props = defineProps<{ current: Table; resource?: Resource }>()
 function operations(table: Table) {
@@ -82,9 +83,7 @@ const caps: Record<Lists, { label: string; icon: string }> = {
               : current.columns.map((c) => c.name)
         "
         @update:model-value="emit('patch', { [k]: $event })">
-        <span v-if="resource?.[k]?.length" class="flex min-w-0 flex-wrap gap-1.5">
-          <code v-for="item in resource[k]" :key="item">{{ item }}</code>
-        </span>
+        <SelectionTags v-if="resource?.[k]?.length" :items="resource[k]" />
         <span v-else class="text-primary">选择{{ label }}</span>
       </USelectMenu>
       <span v-else class="inherited muted">使用默认配置</span>
@@ -145,16 +144,6 @@ const caps: Record<Lists, { label: string; icon: string }> = {
 }
 .inherited {
   padding-inline-start: 10px;
-}
-code {
-  padding: 2px 8px;
-  background: var(--accent-soft);
-  color: var(--ui-primary);
-  border-radius: 5px;
-  font-size: 0.8125rem;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: start;
 }
 @container (max-width: 600px) {
   .basics {

@@ -67,14 +67,20 @@ function select(event: Event) {
             @click="emit('create', d.toString())">
             {{ d.day }}
           </button>
-          <button
+          <UTooltip
             v-for="r in groups.get(d.toString())"
             :key="r[c.key]"
-            class="block w-full text-left truncate px-1 my-1 bg-primary/10 rounded text-primary text-sm"
-            :title="String(r[c.display])"
-            @click="emit('open', r[c.key])">
-            {{ r[c.display] ?? r[c.key] }}
-          </button>
+            :text="String(r[c.display] ?? r[c.key])"
+            :ui="{
+              content: 'h-auto max-w-[min(24rem,90vw)] py-1',
+              text: 'whitespace-normal wrap-anywhere',
+            }">
+            <button
+              class="block w-full text-left truncate px-1 my-1 bg-primary/10 rounded text-primary text-sm"
+              @click="emit('open', r[c.key])">
+              {{ r[c.display] ?? r[c.key] }}
+            </button>
+          </UTooltip>
         </div>
       </div>
     </div>

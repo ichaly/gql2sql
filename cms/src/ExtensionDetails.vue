@@ -120,12 +120,11 @@ void read()
             class="flex h-14 items-end gap-px"
             role="img"
             :aria-label="tr('每日下载量', 'Daily downloads')">
-            <div
-              v-for="d in downloads"
-              :key="d.date"
-              :title="d.date + ' · ' + d.count"
-              class="flex-1 rounded-t bg-primary"
-              :style="{ height: d.height + '%' }"></div>
+            <UTooltip v-for="d in downloads" :key="d.date" :text="d.date + ' · ' + d.count">
+              <div role="img" :aria-label="d.date + ' · ' + d.count"
+                class="flex-1 rounded-t bg-primary"
+                :style="{ height: d.height + '%' }"></div>
+            </UTooltip>
           </div>
           <template v-if="version">
             <p class="text-sm" :class="compatible ? 'text-muted' : 'text-warning'">

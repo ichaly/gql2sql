@@ -127,7 +127,9 @@ if (pinned.value) {
             'ms-6': !hasChildren(node),
           }">
           <UIcon name="i-lucide-folder" class="shrink-0" />
-          <span class="truncate" :title="title(node)">{{ title(node) }}</span>
+          <UTooltip :text="title(node)">
+            <span class="truncate">{{ title(node) }}</span>
+          </UTooltip>
         </ULink>
         <UDropdownMenu
           v-if="c.canDelete || parent.creatable || c.archives || c.args.update"

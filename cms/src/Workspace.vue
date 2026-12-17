@@ -1935,35 +1935,36 @@ const menus = computed(() => [
               class="relative"
               :style="columnStyles[i]"
               draggable="true"
-              :title="tr('拖动换列，右键设置对齐或隐藏', 'Drag to move, right-click to align or hide')"
               @dragstart="startDrag(i)"
               @dragover.prevent
               @drop.prevent="endDrag(i)"
               @dragend="endDrag()">
               <UContextMenu :items="columnMenus[i]">
-                <div>
-                  <button
-                    class="w-full overflow-hidden"
-                    :style="{ justifyContent: columnStyles[i].textAlign }"
-                    :disabled="!f.sortable"
-                    @click="order(f)">
-                    {{ label(f) }}
-                    <sup v-if="sorts.length > 1 && priorities.has(f.name)" aria-hidden="true">
-                      {{ priorities.get(f.name)?.priority }}
-                    </sup>
-                    <UIcon
-                      v-if="f.sortable"
-                      :name="
-                        priorities.get(f.name)?.direction === 'list'
-                          ? 'i-lucide-list-ordered'
-                          : priorities.has(f.name)
-                            ? priorities.get(f.name)?.direction.startsWith('asc')
-                              ? 'i-lucide-arrow-up'
-                              : 'i-lucide-arrow-down'
-                            : 'i-lucide-chevrons-up-down'
-                      " />
-                  </button>
-                </div>
+                <UTooltip :text="tr('拖动换列，右键设置对齐或隐藏', 'Drag to move, right-click to align or hide')">
+                  <div>
+                    <button
+                      class="w-full overflow-hidden"
+                      :style="{ justifyContent: columnStyles[i].textAlign }"
+                      :disabled="!f.sortable"
+                      @click="order(f)">
+                      {{ label(f) }}
+                      <sup v-if="sorts.length > 1 && priorities.has(f.name)" aria-hidden="true">
+                        {{ priorities.get(f.name)?.priority }}
+                      </sup>
+                      <UIcon
+                        v-if="f.sortable"
+                        :name="
+                          priorities.get(f.name)?.direction === 'list'
+                            ? 'i-lucide-list-ordered'
+                            : priorities.has(f.name)
+                              ? priorities.get(f.name)?.direction.startsWith('asc')
+                                ? 'i-lucide-arrow-up'
+                                : 'i-lucide-arrow-down'
+                              : 'i-lucide-chevrons-up-down'
+                        " />
+                    </button>
+                  </div>
+                </UTooltip>
               </UContextMenu>
               <ColumnResize
                 v-if="!dialog && !inviteForm?.open"
@@ -2003,14 +2004,15 @@ const menus = computed(() => [
                   :disabled="!index || saving || refreshing"
                   :aria-label="tr('上移', 'Move up') + ' · ' + title(row)"
                   @click="moveRow(row[c.key], items[index - 1]?.[c.key])" />
-                <span
-                  class="cursor-grab inline-flex text-muted"
-                  draggable="true"
-                  :title="tr('拖到目标位置', 'Drag to position')"
-                  @dragstart="dragged = row[c.key]"
-                  @dragend="dragged = undefined">
-                  <UIcon name="i-lucide-grip-vertical" />
-                </span>
+                <UTooltip :text="tr('拖到目标位置', 'Drag to position')">
+                  <span role="img" :aria-label="tr('拖到目标位置', 'Drag to position')"
+                    class="cursor-grab inline-flex text-muted"
+                    draggable="true"
+                    @dragstart="dragged = row[c.key]"
+                    @dragend="dragged = undefined">
+                    <UIcon name="i-lucide-grip-vertical" />
+                  </span>
+                </UTooltip>
                 <UButton
                   size="xs"
                   variant="ghost"

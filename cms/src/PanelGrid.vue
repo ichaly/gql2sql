@@ -317,22 +317,21 @@ function adjust(event: KeyboardEvent, item: LayoutItem) {
               {{ v.title }}
             </figcaption>
             <div class="relative h-36 rounded bg-muted" aria-hidden="true">
-              <div
-                v-for="[id, item] in v.items"
-                :key="id"
-                :title="item.row.title"
-                class="absolute overflow-hidden truncate rounded border-2 border-default bg-elevated px-1 text-xs"
-                :class="{
-                  'border-primary! bg-primary/15!': changed.has(id),
-                }"
-                :style="{
-                  left: (item.x / 12) * 100 + '%',
-                  top: (item.y / extent) * 100 + '%',
-                  width: (item.w / 12) * 100 + '%',
-                  height: (item.h / extent) * 100 + '%',
-                }">
-                {{ item.row.title }}
-              </div>
+              <UTooltip v-for="[id, item] in v.items" :key="id" :text="item.row.title">
+                <div
+                  class="absolute overflow-hidden truncate rounded border-2 border-default bg-elevated px-1 text-xs"
+                  :class="{
+                    'border-primary! bg-primary/15!': changed.has(id),
+                  }"
+                  :style="{
+                    left: (item.x / 12) * 100 + '%',
+                    top: (item.y / extent) * 100 + '%',
+                    width: (item.w / 12) * 100 + '%',
+                    height: (item.h / extent) * 100 + '%',
+                  }">
+                  {{ item.row.title }}
+                </div>
+              </UTooltip>
             </div>
           </figure>
         </div>

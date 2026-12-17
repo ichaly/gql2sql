@@ -76,7 +76,7 @@ async function apply() {
   <div class="body">
     <div ref="host" class="w-full shrink-0"></div>
     <div v-if="ready" class="flex items-center flex-wrap gap-2">
-      <UButton
+      <UTooltip
         v-for="(tool, name) in {
           rotate: ['i-lucide-rotate-cw', tr('向右旋转', 'Rotate right')],
           flipX: ['i-lucide-flip-horizontal', tr('水平翻转', 'Flip horizontally')],
@@ -84,12 +84,14 @@ async function apply() {
           reset: ['i-lucide-undo-2', tr('重置', 'Reset')],
         }"
         :key="name"
-        color="neutral"
-        variant="outline"
-        :icon="tool[0]"
-        :aria-label="tool[1]"
-        :title="tool[1]"
-        @click="transform(name)" />
+        :text="tool[1]">
+        <UButton
+          color="neutral"
+          variant="outline"
+          :icon="tool[0]"
+          :aria-label="tool[1]"
+          @click="transform(name)" />
+      </UTooltip>
       <select v-model="aspect" :aria-label="tr('裁剪比例', 'Crop ratio')" @change="fit">
         <option :value="0">{{ tr('自由裁剪', 'Free crop') }}</option>
         <option
