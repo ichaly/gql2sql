@@ -322,3 +322,33 @@ func TestJoinedAliases(t *testing.T) {
 		})
 	}
 }
+
+func TestJoinedSharedVariables(t *testing.T) {
+	f := setup(t, true)
+	h, err := gateway.Compose(t.Context(), f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const doc = `query Shared($filter:CustomersWhere!,$show:Boolean=true){
+  customers(where:$filter){id}
+  orders(orderBy:{id:asc}){customer(where:$filter) @include(if:$show){id}}
+ }`
+	type row = map[string]any
+	for _, id := range []string{"10", "20", "10"} {
+		filter := row{"and": []any{row{"id": row{"in": []any{id}}}}}
+		got := request(t, h, "staff", doc, row{"filter": filter})
+		want := `{"customers":[],"orders":[{"customer":null},{"customer":null},{"customer":null}]}`
+		if id == "10" {
+			want = `{"customers":[{"id":"10"}],"orders":[{"customer":{"id":"10"}},{"customer":{"id":"10"}},{"customer":null}]}`
+		}
+		if got != `{"data":`+want+`}` {
+			t.Fatal(got)
+		}
+	}
+	f.selects.Store(0)
+	f.httpCalls.Store(0)
+	got := request(t, h, "staff", doc, row{"filter": row{"unknown": "x"}})
+	if !strings.Contains(got, "unknown") || !strings.Contains(got, `"data":null`) || f.selects.Load() != 0 || f.httpCalls.Load() != 0 {
+		t.Fatal(got, f.selects.Load(), f.httpCalls.Load())
+	}
+}

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import {
-  buildClientSchema,
   getIntrospectionQuery,
-  validateSchema,
   parse,
   validate,
   getVariableValues,
@@ -17,25 +15,10 @@ import {
   isScalarType,
   isSpecifiedDirective,
 } from 'graphql'
+import { checked, send, discover } from './client.mjs'
 import { createClient } from 'graphql-sse'
 
 const [, , origin, regexFlag, statsFlag, squareSum] = process.argv
-async function send(query, variables = {}, tenant = 'A', path = '/graphql') {
-  const response = await fetch(origin + path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Tenant': tenant },
-    body: JSON.stringify({ query, variables }),
-  })
-  assert.equal(response.status, 200)
-  return response.json()
-}
-async function discover(path, tenant = 'A') {
-  const { data, errors } = await send(getIntrospectionQuery(), {}, tenant, path)
-  assert.equal(errors, undefined)
-  const schema = buildClientSchema(data)
-  assert.deepEqual(validateSchema(schema), [])
-  return schema
-}
 const schema = await discover('/graphql')
 const read = await discover('/read')
 assert.equal(printSchema(await discover('/graphql', 'B')), printSchema(schema))
@@ -92,13 +75,7 @@ const stats = statsFlag === 'true'
 assert.equal(total, 228 + (regex ? 2 : 0) + (stats ? 12 : 0))
 const count = { query: 0, mutation: 0, subscription: 0 }
 function check(query, variables = {}) {
-  const doc = parse(query)
-  assert.deepEqual(validate(schema, doc), [], query)
-  assert.equal(
-    getVariableValues(schema, doc.definitions[0].variableDefinitions ?? [], variables).errors,
-    undefined,
-    query,
-  )
+  const doc = checked(schema, query, variables)
   const info = new TypeInfo(schema)
   visit(
     doc,

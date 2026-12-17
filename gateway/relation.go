@@ -14,7 +14,6 @@ import (
 	"github.com/nautilus/graphql"
 
 	"github.com/vektah/gqlparser/v2/ast"
-	"github.com/vektah/gqlparser/v2/validator"
 )
 
 type backend struct {
@@ -271,11 +270,7 @@ func (my joined) Query(ctx context.Context, in *graphql.QueryInput, out any) err
 	if operation == nil {
 		return errors.New("operation missing")
 	}
-	vars, err := validator.VariableValues(my.composed, operation, in.Variables)
-	if err != nil {
-		return err
-	}
-	op := &collect.OperationContext{Doc: doc, Operation: operation, Variables: vars}
+	op := &collect.OperationContext{Doc: doc, Operation: operation, Variables: in.Variables}
 	if failed.cause != nil {
 		return failed.roots(op, out)
 	}
@@ -284,6 +279,7 @@ func (my joined) Query(ctx context.Context, in *graphql.QueryInput, out any) err
 		root = my.schema.Mutation
 	}
 	p := projection{used: map[string]bool{}}
+	var err error
 	p.fields, err = my.project(op, root.Name, operation.SelectionSet, nil, &p)
 	if err != nil {
 		return err

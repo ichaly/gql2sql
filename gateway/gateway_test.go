@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,5 +63,53 @@ func TestTwoServices(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Data["books"][0]["countRows"] != "1" || body.Data["products"][0]["countRows"] != "1" {
 		t.Fatal(w.Code, w.Body.String(), err)
+	}
+}
+
+func TestGatewayPublicSchema(t *testing.T) {
+	f := setup(t, true)
+	h, err := gateway.Compose(t.Context(), f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const doc = `{__schema{queryType{fields{name}} directives{name}} __type(name:"Node"){name}}`
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			got := request(t, h, "staff", doc, nil)
+			for _, bad := range []string{`"name":"node"`, `"name":"Node"`, `"name":"defer"`, `"name":"columns"`, `"errors"`} {
+				if strings.Contains(got, bad) {
+					t.Error(got)
+				}
+			}
+			if !strings.Contains(got, `"__type":null`) || !strings.Contains(got, `"name":"orders"`) || !strings.Contains(got, `"name":"customers"`) {
+				t.Error(got)
+			}
+		})
+	}
+	wg.Wait()
+	if got := request(t, h, "staff", `{node:orders(id:1){id}}`, nil); got != `{"data":{"node":[{"id":"1"}]}}` {
+		t.Fatal(got)
+	}
+	for _, q := range []string{`{node(id:"123"){id}}`, `{orders{... on Orders @defer {id}}}`} {
+		got := request(t, h, "staff", q, nil)
+		if !strings.Contains(got, `"data":null`) || !strings.Contains(got, "GRAPHQL_VALIDATION_FAILED") {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestNodeResource(t *testing.T) {
+	db := gatewayDatabases()[0].open(t)
+	if _, err := db.Exec("CREATE TABLE node(id INTEGER PRIMARY KEY,name TEXT);INSERT INTO node VALUES(1,'real')"); err != nil {
+		t.Fatal(err)
+	}
+	api, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Resources: []engine.Resource{{Table: "node", Fields: []string{"id", "name"}}}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Retire()
+	if h, err := gateway.Compose(t.Context(), gateway.Config{Services: []gateway.Service{{Name: "graph", Local: api}}}); h != nil || err == nil || !strings.Contains(err.Error(), "Query.node conflicts") {
+		t.Fatal(h, err)
 	}
 }

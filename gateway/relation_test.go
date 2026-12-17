@@ -383,6 +383,12 @@ func TestSubscriptionSQLCount(t *testing.T) {
 }
 
 func BenchmarkJoinedAliases(b *testing.B) {
+	benchmarkJoinedAliases(b, `{orders(limit:100,after:99){buyer:customer{name} match:customer(where:{name:{eq:"bulk"}}){id}}}`, nil)
+}
+func BenchmarkJoinedVariables(b *testing.B) {
+	benchmarkJoinedAliases(b, `query($filter:CustomersWhere!){orders(limit:100,after:99){buyer:customer{name} match:customer(where:$filter){id}}}`, map[string]any{"filter": map[string]any{"name": map[string]any{"eq": "bulk"}}})
+}
+func benchmarkJoinedAliases(b *testing.B, doc string, vars map[string]any) {
 	f := setup(b, true)
 	f.populate(b)
 	h, err := gateway.Compose(b.Context(), f.config)
@@ -391,13 +397,15 @@ func BenchmarkJoinedAliases(b *testing.B) {
 	}
 	f.selects.Store(0)
 	f.httpCalls.Store(0)
-	const doc = `{orders(limit:100,after:99){buyer:customer{name} match:customer(where:{name:{eq:"bulk"}}){id}}}`
 	b.ReportAllocs()
 	for b.Loop() {
-		got := request(b, h, "staff", doc, nil)
+		got := request(b, h, "staff", doc, vars)
 		if strings.Contains(got, "errors") || strings.Count(got, "bulk") != 100 || strings.Count(got, `"match":{"id"`) != 100 {
 			b.Fatal(got)
 		}
+	}
+	if f.httpCalls.Load() != int64(b.N) || f.selects.Load() != 2*int64(b.N) {
+		b.Fatal(f.httpCalls.Load(), f.selects.Load(), b.N)
 	}
 	b.ReportMetric(float64(f.httpCalls.Load())/float64(b.N), "HTTP/op")
 	b.ReportMetric(float64(f.selects.Load())/float64(b.N), "SQL/op")

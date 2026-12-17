@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
@@ -145,12 +146,28 @@ func (my remote) Query(ctx context.Context, in *graphql.QueryInput, out any) err
 // Plans contain schema and route information only. Tokens, grants, variables
 // and returned rows are evaluated separately for each request.
 type plans struct {
-	managed bool
-	rules   engine.MutationRules
+	execution
+	prepare     sync.Once
+	serviceNode bool
+	managed     bool
+	rules       engine.MutationRules
 	*lru.Cache[string, federation.QueryPlanList]
 }
 
-func (my plans) Retrieve(ctx *federation.PlanningContext, _ *string, planner federation.QueryPlanner) (federation.QueryPlanList, error) {
+func (my *plans) Retrieve(ctx *federation.PlanningContext, _ *string, planner federation.QueryPlanner) (federation.QueryPlanList, error) {
+	// This is Nautilus' first public hook with the merged schema, before
+	// validation and introspection. Its built-in node echoes an arbitrary ID
+	// without reading a service, and this transport has no incremental delivery.
+	my.prepare.Do(func() {
+		s := ctx.Schema
+		my.schema = s
+		delete(s.Directives, "defer")
+		s.Query.Fields = slices.DeleteFunc(s.Query.Fields, func(f *ast.FieldDefinition) bool { return f.Name == "node" })
+		if !my.serviceNode {
+			delete(s.Types, "Node")
+			delete(s.PossibleTypes, "Node")
+		}
+	})
 	if len(ctx.Query) > querylimit.Bytes {
 		return nil, errors.New("document too large")
 	}
@@ -174,6 +191,7 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: c.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var managed map[string]bool
+	var serviceNode bool
 	var sources []*graphql.RemoteSchema
 	services := map[string]*backend{}
 	roots := map[string]string{}
@@ -190,6 +208,7 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", svc.Name, err)
 		}
+		serviceNode = serviceNode || schema.Types["Node"] != nil
 		private := managementTypes(schema)
 		if schema.Subscription != nil {
 			delete(schema.Types, schema.Subscription.Name)
@@ -217,6 +236,9 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 				key := root.Name + "." + f.Name
 				if f.Name == "__schema" || f.Name == "__type" {
 					continue
+				}
+				if key == "Query.node" {
+					return nil, fmt.Errorf("%s: Query.node conflicts with the gateway relay field", svc.Name)
 				}
 				if roots[key] != "" {
 					return nil, fmt.Errorf("duplicate root %s", key)
@@ -248,7 +270,8 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		return joined{b, plan.Schema, name}
 	}
 	cache, _ := lru.New[string, federation.QueryPlanList](256)
-	g, err := federation.New(sources, federation.WithExecutor(&execution{owners: roots}), federation.WithQueryerFactory(&factory), federation.WithQueryPlanCache(plans{managed: c.management != "", rules: rules, Cache: cache}))
+	p := &plans{execution: execution{owners: roots}, serviceNode: serviceNode, managed: c.management != "", rules: rules, Cache: cache}
+	g, err := federation.New(sources, federation.WithExecutor(&p.execution), federation.WithQueryerFactory(&factory), federation.WithQueryPlanCache(p))
 	if err != nil {
 		return nil, err
 	}

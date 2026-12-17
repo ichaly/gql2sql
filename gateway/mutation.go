@@ -15,39 +15,42 @@ import (
 type execution struct {
 	federation.ParallelExecutor
 	owners map[string]string
+	schema *ast.Schema
 }
 
 // Nautilus groups roots by service. Keep the service transaction intact,
 // but never let its map iteration order schedule independent writes.
 func (my *execution) Execute(ctx *federation.ExecutionContext) (map[string]any, error) {
 	plan := ctx.Plan
-	if plan.Operation.Operation != ast.Mutation {
-		return my.ParallelExecutor.Execute(ctx)
+	mutation := plan.Operation.Operation == ast.Mutation
+	if mutation {
+		if err := approval.Check(ctx.RequestContext); err != nil {
+			return nil, err
+		}
 	}
-	// Plans are shared. Check the selected operation on each request before
-	// dispatch, since the host context does not travel over HTTP.
-	if err := approval.Check(ctx.RequestContext); err != nil {
-		return nil, err
+	// Nautilus copies only the outer variable map for each step. gqlparser
+	// mutates nested maps and slices during coercion, so do it once before
+	// any parallel reader starts, including for shared relation predicates.
+	if len(plan.Operation.VariableDefinitions) > 0 {
+		vars, err := validator.VariableValues(my.schema, plan.Operation, ctx.Variables)
+		if err != nil {
+			return nil, err
+		}
+		ctx.Variables = vars
 	}
 	steps := plan.RootStep.Then
-	if len(steps) < 2 {
+	if !mutation || len(steps) < 2 {
 		return my.ParallelExecutor.Execute(ctx)
 	}
 	byService := make(map[string]*federation.QueryPlanStep, len(steps))
-	var schema *ast.Schema
 	for _, step := range steps {
 		source, ok := step.Queryer.(joined)
 		if !ok || byService[source.service] != nil {
 			return nil, errors.New("cannot group mutation roots into service transactions")
 		}
-		schema = source.composed
 		byService[source.service] = step
 	}
-	vars, err := validator.VariableValues(schema, plan.Operation, ctx.Variables)
-	if err != nil {
-		return nil, err
-	}
-	op := &collect.OperationContext{Operation: plan.Operation, Doc: &ast.QueryDocument{Fragments: plan.FragmentDefinitions}, Variables: vars}
+	op := &collect.OperationContext{Operation: plan.Operation, Doc: &ast.QueryDocument{Fragments: plan.FragmentDefinitions}, Variables: ctx.Variables}
 	order := make([]string, 0, len(steps))
 	ordered := make([]*federation.QueryPlanStep, 0, len(steps))
 	for _, field := range collect.CollectFields(op, plan.Operation.SelectionSet, []string{"Mutation", ""}) {
