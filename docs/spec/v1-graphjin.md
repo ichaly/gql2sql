@@ -11,7 +11,7 @@
 | TestCombinedCacheInvalidationSources | 多来源变更使缓存失效 | TestServiceCombinedSources 核对数据库、文件和远程来源变化 |
 | TestCatalogGraphQLControlMutationHelpersIntegration | 预览后按修订应用配置 | TestWorkspaceVersions 绑定操作者、版本和候选摘要，应用不再传正文 |
 | TestCatalogGraphQLDiscoveryIntegration | 按类型搜索并读取详情 | TestWorkspaceVersions、TestCatalogSearch 核对工作区授权、相关度及表列详情。工作流目录另验 |
-| TestCatalogGraphQLWorkflowMutationIntegration | 工作流目录、源码、执行与生命周期 | CMS content.spec.ts 的流程目录、配置和回滚验证业务示例。通用源码登记、脚本哈希、原脚本执行和目录修订尚无等价证据，保留差异 |
+| TestCatalogGraphQLWorkflowMutationIntegration | 工作流目录、源码、执行与生命周期 | [TestWorkflowCatalog](#workflow-catalog) 三库核对原脚本、摘要、修订、权限及生命周期。CMS content.spec.ts 另验业务流程目录和回滚 |
 | TestCodeSQLServiceLiveIndexAndWatch | 文件改动触发代码索引更新 | TestLiveCodeIndex 使用隔离目录及监听器验证更新 |
 | TestMetadataGraphLiveLinksCodeSQLRefs | 元数据引用实时链接到代码 | TestLiveCodeIndex 的 checkCatalogLinks 验证引用 |
 | TestConfigRoleManagement | 添加及移除角色表授权 | TestCasbinPolicy 验证授权和撤销后的实际访问，策略由宿主管理 |
@@ -334,7 +334,7 @@ coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别�
 | core/multidb (5) 629、643、672、703、854 | 五项是预期的子查询文本，涉及数字键、字符串键、嵌套投影和默认键。网关按服务组合和批量键执行，排除内部字符串逐字相同。TestJoinedCollection、TestJoinedFilterBatches、TestJoinedAliases 与 TestNestedServiceFailure 检查实际结果、批次、别名与失败路径 |
 | tests/multidb (8) 63、97、130、172、179、323、365、404 | [TestMultiDBDashboard](../../gateway/multidb_test.go) 对照两种单来源读取、缓存隔离、并发两根和三根及分页变量。130 依赖 MongoDB，排除其原生读取。365 的第三库使用 MySQL 验证路由，详见[网关](#网关) |
 | tests/codesql_live (1) 102 | TestLiveCodeIndex 核对文件变更与元数据引用。代码索引属于可选宿主来源 |
-| tests/catalog_control_plane (15) 19、91、125、168、195、225、250、274、302–305、307、315、375 | 19 为目录搜索，250、274、315 为配置预览、应用与修订，见 TestCatalogSearch、TestWorkspaceVersions。302–305 对应重载、变更预览、查询校验和修订提示，项目使用发布流程与文档校验，排除上游专用管理根。307、375 为调用点。91、125、168、195、225 依赖宿主管理脚本的增查执行改删，排除上游工作流运行时，CMS 验证不能证明脚本源码、摘要和执行一致 |
+| tests/catalog_control_plane (15) 19、91、125、168、195、225、250、274、302–305、307、315、375 | 19 为目录搜索，250、274、315 为配置预览、应用与修订，见 TestCatalogSearch、TestWorkspaceVersions。302–305 对应重载、变更预览、查询校验和修订提示，项目使用发布流程与文档校验，排除上游专用管理根。307、375 为调用点。91、125、168、195、225 见[工作流目录](#workflow-catalog)，宿主运行时用独立测试模块验证 |
 
 ### 其他数据库与模拟器
 
@@ -559,3 +559,14 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 | serv/annotations 104、397、410，serv/feedback 46，serv/skills 17、31 | 上游含批注审核、自己消息的评价和个人或共享技能。TestAgentWrites 覆盖暂停写入与归属，TestServiceJournal 验证任务结果，TestRunReview 覆盖审核。评分、技能发布规则属宿主，不向引擎添加业务根 |
 | serv/upload_storage 39 | 上游为 multipart 存储路径模板，无可执行 GraphQL 操作，交由上传宿主处理 |
 | serv/warehouse_source 146 | 上游依赖环境指定的外部仓库。该仓库方言在三库范围外，不计 SQL 通过 |
+
+## 工作流目录和源码 {#workflow-catalog}
+
+[上游工作流集成用例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/catalog_control_plane_test.go#L87-L243)由 [TestWorkflowCatalog](../../internal/graphjintest/workflow_catalog_test.go) 对照。仅在独立测试宿主中执行固定版本的两个函数。没有向引擎或 CMS 注册脚本服务。
+
+| 上游原预期 | 项目契约、理由与核对方法 |
+|---|---|
+| 91、195 按名称创建和更新，返回单对象、源码摘要和目录修订 | 表突变返回严格单元素列表，使用独立 ID 和唯一名称。Derived 生成目录编号、标题和 SHA-256，预期摘要由外部 shasum 对原文计算并固定。独立 SQL 读取源码、摘要和有序标签。租户修订由 change.Clock 在提交后读取，创建、更新、删除分别检查非空且变化，避免让客户端写入版本 |
+| 125 目录按类型、搜索词和相关度查找，摘要不含源码，授权根返回代码和摘要 | 在专用工作流表按同一完整词组查找，按名称稳定排序并取前五条。另一租户有同标题记录，读者只得本租户的编号、标题与说明，精确核对全部字段。授权查询另验完整源码及哈希，两条读取各一条 SQL。混合目录的评分属于宿主，相关度另见 TestCatalogSearch，不将跨字段搜索视作评分 |
+| 168 执行指定工作流，返回名称、成功状态、结果 JSON 和空错误 | 名称对应唯一目标键，变量描述映射为必填 customerId 参数。用授权动作锁定目标并按键和租户从事务读取源码，以隔离的 QuickJS 执行。成功要求无 GraphQL 错误且完整字符串分别等于 `{"customer_id":42,"ok":true}` 和 `{"customer_id":42,"updated":true}`。不维护重复的状态和错误字段。只读身份读取源码、执行、增改删全部拒绝且零 SQL |
+| 225 删除后返回名称、删除标志和修订 | 项目返回被删行名称列表。直接查表确认零行，目录查询为空列表，修订变化，再执行得到 action targets unavailable，无数据且处理器累计只调用两次 |
