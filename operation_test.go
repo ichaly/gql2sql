@@ -140,9 +140,12 @@ func TestFragmentBudgets(t *testing.T) {
 				b.WriteString("} ")
 			}
 			b.WriteString("{products{...F0}}")
-			_, err := parseDocument(b.String())
-			if (err == nil) != (n == 22) || err != nil && len(err.Error()) > 256 {
-				t.Fatalf("reverse=%t depth=%d: %v", reverse, n, err)
+			doc := b.String()
+			for cycle, query := range []string{doc, strings.Replace(doc, "id}", "...F0}", 1)} {
+				_, err := parseDocument(query)
+				if (err == nil) != (cycle == 0 && n == 22) || err != nil && len(err.Error()) > 256 {
+					t.Fatalf("reverse=%t depth=%d cycle=%d: %v", reverse, n, cycle, err)
+				}
 			}
 		}
 	}

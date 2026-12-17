@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -80,6 +81,18 @@ func checkQueryRelations(t *testing.T, db *sql.DB, d catalog.Dialect, cases inve
 	if len(docs) != 47 {
 		t.Fatal(len(docs))
 	}
+	const parsePath = "core/internal/graph/parse_test.go"
+	docs["parseRange"] = strings.Replace(cases.documentAt(t, parsePath, 7, 18), "AND:", "and:", 1)
+	// Three qcode fixtures are byte-identical copies. Bind each pair to
+	// one data assertion without granting a pass to the upstream replay.
+	for i := 1; i <= 8; i++ {
+		path := fmt.Sprintf("core/corpus/%d", i)
+		doc := cases.documentAt(t, path, 1, 1)
+		if i <= 3 && doc != cases.documentAt(t, fmt.Sprintf("core/internal/qcode/corpus/%03d.gql", i), 1, 1) {
+			t.Fatal("corpus pair diverged", path)
+		}
+		docs[path] = doc
+	}
 	bind := func(t *testing.T, api *engine.Engine, schema clientSchema, expected int) (func(string, row) string, func(string, row, row) string) {
 		seen := map[string]bool{}
 		t.Cleanup(func() {
@@ -97,6 +110,11 @@ func checkQueryRelations(t *testing.T, db *sql.DB, d catalog.Dialect, cases inve
 			// GraphJin resolves table names implicitly. This schema has one
 			// published name per link and uses the actual introspected type.
 			switch fn {
+			case "core/corpus/5":
+				// With an additional predicate, both keys belong in where.
+				original = strings.Replace(original, "product(id: $PRODUCT_ID, where: {", "products(where: { id: {eq: $PRODUCT_ID},", 1)
+			case "core/corpus/6":
+				original = strings.Replace(original, "product(", "products(", 1)
 			case "withNestedWhere":
 				original = strings.Replace(original, "users:", "commenter:", 1)
 			case "oneToManyReverse":
@@ -144,7 +162,7 @@ func checkQueryRelations(t *testing.T, db *sql.DB, d catalog.Dialect, cases inve
 				{"id": 4, "fullName": "Di", "email": nil, "products": []row{}},
 			}})
 		})
-		translate, check := bind(t, api, schema, 34)
+		translate, check := bind(t, api, schema, 43)
 		// Independent relational controls. Scalar inputs stay numeric on all
 		// dialects and a missing single-valued edge must be JSON null.
 		products := func(query string, project func(*sql.Rows) row) row {
@@ -227,9 +245,9 @@ func checkQueryRelations(t *testing.T, db *sql.DB, d catalog.Dialect, cases inve
 			check(fn, nil, users)
 		}
 
-		for _, fn := range []string{"withWhereAndList", "withWhereIsNull", "withWhereMultiOr"} {
+		for _, fn := range []string{"withWhereAndList", "withWhereIsNull", "withWhereMultiOr", "core/corpus/2", "core/corpus/3", "core/corpus/4"} {
 			condition := "id IS NOT NULL AND price>10"
-			if fn == "withWhereMultiOr" {
+			if fn == "withWhereMultiOr" || fn == "core/corpus/2" {
 				condition = "id IS NOT NULL OR price>10 OR price<20"
 			}
 			want := products("SELECT id,name,price FROM path_products WHERE "+condition+" ORDER BY id", func(records *sql.Rows) row {
@@ -315,14 +333,17 @@ func checkQueryRelations(t *testing.T, db *sql.DB, d catalog.Dialect, cases inve
 		}
 		check("searchQuery", row{"query": "alp"}, row{"products": namesOnly[:1]})
 		check("searchQuery", row{"query": "absent"}, row{"products": []row{}})
-		orderedNames := products("SELECT id,name FROM path_products ORDER BY price DESC,id", func(records *sql.Rows) row {
-			var id int
-			var name string
-			if err := records.Scan(&id, &name); err != nil {
-				t.Fatal(err)
-			}
-			return row{"id": id, "name": name}
-		})
+		productNames := func(suffix string) row {
+			return products("SELECT id,name FROM path_products "+suffix, func(records *sql.Rows) row {
+				var id int
+				var name string
+				if err := records.Scan(&id, &name); err != nil {
+					t.Fatal(err)
+				}
+				return row{"id": id, "name": name}
+			})
+		}
+		orderedNames := productNames("ORDER BY price DESC,id")
 		check("warehouseColumnProjection", nil, orderedNames)
 		// Upstream uses a sibling cursor. Check every row token before
 		// resuming from each successive position, including the null price.
@@ -354,14 +375,38 @@ func checkQueryRelations(t *testing.T, db *sql.DB, d catalog.Dialect, cases inve
 		checkListResult(t, db, api, "withCursor", page, vars, row{"products": []row{}})
 		// Use boundary values and a duplicate price to discriminate
 		// per-price selection from ordinary sorting.
-		defer exec(t, "DELETE FROM path_products WHERE id>=19")
+		defer exec(t, "DELETE FROM path_products WHERE id>=15")
+		exec(t, "INSERT INTO path_products(id,name,price) VALUES (15,'Imperial Tea',10),(16,'Imperial Pen',12)")
+		for _, price := range []int{10, 12} {
+			check("core/corpus/5", row{"PRODUCT_ID": 15, "PRODUCT_PRICE": price}, productNames(fmt.Sprintf("WHERE id=15 AND price=%d", price)))
+		}
+		check("core/corpus/6", nil, productNames("WHERE id=15"))
+		check("core/corpus/7", nil, productNames("WHERE name LIKE '%Imperial%' ORDER BY id"))
+		exec(t, "DELETE FROM path_products WHERE id=15")
+		check("core/corpus/6", nil, row{"products": []row{}})
+		deny = "products"
+		checkDenied(t, api, ctx, db, translate("core/corpus/7", nil), nil, 0)
+		deny = ""
 		exec(t, "INSERT INTO path_products(id,user_id,name,price) VALUES (19,1,'before',99),(20,1,'start',23),(21,2,'tie',23),(27,2,'end',24),(28,1,'after',98)")
-		check("withComplexArgs", nil, row{"products": []row{{"id": 27, "name": "end", "price": 24}, {"id": 20, "name": "start", "price": 23}}})
-		check("(package)", nil, row{"products": []row{
-			{"id": 27, "name": "end", "price": 24, "user": row{"fullName": "Bo", "picture": nil}},
-			{"id": 20, "name": "start", "price": 23, "user": row{"fullName": "Ada", "picture": "a"}},
-			{"id": 21, "name": "tie", "price": 23, "user": row{"fullName": "Bo", "picture": nil}},
-		}})
+		for _, fn := range []string{"withComplexArgs", "core/corpus/1", "parseRange"} {
+			check(fn, nil, row{"products": []row{{"id": 27, "name": "end", "price": 24}, {"id": 20, "name": "start", "price": 23}}})
+		}
+		for _, fn := range []string{"(package)", "core/corpus/8"} {
+			check(fn, nil, row{"products": []row{
+				{"id": 27, "name": "end", "price": 24, "user": row{"fullName": "Bo", "picture": nil}},
+				{"id": 20, "name": "start", "price": 23, "user": row{"fullName": "Ada", "picture": "a"}},
+				{"id": 21, "name": "tie", "price": 23, "user": row{"fullName": "Bo", "picture": nil}},
+			}})
+		}
+	})
+	t.Run("fragment_typename", func(t *testing.T) {
+		// This parser fixture selects a separate first and last name, unlike the webshop seed.
+		exec(t, "CREATE TABLE path_people(id INTEGER PRIMARY KEY,email VARCHAR(40),first_name VARCHAR(20),last_name VARCHAR(20),created_at INTEGER)")
+		defer exec(t, "DROP TABLE path_people")
+		exec(t, "INSERT INTO path_people VALUES(7,'a@example.invalid','Ada','Li',100)")
+		api, _ := open(t, engine.Config{Resources: []engine.Resource{{Table: "path_people", Name: "Users", PublicName: "users", Fields: []string{"id", "email", "first_name", "last_name", "created_at"}}}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+		doc := strings.NewReplacer("on user {", "on Users {", "first_name", "firstName", "last_name", "lastName", "created_at", "createdAt").Replace(cases.documentAt(t, parsePath, 28, 31))
+		checkListResult(t, db, api, parsePath, doc, nil, row{"users": []row{{"id": 7, "email": "a@example.invalid", "firstName": "Ada", "lastName": "Li", "createdAt": 100, "__typename": "Users"}}})
 	})
 	t.Run("collections", func(t *testing.T) {
 		// The upstream many-to-many pair uses a junction, not the direct

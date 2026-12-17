@@ -135,3 +135,24 @@
 | 2406 (14,73)、2435 (13,72) | 辅助函数先预览再提交 | 项目以保存、预览、发布为单一路径。businessCoordinates 另验证撤权期间无法提交，授权恢复后同一有效预览可发布，独立 SQL 核对数据 |
 
 上述 admin 子测试见 [工作区](../../admin/workspace_test.go)、[事件](../../admin/events_test.go)和[注册文档](../../admin/schema_stream_test.go)。网关组合测试使用两个独立 SQLite 来源。通用管理语义与项目差异分别登记，未将上游专有宿主能力记为通过。
+
+## 编译器文档和关系查询 {#compiler-documents}
+
+按 inventory.tsv 的文件、行和列复核 127 个来源位置，包括 58 个 graph、11 个 psql 文档、11 个语料位置及 47 个 psql 查询。下表路径相对 core，graph、psql、qcode 位于 internal 下，Go 文件省略 _test.go。计数包括重复、错误输入、期望值和生成器。它们不等于 127 个独立 SQL 成功结果。保留固定上游文本，仅在测试中按自省替换字段和类型。
+
+| 来源与位置数 | 上游预期 | 项目断言与入口 |
+|---|---|---|
+| corpus/1、8 和 qcode/corpus/001.gql · 3 | 范围、降序、按价格去重或投影所有者 | query_relations 在 [20,28) 边界与同价行中逐项检查。去重选最小主键，未去重保留三行及 picture 空值 |
+| corpus/2–4 和 qcode/corpus/002、003.gql · 5 | OR、AND、对象及列表条件 | query_relations 对照独立条件 SQL。前三对语料各自核对原文一致后共用数据断言 |
+| corpus/5–6 · 2 | product 单条，允许 id 和 where 并用 | 只发布 products。有附加条件时主键并入 where，否则用 id。按价格命中、未命中及删除前后严格核对一项列表或空列表 |
+| corpus/7 · 1 | 搜索 Imperial | query_relations 对照独立 SQL 的两行顺序，撤权后零 SQL |
+| graph/parse · 3 | 大写 AND、片段重复选择、保留字字符串 | query_relations 使用 and、Users 和公开列名，核对 __typename 及全部投影。documents 把 fragment 当普通字符串 |
+| graph/lex · 9 | 字符串转义、词法错误、内部存储复用 | documents 核对嵌入订阅的完整文本、反斜杠、控制字符、Unicode、普通字符串与数据库原值。非法点号与小数在 SQL 前拒绝。上游词法器的指针共享不属于公开接口 |
+| graph/bom 和 psql/bom_dialects、string_escape_dialects · 7 | 忽略标记、解码转义 | documents/source_unicode 区分文档标记与字符串里的原始字符，对照绑定值、SQL 与行 |
+| graph/fragment_forward 和 psql/fragment_forward_dialects · 14 | 前向、共享引用、循环、缺失及上下文名 | documents/fragments 核对等价 SQL、参数及拒绝。keywords 核对字段和操作名，拒绝无类型变量。生成链由 TestFragmentBudgets 双向验证，22 层通过，23、100、101、3000 层或循环拒绝，错误不超过 256 字节 |
+| graph/contextual_names 和 psql/contextual_names_dialects · 6 | 关键字可作名称，大写 TRUE 可解析为布尔 | keywords 按公开列和别名核对大小写、标识符引用及片段名。拒绝将枚举或布尔当字符串、用 TRUE 代替 true、以 on 命名片段 |
+| graph/complete_argument · 3 | 完整消费参数 | keywords 对照有效记录，两个多余输入均语法报错且零 SQL |
+| graph/variable_default 和 psql/variable_default_dialects、variable_default_storage · 3 | 默认值及其存储独立 | documents 验证默认值、覆盖值与重复执行。拒绝未使用的变量，列表通过实际过滤条件消费 |
+| graph/op_query_text · 7 | 截取单操作文本 | registered_text 保留完整登记文档，逐字节比较注释与片段 |
+| graph/utils · 17 | 快速识别操作头 | TestCompilerOperationHeaders 解析类型和名称，在 SQLite 核对具名选择与纯注释拒绝。未将操作头识别当成完整业务执行 |
+| psql/query · 47 | 隐式表名、关系、条件、合成表、分区及聚合 | query_relations 分别核对直接查询 34、集合 7、授权与分区 2。aggregate_forms 单独以分组 SQL 核对 745、775、786、797 行的去重、计数、多指标与过滤 |

@@ -37,14 +37,23 @@ func checkDocuments(t *testing.T, f fixture, d catalog.Dialect, cases inventory)
 	t.Run("embedded_strings", func(t *testing.T) {
 		// GraphJin graph/lex_test.go and Test_lex_JSON. The embedded operation
 		// exceeds the upstream name limit, so compare the full description.
-		for _, raw := range []string{
-			`"subscription s { invoices(where: {status: {eq: \"failed\"}}) { id } }"`,
-			`"c:\\tmp"`, `"one\ttwo\nthree"`, `"caf\u00e9"`, `"keep\\q"`,
-			`"{\"field1\":\"value1\", \"field2\":\"value2\"}"`, `"fragment"`,
+		lex := compilerDocuments(t, cases, "core/internal/graph/lex_test.go", 9)
+		for _, source := range []string{
+			lex[60], lex[64], lex[68], lex[72], lex[76], lex[103],
+			cases.documentAt(t, "core/internal/graph/parse_test.go", 52, 28),
+			`"{\"field1\":\"value1\", \"field2\":\"value2\"}"`,
 		} {
+			start, end := strings.IndexByte(source, '"'), strings.LastIndexByte(source, '"')
+			if start < 0 || end <= start {
+				t.Fatal(source)
+			}
+			raw := source[start : end+1]
 			var value string
 			if err := json.Unmarshal([]byte(raw), &value); err != nil {
 				t.Fatal(err)
+			}
+			if source == lex[60] && value != lex[61] {
+				t.Fatal(value, lex[61])
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE products SET description="+d.Bind(1)+" WHERE id=1", value); err != nil {
 				t.Fatal(err)
@@ -57,6 +66,11 @@ func checkDocuments(t *testing.T, f fixture, d catalog.Dialect, cases inventory)
 			checkListResult(t, tx, f.api, raw, doc, nil, map[string]any{"products": []any{map[string]any{"id": 1, "description": actual}}})
 		}
 		rejectDocument(t, tx, f.api, `{products(where:{description:{eq:"keep\q"}}){id}}`)
+		for _, line := range []int{144, 150} {
+			if msg := rejectDocument(t, tx, f.api, lex[line]); !strings.Contains(msg, "Syntax Error") {
+				t.Fatal(line, msg)
+			}
+		}
 	})
 	t.Run("strings", func(t *testing.T) {
 		for _, raw := range []string{`"C:\\"`, `"\\"`, `"\uD83D\uDE00"`, `"\uD834\uDD1E"`, `"a\uFEFFb"`, `"\\uD83D\\uDE00"`} {
@@ -418,6 +432,46 @@ func checkKeywords(t *testing.T, db *sql.DB, d catalog.Dialect, cases inventory)
 		}
 	}
 	row["alias"], row["fragment"], row["ON"], row["True"] = on, fragment, on, yes
+	names := compilerDocuments(t, cases, "core/internal/graph/contextual_names_test.go", 5)
+	for line, source := range names {
+		doc := strings.NewReplacer("on products", "on Switches", "products", "switches").Replace(source)
+		switch line {
+		case 6:
+			// Only canonical fields are exposed. Preserve casing in response aliases.
+			doc = strings.Replace(doc, "ON True", "ON:on True:true", 1)
+			checkListResult(t, tx, api, doc, doc, nil, map[string]any{"switches": []map[string]string{
+				{"on": on, "true": yes, "false": no, "ON": on, "True": yes, "alias": on},
+			}})
+		case 21:
+			// Enum and boolean literals are not valid for these string columns.
+			rejectDocument(t, tx, api, doc)
+		case 35:
+			doc = strings.NewReplacer("(where: {available: {eq: ", "{ id @include(if:", "}}) { id }", ") }").Replace(doc)
+			if msg := rejectDocument(t, tx, api, doc); !strings.Contains(msg, "Boolean") {
+				t.Fatal(msg)
+			}
+		case 43:
+			if msg := rejectDocument(t, tx, api, doc); !strings.Contains(msg, "Syntax Error") {
+				t.Fatal(msg)
+			}
+		case 46:
+			checkListResult(t, tx, api, doc, doc, nil, map[string]any{"switches": []map[string]string{{"id": id}}})
+		default:
+			t.Fatal(line, source)
+		}
+	}
+	// A contextual name can be an operation name or a column, but variables must have types.
+	fragments := compilerDocuments(t, cases, "core/internal/graph/fragment_forward_test.go", 11)
+	for _, tc := range []struct {
+		line         int
+		field, value string
+	}{{79, "fragment", fragment}, {80, "id", id}} {
+		doc := strings.Replace(fragments[tc.line], "products", "switches", 1)
+		checkListResult(t, tx, api, doc, doc, nil, map[string]any{"switches": []map[string]string{{tc.field: tc.value}}})
+	}
+	if msg := rejectDocument(t, tx, api, fragments[81]); !strings.Contains(msg, "Syntax Error") {
+		t.Fatal(msg)
+	}
 	argument := func(line, column int) string {
 		return "{switches(where:" + cases.documentAt(t, "core/internal/graph/complete_argument_test.go", line, column) + "){id}}"
 	}
@@ -438,7 +492,6 @@ func checkKeywords(t *testing.T, db *sql.DB, d catalog.Dialect, cases inventory)
 	}
 	for _, doc := range []string{
 		`fragment on on Switches{id} query{switches{...on}}`,
-		`{switches{id @include(if:TRUE)}}`,
 		`{switches{id @include(if:False)}}`,
 		`{switches{on.true}}`,
 		`{switches{on .true}}`,
