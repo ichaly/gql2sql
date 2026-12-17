@@ -22,7 +22,7 @@ const upstreamCommit = "555f86664021dddbe0a325486127c8ff4c97d71e"
 
 type sample struct {
 	path, function, query, missing string
-	line                           int
+	line, column                   int
 	vars                           map[string]any
 	want                           json.RawMessage
 }
@@ -91,7 +91,10 @@ func scanGo(path string, data []byte, out *inventory) error {
 	for _, example := range doc.Examples(file) {
 		output["Example"+example.Name] = strings.TrimSpace(example.Output)
 	}
-	position := func(pos token.Pos) int { return fset.Position(pos).Line }
+	at := func(pos token.Pos, name, query string) sample {
+		p := fset.Position(pos)
+		return sample{path: path, function: name, query: query, line: p.Line, column: p.Column}
+	}
 	for _, decl := range file.Decls {
 		if global, ok := decl.(*ast.GenDecl); ok && (global.Tok == token.VAR || global.Tok == token.CONST) {
 			ast.Inspect(global, func(n ast.Node) bool {
@@ -99,7 +102,7 @@ func scanGo(path string, data []byte, out *inventory) error {
 				if ok && lit.Kind == token.STRING {
 					q, err := strconv.Unquote(lit.Value)
 					if err == nil && looksLikeDocument(q) {
-						out.samples = append(out.samples, sample{path: path, function: "(package)", query: q, line: position(lit.Pos())})
+						out.samples = append(out.samples, at(lit.Pos(), "(package)", q))
 					}
 				}
 				return true
@@ -169,7 +172,7 @@ func scanGo(path string, data []byte, out *inventory) error {
 					break
 				}
 				calls++
-				s := sample{path: path, function: name, line: position(n.Pos())}
+				s := at(n.Pos(), name, "")
 				q, found := expressionString(n.Args[i], bindings, 0)
 				if !found {
 					s.missing = "dynamic operation or helper argument"
@@ -205,7 +208,7 @@ func scanGo(path string, data []byte, out *inventory) error {
 			}
 			literals[q] = true
 			if len(local[q]) == 0 {
-				local[q] = []sample{{path: path, function: name, query: q, line: position(lit.Pos())}}
+				local[q] = []sample{at(lit.Pos(), name, q)}
 			}
 			return true
 		})
@@ -256,7 +259,7 @@ func readInventory(root string) (inventory, error) {
 			return scanGo(rel, data, &out)
 		}
 		if looksLikeDocument(string(data)) {
-			out.samples = append(out.samples, sample{path: rel, line: 1, query: string(data)})
+			out.samples = append(out.samples, sample{path: rel, line: 1, column: 1, query: string(data)})
 		}
 		return nil
 	})

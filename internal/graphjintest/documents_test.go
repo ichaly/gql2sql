@@ -374,7 +374,9 @@ func TestCompilerDocumentCatalog(t *testing.T) {
 // TestUserArtifactSavedQueryOverridesGlobalOnlyForOwner. The host picks the
 // registered instance after identifying the caller. No request selects a scope.
 func TestServiceSavedQueryOwner(t *testing.T) {
-	compilerDatabases(t, checkedInventory(t), "serv/artifact_overlay_test.go", 35, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+	cases := checkedInventory(t)
+	runner := compilerDocuments(t, cases, "agent/eval/runner_test.go", 19)
+	compilerDatabases(t, cases, "serv/artifact_overlay_test.go", 35, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 		cfg := documentConfig(t, db, map[string]int{"users": 1})
 		for _, stmt := range []string{"ALTER TABLE registered_users ADD COLUMN name VARCHAR(20)", "UPDATE registered_users SET name='Alice' WHERE id=1", "INSERT INTO registered_users VALUES(2,'Bob')"} {
 			if _, err := db.Exec(stmt); err != nil {
@@ -383,6 +385,25 @@ func TestServiceSavedQueryOwner(t *testing.T) {
 		}
 		cfg.Resources[0].Fields = []string{"id", "name"}
 		cfg.DefaultLimit = 2
+		t.Run("read_only", func(t *testing.T) {
+			readonly := cfg
+			readonly.ReadOnly = true
+			api, err := engine.New(t.Context(), db, d.dialect, readonly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer api.Retire()
+			const blocked = "mutation blocked on read-only data source"
+			for _, doc := range []string{runner[733], docs[201], docs[267]} {
+				if msg := rejectDocument(t, db, api, doc); msg != blocked {
+					t.Fatal(doc, msg)
+				}
+			}
+			if saved, err := api.WithDocuments([]string{docs[201]}); saved != nil || err == nil || !strings.Contains(err.Error(), blocked) {
+				t.Fatal("registered mutation", err)
+			}
+			checkListResult(t, db, api, "unchanged", "{users(orderBy:{id:asc}){id name}}", nil, map[string]any{"users": []map[string]any{{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}}})
+		})
 		base, err := engine.New(t.Context(), db, d.dialect, cfg)
 		if err != nil {
 			t.Fatal(err)

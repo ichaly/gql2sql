@@ -2474,13 +2474,13 @@ func TestReplay(t *testing.T) {
 	}
 	iw := csv.NewWriter(inv)
 	iw.Comma = '\t'
-	iw.Write([]string{"source", "function", "suite", "document"})
+	iw.Write([]string{"source", "function", "suite", "document", "column"})
 	for _, s := range cases.samples {
 		state := s.missing
 		if state == "" {
 			state = "static"
 		}
-		iw.Write([]string{s.location(), s.function, scope(s), state})
+		iw.Write([]string{s.location(), s.function, scope(s), state, strconv.Itoa(s.column)})
 	}
 	iw.Flush()
 	if err := iw.Error(); err != nil {
@@ -2527,7 +2527,7 @@ func TestReplay(t *testing.T) {
 			t.Run("windows", func(t *testing.T) { checkWindows(t, f.db, d.dialect, cases) })
 			t.Run("keywords", func(t *testing.T) { checkKeywords(t, f.db, d.dialect, cases) })
 			t.Run("column_policy", func(t *testing.T) { checkColumnPolicy(t, f.db, d.dialect, cases) })
-			t.Run("registered_text", func(t *testing.T) { checkRegisteredText(t, f.db, d.dialect) })
+			t.Run("registered_text", func(t *testing.T) { checkRegisteredText(t, f.db, d.dialect, cases) })
 			t.Run("documents", func(t *testing.T) { checkDocuments(t, f, d.dialect, cases) })
 			t.Run("range pairs", func(t *testing.T) { checkRangePairs(t, f, cases) })
 			t.Run("bulk rejections", func(t *testing.T) { checkBulkRejections(t, f, cases) })
@@ -2587,7 +2587,7 @@ func checkSamples(t *testing.T, f fixture, d database, cases inventory, out stri
 	defer file.Close()
 	w := csv.NewWriter(file)
 	w.Comma = '\t'
-	w.Write([]string{"source", "function", "suite", "original", "explicit", "original_detail", "explicit_detail", "oracle"})
+	w.Write([]string{"source", "function", "suite", "original", "explicit", "original_detail", "explicit_detail", "oracle", "column"})
 	for _, s := range cases.samples {
 		kind := scope(s)
 		var a, b verdict
@@ -2627,7 +2627,7 @@ func checkSamples(t *testing.T, f fixture, d database, cases inventory, out stri
 			a, b = runSample(t.Context(), f, s)
 			oracle = "upstream Output"
 		}
-		w.Write([]string{s.location(), s.function, kind, a.status, b.status, a.detail, b.detail, oracle})
+		w.Write([]string{s.location(), s.function, kind, a.status, b.status, a.detail, b.detail, oracle, strconv.Itoa(s.column)})
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {

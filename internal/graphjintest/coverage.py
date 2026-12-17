@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 from collections import Counter
@@ -57,6 +58,10 @@ def review_notes(cases):
 
 
 def declarations(report):
+    # Pinned source, function, suite, document status and byte column for all 2,111 records.
+    inventory = (report / "inventory.tsv").read_bytes()
+    if hashlib.sha256(inventory).hexdigest() != "f28d384f73e953638d046fa03634426a5cc1491359be646e7fe3e4d89c829526":
+        raise ValueError("inventory.tsv differs from the reviewed upstream coordinates")
     # Pin identities independently of the executor's filtering and observed results.
     with Path(__file__).with_name("baseline.tsv").open() as data:
         rows = list(csv.DictReader(data, delimiter="\t"))

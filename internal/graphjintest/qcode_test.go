@@ -12,11 +12,26 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 )
 
+// One line may contain both a document and its expected projection.
+func (my inventory) documentAt(t *testing.T, path string, line, column int) string {
+	t.Helper()
+	for _, op := range my.samples {
+		if op.path == path && op.line == line && op.column == column && op.query != "" {
+			return op.query
+		}
+	}
+	t.Fatalf("missing document at %s:%d:%d", path, line, column)
+	return ""
+}
+
 func compilerDocuments(t *testing.T, cases inventory, source string, count int) map[int]string {
 	t.Helper()
 	docs := map[int]string{}
 	for _, op := range cases.samples {
 		if op.path == source {
+			if _, exists := docs[op.line]; exists {
+				t.Fatalf("%s contains multiple samples on one line, select by column", op.location())
+			}
 			docs[op.line] = op.query
 		}
 	}

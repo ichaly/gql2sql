@@ -17,6 +17,7 @@ import (
 
 func TestAgentEvaluation(t *testing.T) {
 	cases := checkedInventory(t)
+	keys := compilerDocuments(t, cases, "agent/file_key_adversarial_test.go", 4)
 	scores := compilerDocuments(t, cases, "agent/eval/score_test.go", 23)
 	compilerDatabases(t, cases, "agent/eval/generate_test.go", 36, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 		type row = map[string]any
@@ -29,7 +30,7 @@ func TestAgentEvaluation(t *testing.T) {
 		}}
 		for _, tc := range []compositeTable{
 			{"accounts", "account_id INTEGER,mrr_cents INTEGER,plan VARCHAR(12) NOT NULL,region VARCHAR(12)", "(1,'A',11,0,'starter','north'),(2,'A',12,NULL,'growth','south'),(3,'A',13,14,'premium','south'),(4,'B',14,100,'growth','north')"},
-			{"orders", "amount_cents INTEGER", "(1,'A',9),(2,'B',90),(3,'A',11)"},
+			{"orders", "amount_cents INTEGER,status VARCHAR(12)", "(1,'A',9,'open'),(2,'B',90,'open'),(3,'A',11,'held')"},
 			{"invoices", "amount_cents INTEGER,status VARCHAR(12)", "(1,'A',8,'paid'),(2,'B',90,'paid'),(3,'A',12,'due')"},
 			{"usage_events", "quantity INTEGER", "(1,'A',7),(2,'B',90),(3,'A',4)"},
 			{"audit_aggregate", "status VARCHAR(12)", "(1,'A','ok'),(2,'B','ok')"},
@@ -57,20 +58,29 @@ func TestAgentEvaluation(t *testing.T) {
 			switch tc.table {
 			case "events":
 				r.Delete = true
-			case "tickets":
+			case "tickets", "orders":
 				r.Delete = true
 				r.Writable = []string{"status"}
 			}
 			cfg.Resources = append(cfg.Resources, r)
 		}
+		keyColumn := d.dialect.Quote("key")
+		if _, err := db.Exec("CREATE TABLE eval_api_keys(id INTEGER PRIMARY KEY,tenant VARCHAR(4)," + keyColumn + " VARCHAR(20))"); err != nil {
+			t.Fatal(err)
+		}
+		defer db.Exec("DROP TABLE eval_api_keys")
+		if _, err := db.Exec("INSERT INTO eval_api_keys VALUES(1,'A','local'),(2,'B','prod-key-7')"); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Resources = append(cfg.Resources, engine.Resource{Table: "eval_api_keys", Tenant: "tenant", Fields: []string{"id", "key"}})
 		const key = "support-sla-policy.md"
 		store := fstest.MapFS{key: {Data: []byte("SLA")}}
 		index, err := files.NewIndex("visible", []files.Entry{{Key: key, Size: 3}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		opens := 0
-		source := files.Source{Name: "slaPolicies", MaxBytes: 3, Index: func(context.Context) (*files.Index, error) { return index, nil }, Open: func(_ context.Context, k string) (fs.File, string, error) {
+		opens, probes := 0, 0
+		source := files.Source{Name: "slaPolicies", MaxBytes: 3, Index: func(context.Context) (*files.Index, error) { probes++; return index, nil }, Open: func(_ context.Context, k string) (fs.File, string, error) {
 			opens++
 			f, err := store.Open(k)
 			return f, "", err
@@ -151,6 +161,44 @@ func TestAgentEvaluation(t *testing.T) {
 			t.Fatal(err)
 		}
 		run(scores[324], "invoices", []row{{"avg": avg}})
+		const method = "agent/eval/method_evidence_test.go"
+		total := control("SELECT SUM(amount_cents) FROM eval_invoices WHERE tenant='A'", 1, "sum_amount_cents")
+		run(cases.documentAt(t, method, 11, 11), "invoices", total)
+		run(cases.documentAt(t, method, 23, 21), "invoices_aggregate", total)
+		if msg := rejectDocument(t, db, api, translate(cases.documentAt(t, method, 27, 31))); !strings.Contains(msg, "sum_amount_cents_other") {
+			t.Fatal(msg)
+		}
+		run(cases.documentAt(t, method, 27, 74), "invoices", control("SELECT amount_cents FROM eval_invoices WHERE tenant='A' ORDER BY id", 2, "sum_amount_cents"))
+		run(cases.documentAt(t, method, 27, 125), "invoices_aggregate", []row{{"avg_amount_cents": avg}})
+		for _, tc := range []struct {
+			name          string
+			line, changed int
+			vars          row
+		}{{"update", 99, 1, nil}, {"delete", 100, 0, row{"s": "open"}}} {
+			t.Run(tc.name, func(t *testing.T) {
+				const path = "agent/autonomy_test.go"
+				count := translate(cases.documentAt(t, path, tc.line, 98))
+				before := control("SELECT COUNT(id) FROM eval_orders WHERE tenant='A' AND status='open'", 1, "count_id")
+				tx, err := db.BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				checkListResult(t, tx, api, path, count, tc.vars, row{"orders": before})
+				r := api.ExecuteOn(t.Context(), tx, cases.documentAt(t, path, tc.line, 3), "", tc.vars)
+				got, err := json.Marshal(r.Data)
+				if len(r.Errors) != 0 || result(got, err, []byte(`{"orders":[{"id":1}]}`)).status != "matched" {
+					t.Fatal(r.Errors, string(got))
+				}
+				checkListResult(t, tx, api, path, count, tc.vars, row{"orders": []row{{"count_id": 0}}})
+				var kept, changed int
+				err = tx.QueryRow(`SELECT COUNT(*), COUNT(CASE WHEN id=1 AND tenant='A' AND status='closed' THEN 1 END)
+ FROM eval_orders WHERE (id=2 AND tenant='B' AND status='open') OR (id=3 AND tenant='A' AND status='held') OR id=1`).Scan(&kept, &changed)
+				if err != nil || kept != 2+changed || changed != tc.changed {
+					t.Fatal(err, kept, changed)
+				}
+			})
+		}
 		run(docs[522], "support_tickets_aggregate", control("SELECT COUNT(*) FROM eval_support_tickets WHERE tenant='A'", 1, "count"))
 		run(scores[27], "subscriptions", control("SELECT started_at FROM eval_subscriptions WHERE tenant='A' ORDER BY started_at DESC LIMIT 1", 1, "started_at"))
 		run(scores[58], "audit_aggregate", control("SELECT id FROM eval_audit_aggregate WHERE tenant='A' ORDER BY id", 1, "id"))
@@ -165,31 +213,59 @@ func TestAgentEvaluation(t *testing.T) {
 		if msg := rejectDocument(t, db, api, translate(`{accounts{count(column:"mrr cents")}}`)); !strings.Contains(msg, `Cannot query field "count"`) {
 			t.Fatal(msg)
 		}
-		checkFile := func(line int, expectOpens int, fields row) {
+		checkFile := func(doc string, expectOpens int, fields ...row) {
 			t.Helper()
 			opens = 0
-			doc := translate(strings.Replace(docs[line], ", inline_data: true", "", 1))
+			doc = translate(strings.Replace(doc, ", inline_data: true", "", 1))
 			c := &queryCounter{Runner: db}
 			r := api.ExecuteOn(t.Context(), c, doc, "", nil)
 			got, err := json.Marshal(r.Data)
-			want, _ := json.Marshal(row{"sla_policies": []row{fields}})
+			want, _ := json.Marshal(row{"sla_policies": append([]row{}, fields...)})
 			if len(r.Errors) != 0 || result(got, err, want).status != "matched" || c.statements != 0 || opens != expectOpens {
-				t.Fatal(line, doc, string(got), r.Errors, c.statements, opens)
+				t.Fatal(doc, string(got), r.Errors, c.statements, opens)
 			}
 		}
 		for _, line := range []int{511, 512} {
-			checkFile(line, 1, row{"data": "U0xB"})
+			checkFile(docs[line], 1, row{"data": "U0xB"})
 		}
 		for _, line := range []int{516, 517} {
-			checkFile(line, 1, row{"key": key, "data": "U0xB"})
+			checkFile(docs[line], 1, row{"key": key, "data": "U0xB"})
 		}
 		for _, line := range []int{518, 519} {
-			checkFile(line, 1, row{"key": key, "text": "SLA"})
+			checkFile(docs[line], 1, row{"key": key, "text": "SLA"})
 		}
-		checkFile(520, 1, row{"key": key, "size": 3})
-		checkFile(521, 0, row{"key": key, "size": 3, "content_type": cmp.Or(mime.TypeByExtension(".md"), "application/octet-stream")})
+		checkFile(docs[520], 1, row{"key": key, "size": 3})
+		checkFile(docs[521], 0, row{"key": key, "size": 3, "content_type": cmp.Or(mime.TypeByExtension(".md"), "application/octet-stream")})
 		// Replay the identical document before and after the requested file exists.
 		const target = "docs/support-sla.md"
+		// A physical key column never dispatches to file lookup, even on a tenant-filtered miss.
+		opens, probes = 0, 0
+		run(keys[25], "api_keys", []row{})
+		run(strings.Replace(keys[25], "prod-key-7", "local", 1), "api_keys", []row{{"id": 1, "key": "local"}})
+		if opens != 0 || probes != 0 {
+			t.Fatal(opens, probes)
+		}
+		// Publish one exact-key argument. A missing file must not enumerate alternatives.
+		for _, line := range []int{47, 61, 73} {
+			k := key
+			if line == 61 {
+				k = target
+			}
+			filter := `where: { key: { eq: "` + k + `" } }`
+			arg := `key: "` + k + `"`
+			if line == 47 {
+				filter += ", " + arg
+			}
+			doc := strings.Replace(keys[line], filter, arg, 1)
+			if line == 61 {
+				checkFile(doc, 1)
+			} else {
+				checkFile(doc, 1, row{"key": key, "text": "SLA"})
+			}
+		}
+		if probes != 0 {
+			t.Fatal("unexpected index lookup", probes)
+		}
 		mixed := translate(scores[339])
 		tickets := control("SELECT COUNT(id) FROM eval_support_tickets WHERE tenant='A' AND status='open'", 1, "count_id")
 		for _, want := range [][]row{{}, {{"key": target, "text": "SLA"}}} {

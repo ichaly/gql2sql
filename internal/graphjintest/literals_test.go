@@ -418,6 +418,15 @@ func checkKeywords(t *testing.T, db *sql.DB, d catalog.Dialect, cases inventory)
 		}
 	}
 	row["alias"], row["fragment"], row["ON"], row["True"] = on, fragment, on, yes
+	argument := func(line, column int) string {
+		return "{switches(where:" + cases.documentAt(t, "core/internal/graph/complete_argument_test.go", line, column) + "){id}}"
+	}
+	checkListResult(t, tx, api, "complete argument", argument(31, 33), nil, map[string]any{"switches": []map[string]string{{"id": id}}})
+	for _, col := range []int{33, 58} {
+		if msg := rejectDocument(t, tx, api, argument(6, col)); !strings.Contains(msg, "Syntax Error") {
+			t.Fatal(msg)
+		}
+	}
 	for _, doc := range []string{
 		`query q($count:Int = 5){switches(limit:$count){id on true false fragment alias:on ON:on True:true}}`,
 		`query q($count:Int! = 5){switches(limit:$count){id on true false fragment alias:on ON:on True:true}}`,
@@ -459,31 +468,35 @@ func rejectDocument(t *testing.T, tx engine.Runner, api *engine.Engine, doc stri
 
 // GraphJin TestOperationQueryText stores an operation slice. Registered
 // documents here must keep comments and fragment definitions byte for byte.
-func checkRegisteredText(t *testing.T, db *sql.DB, d catalog.Dialect) {
+func checkRegisteredText(t *testing.T, db *sql.DB, d catalog.Dialect, cases inventory) {
 	ctx := t.Context()
 	var id string
 	if err := db.QueryRowContext(ctx, "SELECT id FROM users ORDER BY id LIMIT 1").Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	const fragment = "fragment F on Users { id }"
-	const use = "query q { users(limit:1) { ...F } }"
-	for _, tc := range []struct{ name, doc string }{
-		{"getUser", "query getUser { users(limit:1) { id } }"},
-		{"q", "# saved\nquery q { users(limit:1) { id } }"},
-		{"q", fragment + "\n" + use},
-		{"", fragment + "\n{ users(limit:1) { ...F } }"},
-		{"q", use + "\n" + fragment},
-	} {
-		api, err := engine.New(ctx, db, d, engine.Config{Resources: []engine.Resource{{Table: "users", Fields: []string{"id"}}}, Documents: []string{tc.doc}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+	const path = "core/internal/graph/op_query_text_test.go"
+	adapt := strings.NewReplacer("on users {", "on Users {", "users {", "users(limit:1) {")
+	for _, tc := range []struct {
+		name                string
+		line, column, slice int
+	}{{"getUser", 9, 13, 0}, {"q", 10, 23, 0}, {"q", 11, 22, 80}, {"", 12, 32, 82}, {"q", 13, 23, 0}} {
+		doc := adapt.Replace(cases.documentAt(t, path, tc.line, tc.column))
+		api, err := engine.New(ctx, db, d, engine.Config{Resources: []engine.Resource{{Table: "users", Fields: []string{"id"}}}, Documents: []string{doc}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
 		if err != nil {
-			t.Fatal(tc.doc, err)
+			t.Fatal(doc, err)
 		}
 		want := map[string]any{"users": []map[string]string{{"id": id}}}
-		checkListResult(t, db, api, tc.doc, tc.doc, nil, want)
+		checkListResult(t, db, api, doc, doc, nil, want)
 		if tc.name != "" {
-			checkOperationResult(t, db, api, tc.doc, "", tc.name, nil, want)
+			checkOperationResult(t, db, api, doc, "", tc.name, nil, want)
 		}
-		changed, comment := strings.CutPrefix(tc.doc, "# saved\n")
+		if tc.slice != 0 {
+			partial := adapt.Replace(cases.documentAt(t, path, tc.line, tc.slice))
+			if msg := rejectDocument(t, db, api, partial); msg != "unregistered document" {
+				t.Fatal(msg)
+			}
+		}
+		changed, comment := strings.CutPrefix(doc, "# saved\n")
 		if !comment {
 			changed += " "
 		}

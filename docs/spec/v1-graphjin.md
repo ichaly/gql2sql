@@ -82,3 +82,32 @@
 | TestSchemaDiff_NotNullColumn | 非空列 | TestMigrate 核对默认值和非空约束 |
 | TestSchemaDiff_SearchIndex | 方言搜索索引 | TestMigrate 对 PostgreSQL GIN 和 MySQL FULLTEXT 实际搜索，SQLite 不计同等实现 |
 | TestSchemaDiff_UniqueIndex | 唯一索引 | TestMigrate 核对重复写入拒绝 |
+
+## 需要复核的 15 条来源记录
+
+固定版本的 inventory.tsv 按 source 及 column 联合定位，列号是 Go 源码的一基字节位置。文件加行号只能区分 2087 行。补列号后得到 2111 个唯一位置，原有四列逐字节不变。coverage.py 校验完整清单摘要，删除记录、改变类别、替换列号均失败。分类和位置只用于定位，不能证明执行通过。
+
+下表均来自三库竞态专项。上游代理评分、自动改写与宿主调度不由引擎提供。分开检查其涉及的文档、实际授权、结果和写入，不把通过引擎断言计作代理本身通过。
+
+| 来源及行列 | 项目断言 | 测试 |
+|---|---|---|
+| agent/eval/runner_test.go 733:36 | 上游评估禁止写入后的评分。只读模式拒绝原始删除，零 SQL 且两行原始内容不变，评分规则留在宿主 | TestServiceSavedQueryOwner/read_only |
+| agent/eval/score_test.go 230:38 | 更新缺选择器时拒绝。补选择器后无权限零 SQL，有权限只更新指定租户的一条记录，直接查库核对两行 | TestAgentEvaluation |
+| agent/file_key_adversarial_test.go 25:12 | 普通表的 key 命中另一租户时返回空列表，本租户命中返回指定行。两次均未读取文件或探测索引 | TestAgentEvaluation |
+| 同文件 47:12、73:12 | 上游重复指定或仅通过 where 给出文件键。项目只公开 key，选择 text 读取正文，两次各打开一次，零 SQL | TestAgentEvaluation |
+| 同文件 61:12 | 上游代理提示替代键。精确键未命中时引擎返回空列表，不探测目录或自动改写，不向调用者展示其他键 | TestAgentEvaluation |
+| core/internal/qcode/expr_test.go 521:10 | 从上游叶节点构造嵌套乘法。13 层拒绝聚合表达式，30 层触发文档嵌套限制，均零 SQL | TestCompilerExpressions |
+| core/internal/qcode/qcode_test.go 1179:35 | 无分区列时不提供 unrestricted 参数，标准校验报错，零 SQL | TestCompilerQCode/reporting |
+| 同文件 1195:35 | 检出分区列后，未授权拒绝且零 SQL，授权后一次查询对照完整结果 | TestCompilerQCode/reporting |
+| 同文件 1236:35 | 宿主明确关闭分区要求后正常查询货币数据 | TestCompilerQCode/reporting |
+| serv/artifact_overlay_test.go 201:82、267:64 | 原始写文档在只读模式均被拒绝，无 SQL。已命名写文档在登记时即拒绝，无法取得可执行视图 | TestServiceSavedQueryOwner/read_only |
+| serv/watches_test.go 2858:43、2866:38 | 已登记订阅正常读一帧并关闭。同名定义放宽为 OR 时恢复失败，宿主记录暂停原因，核对另一租户不变 | 根模块 TestWatchResume |
+| tests/analytics_mode_partition_test.go 96:14 | 自省可见的 unrestricted 仍需单独授权。拒绝时零 SQL，授权时一次查询核对全部 100 行 | TestReplay/partitions，已包含于 SQL 契约 |
+
+### 同一行的多个样本
+
+23 行共 47 条记录。按行读取的 compilerDocuments 遇到重名立即失败。需要同一行多个文档时用 documentAt 指定列，或遍历全部样本。已核对下列三组，保留每个静态片段的原始位置。
+
+- compiler 8 条。core/internal/graph/complete_argument_test.go 第 6 行两处非法输入均在执行前失败，第 31 行合法值另验。op_query_text_test.go 第 11、12 行各有完整文档和截取结果。登记时保留片段声明和注释，仅登记全文时拒绝单独截取的操作，见 TestReplay/keywords 和 registered_text。core/internal/psql/role_filter_complete_dialects_test.go 第 11 行两种残缺或多余输入均拒绝，TestCompilerScopes 另用合法筛选和授权结果对照 SQL。
+- other-suite 9 条。TestAgentEvaluation 逐列读取 agent/autonomy_test.go 第 99、100 行的更新、删除及对应计数。在事务内比较写前计数、写入列表、写后计数及实际行，保留其他租户和不匹配订单，最后回滚。agent/eval/method_evidence_test.go 第 27 行三个错误求和示例分别验证未知字段、别名下的逐行值及真实平均值。第 11、23 行两种上游求和文档经显式转换后均对照同一条手写 SQL。未增加自动生成计数或代理评分接口。
+- other-surface 30 条。serv/annotations_test.go 第 122 行和 serv/control_plane_graphql_test.go 第 1452、1825、1873、1928、2027、2066、2114、2238、2256、2278、2300、2312、2332、2406、2435 行，各自包含动态调用和格式化文档字面量。同一次调用只能计一次行为。已核实来源配对，配置搜索、预览和应用等服务层证据仍须逐项关联。
