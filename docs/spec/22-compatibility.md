@@ -8,6 +8,14 @@
 
 上游 v3.28.38 的 332 个集成测试声明中，202 个 SQL 范围测试各关联一个主要 Case，其余 130 个保留在 [baseline.tsv](../../internal/graphjintest/baseline.tsv)。2,111 个源码位置包含重复、负例、辅助函数与编译器片段。P2 应先复核 qcode、psql 和 graph 下的独立语义，再按其他后端、服务和 SDK 分组处理。动态文档通过源函数和实际调用恢复。未归类的语料不能计入已支持。
 
+## 结构化判定与共享限流
+
+2026-12-17，[上游八项流程测试](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_flow_test.go#L36-L248)使用命名流程、内联图和模型客户端。项目由宿主绑定[强类型配置](../extensions.md#结构化流程判定)，固定输出约束，计算包含指令、地址、模型、服务等级和毫秒窗口的摘要。保留 json_object 请求格式和服务等级，不暴露提供商凭据或模型参数给 GraphQL 用户。未实现上游内联流程图解释器，不将模拟响应记为线上服务联调。
+
+[独立测试](../../extensions/watch/triage_test.go)新增两项，竞态连续三遍 6/6。依次验证摘要稳定、变更失效、三种决定、等待期间取消、拒绝跳转、输出截断、重复键、多余成员、越界摘要及非法级别。失效和等待取消均零网络调用。一次有效请求只解析一条完整响应，复用 Frame 校验及已有队列。
+
+[补货流程宿主](../../examples/cms/stock_triage_test.go)新增一项，三库竞态 3/3。使用本地 HTTPS 服务检查请求形状和允许发送的计数。越权和旧摘要不请求，第一次无效结果不批准，第二次批准，两次都不写事件。第三次按当前账号的 GraphQL 结果判定并领取，SQL 验证归属、摘要和一次成功回执。不同流程共用同一提供商的速率限制，第四次请求在本地停止。默认示例不启用模型。新增覆盖归入服务层，编译器、固定 SQL 集成和 Directus 官方操作均无新增，未发现专项回退。
+
 ## 订阅恢复与租户唯一键阶段回归
 
 2026-12-17，持久重试和无事件提醒合并后执行 scripts/test.sh，独立 GraphJin 三库竞态回放、离线目录和严格对照通过。租户唯一键及投递字段变更后，复跑该脚本的根模块和 CMS 三库数据库测试，核对独立模块工作流。根模块、网关、CMS 和独立模块的普通测试、竞态、vet 和构建通过。GraphQL.js 从实际自省重建客户端，校验检查点订阅、标签创建和六个补货操作。
@@ -81,7 +89,7 @@ Apple M1 Max 并行回归时，200 条访问规则变更用 4 条 SQL，耗时 1
 | [watches](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watches_test.go) | 48 | 按 GraphQL 列表、授权、游标和事务检查点验证。REST 包装只保留来源。还需核对跨页裁剪、保存查询清理、分布式恢复与 Webhook 投递 |
 | [watch_first_wave](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_first_wave_test.go) | 13 | 重连两项与重试三项已有专项证据，无事件检测三项见[提醒对照](#无事件提醒)。摘要、暂缓提醒见已有证据，能力列表与文档提示单独核对 |
 | [watch_review](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_review_test.go) | 9 | 预览、批准、拒绝、单键、变更和错误分别核对。两种决定均用标准动作列表回读，保留宿主启停开关。未逐条复现上游完整证据结构 |
-| [watch_flow](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_flow_test.go) | 8 | [固定结果和投递字段](#流程结果与投递)已有专项，仍缺模型调用、共享限流和提供商协议对照 |
+| [watch_flow](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_flow_test.go) | 8 | [固定结果和投递字段](#流程结果与投递)、[共享限流与提供商协议](#结构化判定与共享限流)已有专项，仍缺内联图和真实提供商联调 |
 | [watch_routine](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_routine_test.go) | 8 | 对话归属、提议写入、审批和自动任务结果尚待宿主验证 |
 | [watch_seed](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watch_seed_test.go) | 7 | [初始化归属与幂等](#租户唯一键和订阅初始化)已验证，安装报告与角色配置仍待宿主核对 |
 

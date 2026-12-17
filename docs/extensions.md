@@ -106,7 +106,7 @@ keys 只能有一个本人可见的规则编号。批准用 approve，拒绝用 
 
 ### 订阅流程预览与审核
 
-所有 Inbox 规则表都需要 `flow_hash VARCHAR(64) NOT NULL DEFAULT ''` 和可空的 `approved_flow_hash VARCHAR(64)`。启用审核时另加可空的 `rejected_flow_hash VARCHAR(64)` 和 `flow_preview TEXT`，四列均只读。对历史采样建立索引 `(owner_ref,watch_id,is_digest,data_truncated,created_at,revision)`。
+所有 Inbox 规则表都需要 `flow_hash VARCHAR(64) NOT NULL DEFAULT ''` 和可空的 `approved_flow_hash VARCHAR(64)`。启用审核时另加可空的 `rejected_flow_hash VARCHAR(64)` 和 `flow_preview TEXT`，四列均只读。对历史采样建立索引 `(owner_ref,watch_id,is_digest,is_absence,data_truncated,created_at,revision)`。
 
 用 `box.ReviewFlow("WatchRule", flow)` 注册 reviewFlow。[完整示例](../watch_flow_review_test.go)中的 FlowPreview 由宿主提供。Sample 定义可自省的样本输入，Resolve 在审核事务内检查归属和历史读取权限并重算流程摘要，Run 在同一事务期间只评估指定版本，不发消息。历史样本是原始结果对象，数字为 json.Number。宿主负责校验和归一化两种来源，限制运行时间。仅允许 notify、digest、discard 三种结果。
 
@@ -123,6 +123,32 @@ preview 只更新预览。approve 未指定样本或数量时优先复用同版�
 空 flow_hash 沿用普通收件箱语义。有流程时，仅当流程和所有必要动作都获批才允许加载与推进。手动暂停和过期条件始终独立。宿主更新流程时须将新流程摘要纳入 ActionHash 的 settings，同事务更新两个摘要、清除相关审核记录并轮换 fence。只改投递配置时保留流程批准。
 
 在已授权并锁定规则的事务中，从旧行取得 watch.ReviewVersion，调用 `box.Revise(ctx, tx, owner, id, old, actionHash, flowHash)`。一次条件更新核对归属、旧 fence 与两个旧摘要并返回新 fence。流程变化却沿用原非空动作摘要时拒绝更新。只在事务提交后向工作进程发布新 fence。
+
+### 结构化流程判定
+
+[可选判定器](../extensions/watch/triage.go)使用兼容聊天补全的 HTTPS 接口。提供商地址、指令、模型和服务等级只能来自可信配置。认证交给宿主传输层，同一提供商的预览和实际执行复用同一个限流器。默认 CMS 补货规则不调用模型。
+
+```go
+// providerLimit 是宿主共享的 *rate.Limiter。transport 为已配置的 http.RoundTripper。
+flow, err := watch.NewTriage(watch.TriageConfig{
+    Endpoint: endpoint, Model: model, Instruction: instruction, Window: time.Hour,
+}, transport, providerLimit.Wait)
+if err != nil {
+    return err
+}
+```
+
+保存 flow.Hash() 并将它纳入动作审核摘要。流程重建后重新核对版本。预览与观察都用已审核配置对应的摘要执行，不能在执行前用新摘要替换旧值。预览时由 Resolve 验证当前版本和数据权限。下面的 sample 只能包含允许交给该提供商的字段。
+
+```go
+call, cancel := context.WithTimeout(ctx, 5*time.Second)
+defer cancel()
+frame, err := flow.Run(call, expectedHash, sample)
+```
+
+预览回调返回 frame.Verdict() 和 err。实际订阅成功判定后把 frame 交给 Position.Record，追加订阅要先填入 Cursor。失败返回 FlowFailed，不产生可投递帧。取消或版本失效时停止旧任务。限流等待与请求共用截止时间，审核期间避免长时间占用事务。
+
+每次判定最多发起一次请求，禁止跟随重定向。响应上限 64 KiB，只接受单一完整结果，正文是恰好包含 verdict、severity 和 summary 的 JSON 对象。级别与摘要按[投递约定](#投递租约与回执)校验。notify 即时通知，digest 使用审核过的窗口，discard 不投递。见[三库宿主测试](../examples/cms/stock_triage_test.go)。
 
 ### 暂缓未读提醒
 
