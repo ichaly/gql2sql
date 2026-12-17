@@ -168,12 +168,13 @@ func main() {
 		log.Fatal(err)
 	}
 	cfg := config(dialect, sec, store)
+	var provider generation
 	if endpoint := os.Getenv("CMS_AI_ENDPOINT"); endpoint != "" {
 		model := os.Getenv("CMS_AI_MODEL")
 		if os.Getenv("CMS_ADMIN_TOKEN") == "" || model == "" {
 			log.Fatal("启用生成任务需配置管理员令牌和模型")
 		}
-		provider := generation{endpoint: endpoint, key: os.Getenv("CMS_AI_KEY"), model: model}
+		provider = generation{endpoint: endpoint, key: os.Getenv("CMS_AI_KEY"), model: model}
 		if err := provider.register(context.Background(), &cfg, db, dialect); err != nil {
 			log.Fatal(err)
 		}
@@ -206,6 +207,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	provider.api = e
 	tokens := map[string]string{}
 	for _, id := range []string{"admin", "editor", "reader", "other", "publisher"} {
 		if token := os.Getenv("CMS_" + strings.ToUpper(id) + "_TOKEN"); token != "" {

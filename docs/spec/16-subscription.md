@@ -38,7 +38,7 @@ subscription Tail($last: ID!) { products(follow: true, after: $last, limit: 1) {
 
 [上游线程](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/threads_test.go#L119-L140)在一次 POST 中启动任务并检查 run、action、result、complete 四种 SSE 事件。项目将启动留在突变，订阅只读取事件。复用 GraphQL SSE 的 next 和 complete，避免刷新和断线重连重复执行写操作。
 
-[独立事件源](../../finite_cursor_test.go)逐字节核对四个列表帧 run、action、action、result 和一次 complete。未选择游标也交付两个相同动作。每页读取一次，末页后关闭。末尾重连先返回空列表再关闭。第二页撤权只发通用错误后关闭，首轮原样返回请求游标时报错。此例只验证读取协议。另有[持久化回放与取消](22-compatibility.md#持久任务与跨实例取消)及[示例宿主](23-directus.md#ai-操作与有限事件流)。
+[独立事件源](../../finite_cursor_test.go)逐字节核对四个列表帧 run、action、action、result 和一次 complete。未选择游标也交付两个相同动作。每页读取一次，末页后关闭。末尾重连先返回空列表再关闭。第二页撤权只发通用错误后关闭，首轮原样返回请求游标时报错。此例只验证读取协议。另有[持久化回放与取消](22-compatibility.md#持久任务与跨实例取消)、[待审与决定事件](22-compatibility.md#任务审批和有序恢复)及[示例宿主](23-directus.md#ai-操作与有限事件流)。
 
 ### 持久化订阅位置
 

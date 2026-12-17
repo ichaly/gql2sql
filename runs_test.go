@@ -232,3 +232,91 @@ func BenchmarkDurablePage(b *testing.B) {
 		}
 	})
 }
+
+func TestRunReview(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		runTables(t, db)
+		a, b := runs.New(db, d, "tasks", "task_events"), runs.New(db, d, "tasks", "task_events")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		for _, stop := range []bool{false, true} {
+			id, err := a.Start(ctx, "A", "slot", "prompt", time.Second*3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- a.Work(ctx, id, 3*time.Second, func(ctx context.Context, emit func(string) error) (string, error) {
+					for _, want := range []bool{true, false} {
+						ok, err := a.Ask(ctx, id, "confirm")
+						if err != nil {
+							return "", err
+						}
+						if ok != want {
+							return "", errors.New("incorrect decision")
+						}
+					}
+					return "yes/no", nil
+				})
+			}()
+			for _, n := range []int64{2, 4} {
+				for {
+					var rev int64
+					if err := db.QueryRowContext(ctx, "SELECT revision FROM tasks WHERE id="+d.Bind(1), id).Scan(&rev); err != nil {
+						t.Fatal(err)
+					}
+					if rev == n {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if stop {
+					if err := b.Cancel(ctx, "A", id); err != nil {
+						t.Fatal(err)
+					}
+					if err := b.Decide(ctx, "A", id, n, true); !errors.Is(err, runs.ErrInactive) {
+						t.Fatal(err)
+					}
+					break
+				}
+				if err := b.Decide(ctx, "B", id, n, true); !errors.Is(err, runs.ErrInactive) {
+					t.Fatal(err)
+				}
+				if err := b.Decide(ctx, "A", id, n-2, true); !errors.Is(err, runs.ErrInactive) {
+					t.Fatal(err)
+				}
+				if err := b.Decide(ctx, "A", id, n, n == 2); err != nil {
+					t.Fatal(err)
+				}
+				if err := a.Decide(ctx, "A", id, n, true); !errors.Is(err, runs.ErrInactive) {
+					t.Fatal(err)
+				}
+			}
+			if err := <-done; (err != nil) != stop {
+				t.Fatal(stop, err)
+			}
+			rows, err := db.QueryContext(ctx, "SELECT kind,body FROM task_events WHERE run_id="+d.Bind(1)+" ORDER BY revision", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got [][2]string
+			for rows.Next() {
+				var v [2]string
+				if err := rows.Scan(&v[0], &v[1]); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, v)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			want := [][2]string{{"run", "prompt"}, {"asking", "confirm"}, {"approved", ""}, {"asking", "confirm"}, {"denied", ""}, {"result", "yes/no"}}
+			if stop {
+				want = append(want[:2], [2]string{"cancelled", ""})
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatal(got, want)
+			}
+		}
+	})
+}

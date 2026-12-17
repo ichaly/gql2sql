@@ -83,7 +83,17 @@
 
 2026-12-17，SQLite、PostgreSQL 18、MySQL 8.4.2 各跑内联和本地 S3 两组 Chromium，六组各 206/206，合计 1,236/1,236。逐组核对上一批 205 项名称和顺序，原项回退 0，每组新增一个 AI 助手场景。根模块、gateway、独立 ai 模块与示例宿主的测试、竞态、vet、构建通过，工作台类型检查和构建通过。
 
-下一批核对内置工具名、自定义工具结构、always / ask / disabled 三种审批模式和调用结果。工具审批和租约归属分开校验。再补最多 10 个上下文附件、页面信息、文件上传和引用，临时上下文按当前授权重新读取。还缺多提供商协议与真实联调。aiChat、aiObject、aiFileUpload 均不记完整通过。
+#### 库存工具与审批
+
+[Directus 工具转换](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/utils/chat-request-tool-to-ai-sdk-tool.ts)按名称查内置工具，未指定时默认 ask，always 无需逐次确认。自定义定义仅提供结构，由客户端执行。[流式对话](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/lib/create-ui-stream.ts)限制 10 步。项目中 [ai.Tool](../../extensions/ai/tools.go) 绑定宿主回调，使用同一 Draft 7 校验路径。示例仅允许自省中声明的 stockTool，默认 disabled，不向模型发布工具。启用后可逐次询问或仅本轮允许。客户端不能提供任意执行地址或 GraphQL 文档。
+
+[宿主](../../examples/cms/ai_test.go)三库竞态 9/9，覆盖结构化生成、多轮聊天和库存查询。两个引擎共享专用游标密钥，每页一行读回 run、asking、approved、action、result。真实 GraphQL 拒绝其他账号和重复决定，库存查询在执行时重验账号、所属租户、行与字段。已确认另一租户商品只返回空列表、归属不匹配拒绝。追加撤回库存字段权限的专项 3/3，未重复累计。自省重建后由 GraphQL.js 校验[九个示例操作](../cms.md#ai-填写)。
+
+[工作台](../../cms/src/AiChat.vue)刷新后从未决事件恢复确认，允许一次后复核发送给本地模型的商品编号和库存与独立 SQL 一致。下一轮默认关闭，再选择询问并拒绝时仅回传拒绝消息。浏览器在隔离模型服务上验证，未向在线提供商发送请求。
+
+2026-12-17，SQLite、PostgreSQL 18、MySQL 8.4.2 的内联与本地 S3 六组 Chromium 各 207/207，共 1,242/1,242。逐组核对上批 206 个名称与顺序，原用例回退 0，每组新增一个工具审批场景。完整矩阵使用扫描优化前的宿主。优化后对六组重跑表单、多轮和工具专项共 18/18，未重复累加。根模块、gateway、独立 ai 模块、CMS 宿主的测试、竞态、vet 和构建通过。工作台构建和类型检查通过。Directus 官方完整操作新增 0。
+
+下一批核对[上下文](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/models/chat-request.ts)的页面信息、记录、可视元素与提示附件，上限 10 项，按当前权限重新读取。继续补文件上传和引用、其他内置工具、客户端自定义工具与真实提供商联调。aiChat、aiObject、aiFileUpload 均未计入完整操作。
 
 ### 生成任务阶段回归
 

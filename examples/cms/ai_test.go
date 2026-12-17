@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/extensions/ai"
 )
 
 func TestAIObject(t *testing.T) {
@@ -280,5 +282,115 @@ func TestAIChat(t *testing.T) {
 		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM __gql2sql_ai_"+scope, args...).Scan(&n); err != nil || n != 0 {
 			t.Fatal(scope, err, n)
 		}
+	}
+}
+
+func TestAITool(t *testing.T) {
+	db, d := storageDB(t)
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cfg := config(d, security{}, nil)
+	cfg.Refresh = 10 * time.Millisecond
+	cfg.CursorKey = make([]byte, 64)
+	rand.Read(cfg.CursorKey)
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data struct{ Messages []map[string]any }
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch calls.Add(1) {
+		case 1:
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","type":"function","function":{"name":"productStock","arguments":"{\"id\":\"1\"}"}}]},"finish_reason":"tool_calls"}]}
+
+`)
+		case 2:
+			if len(data.Messages) != 3 || data.Messages[2]["tool_call_id"] != "one" || data.Messages[2]["content"] != `{"products":[{"id":"1","stock":42}]}` {
+				t.Error(data.Messages)
+			}
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"42"},"finish_reason":"stop"}]}
+
+`)
+		default:
+			t.Error("extra request")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	g := generation{endpoint: srv.URL, model: "test", transport: srv.Client().Transport}
+	if err := g.register(ctx, &cfg, db, d); err != nil {
+		t.Fatal(err)
+	}
+	build := func() *engine.Engine {
+		e, err := engine.New(ctx, db, d, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	g.api = build()
+	peer := build()
+	type row = map[string]any
+	actor := session{id: "editor"}
+	user := actor.context(ctx)
+	res := g.api.Execute(user, `mutation{aiChat(prompt:"stock",stockTool:ask){threadId runId}}`, "", nil)
+	if len(res.Errors) != 0 {
+		t.Fatal(res.Errors)
+	}
+	turn := res.Data.(row)["aiChat"].(row)
+	defer db.Exec("DELETE FROM __gql2sql_ai_threads WHERE id="+d.Bind(1), turn["threadId"])
+	vars := row{"run": turn["runId"]}
+	stream, err := peer.Subscribe(user, `subscription Review($run:ID!){aiEvents(runId:$run,limit:1,follow:true){kind body cursor}}`, "", vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const review = `mutation Decide($run:ID!,$cursor:String!){reviewAiTool(runId:$run,cursor:$cursor,allow:true){runId}}`
+	var events [][2]string
+	for r := range stream {
+		if len(r.Errors) != 0 {
+			t.Fatal(r.Errors)
+		}
+		page := r.Data.(row)["aiEvents"].([]any)
+		if len(page) != 1 {
+			t.Fatal(page)
+		}
+		e := page[0].(row)
+		events = append(events, [2]string{e["kind"].(string), e["body"].(string)})
+		if e["kind"] == "asking" {
+			v := row{"run": turn["runId"], "cursor": e["cursor"]}
+			if len(peer.Execute(session{id: "publisher"}.context(ctx), review, "", v).Errors) == 0 {
+				t.Fatal("foreign approval")
+			}
+			if result := g.api.Execute(user, review, "", v); len(result.Errors) != 0 || result.Data.(row)["reviewAiTool"].(row)["runId"] != turn["runId"] {
+				t.Fatal(result)
+			}
+			if len(peer.Execute(user, review, "", v).Errors) == 0 {
+				t.Fatal("repeated decision")
+			}
+		}
+	}
+	if !reflect.DeepEqual(events, [][2]string{{"run", "stock"}, {"asking", `{"id":"1"}`}, {"approved", ""}, {"action", "42"}, {"result", "42"}}) || calls.Load() != 2 {
+		t.Fatal(events, calls.Load())
+	}
+	for _, tc := range []struct{ owner, id, want string }{
+		{"A", "3", `{"products":[]}`}, {"B", "1", ""},
+	} {
+		tool := g.stockTool(actor, digest(tc.owner+"\x00editor"), "always")
+		got, err := tool.Execute(ctx, ai.Call{Arguments: fmt.Sprintf(`{"id":"%s"}`, tc.id)})
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Fatal(got, err)
+		}
+	}
+
+	tool := g.stockTool(actor, digest("A\x00editor"), "always")
+	if _, err := db.ExecContext(ctx, "INSERT INTO app_restrictions(id,tenant_id,role,collection,operation,field_name) VALUES(928770,'A','editor','products','access','stock')"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DELETE FROM app_restrictions WHERE id=928770")
+	if got, err := tool.Execute(ctx, ai.Call{Arguments: `{"id":"1"}`}); err == nil || got != "" {
+		t.Fatal("revoked field", got, err)
 	}
 }

@@ -14,6 +14,8 @@ const prompt = ref(''),
   partial = ref(''),
   selected = ref(''),
   active = ref('')
+const stockTool = ref('disabled')
+const question = ref<{ cursor: string; body: string }>()
 const end = ref<HTMLElement>()
 const more = computed(() => messages.value[0]?.turn > 1)
 let close: (() => void) | undefined
@@ -23,6 +25,8 @@ function clear() {
   close?.()
   close = undefined
   active.value = partial.value = ''
+  question.value = undefined
+  stockTool.value = 'disabled'
   confirming.value = failed.value = false
 }
 onUnmounted(clear)
@@ -56,7 +60,8 @@ async function load(id: string) {
       active.value = thread.activeRunId
       close = followRun(
         active.value,
-        (text) => {
+        (text, pending) => {
+          question.value = pending
           partial.value = text
           void bottom()
         },
@@ -73,13 +78,23 @@ async function load(id: string) {
     if (ticket === version) loading.value = false
   }
 }
-async function act(action: 'send' | 'older' | 'remove' | 'cancel') {
+async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'deny') {
   if (loading.value) return
   const id = selected.value,
     ticket = version
   loading.value = true
   failed.value = false
   try {
+    if (action === 'allow' || action === 'deny') {
+      const current = question.value
+      if (!current) return
+      await request(
+        `mutation Review($run:ID!,$cursor:String!,$allow:Boolean!){reviewAiTool(runId:$run,cursor:$cursor,allow:$allow){runId}}`,
+        { run: active.value, cursor: current.cursor, allow: action === 'allow' },
+      )
+      if (question.value === current) question.value = undefined
+      return
+    }
     if (action === 'older') {
       const data = await request(history, { id, before: messages.value[0]!.turn })
       if (ticket === version) messages.value.unshift(...data.aiMessages)
@@ -95,8 +110,8 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel') {
       return
     }
     const { aiChat } = await request(
-      `mutation Chat($id:ID,$prompt:String!){aiChat(threadId:$id,prompt:$prompt){threadId runId}}`,
-      { id: id || undefined, prompt: prompt.value },
+      `mutation Chat($id:ID,$prompt:String!,$tool:AiToolApproval!){aiChat(threadId:$id,prompt:$prompt,stockTool:$tool){threadId runId}}`,
+      { id: id || undefined, prompt: prompt.value, tool: stockTool.value },
     )
     if (ticket !== version) return
     prompt.value = ''
@@ -195,6 +210,36 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel') {
     </template>
     <template #footer>
       <form class="grid w-full gap-2" @submit.prevent="act('send')">
+        <div v-if="question" class="grid gap-2 rounded-md bg-muted p-3">
+          <p>
+            {{
+              tr(
+                '允许查询以下商品的库存并把结果发送给模型？',
+                'Look up stock for this product and send the result to the model?',
+              )
+            }}
+          </p>
+          <code class="break-all">{{ question.body }}</code>
+          <div class="flex justify-end gap-2">
+            <UButton variant="ghost" :disabled="loading" @click="act('deny')">
+              {{ tr('拒绝', 'Deny') }}
+            </UButton>
+            <UButton :disabled="loading" @click="act('allow')">
+              {{ tr('允许一次', 'Allow once') }}
+            </UButton>
+          </div>
+        </div>
+        <label v-if="!active" class="flex items-center justify-between gap-2 text-sm">
+          {{ tr('本次向模型提供库存', 'Share stock for this prompt') }}
+          <select
+            v-model="stockTool"
+            :disabled="loading"
+            class="rounded-md border border-default p-1">
+            <option value="disabled">{{ tr('禁用', 'Disabled') }}</option>
+            <option value="ask">{{ tr('每次询问', 'Ask every time') }}</option>
+            <option value="always">{{ tr('本轮自动允许', 'Allow for this turn') }}</option>
+          </select>
+        </label>
         <textarea
           v-model="prompt"
           class="w-full resize-y rounded-lg border border-default p-3"

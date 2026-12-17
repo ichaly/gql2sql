@@ -40,6 +40,18 @@ func enableCollections(cfg *engine.Config) {
 
 [extensions/ai](../extensions/ai/object.go) 是可选的独立 Go 模块。设置 OutputSchema 时，`Request.Prepare(nil)` 在预约任务之前编译 Draft 7 对象结构，禁止从文件或网络加载外部引用。根对象与 properties、items、组合分支和定义中的对象统一设置 `additionalProperties: false`，覆盖显式 true。模型请求和最终校验使用相同结构。Run 通过 OpenAI 兼容的 Chat Completions 读取 SSE，用 go-sse 解析，首个非空增量立即提交，后续按 1 KiB 或收到新片段时已过 100 ms 合并。单个提示、结构和输出各限 60 KiB，响应流最多读取 8 MiB。结构化输出仅在正常结束且通过 jsonschema 校验后才成为 result。普通对话不设 OutputSchema，调用 `Request.Prepare(history)` 传入服务端已完成的问答对，两种任务共用流解析与终态检查。配置和调用见[工作台生成示例](cms.md#ai-填写)。
 
+### 有序任务审批
+
+[Store.Ask](../extensions/runs/approval.go) 在 Work 回调中使用工作上下文。它提交一条 asking 事件并等待决定。期间继续续租，等待时不持有数据库连接。首次等待 100 ms，之后逐次翻倍，最长间隔 1 秒。宿主通过 `store.Review("reviewAiTool", "aiEvents", owner)` 将决定绑定到同一事件源和授权函数。只接受该账号和任务当前待审事件的游标。批准或拒绝各提交一条 approved 或 denied 事件，订阅继续至 result、failed 或 cancelled。
+
+工作实例确认租约有效且决定没有被取消后恢复运行。授权和外部操作的幂等性仍由宿主保证。失联后不会重试已批准的外部动作。决定和参数会进入事件表，请先限定允许持久化的内容。
+
+### 模型工具
+
+[ai.Tool](../extensions/ai/tools.go) 由宿主提供名称、说明、Draft 7 输入对象和 Execute 回调。把允许使用的工具传给 Request.Tools。Approval 省略或为 ask 时必须提供 Request.Approve，always 跳过确认，disabled 不下发声明。审批和执行收到同一份不可变的 Call，包含 ID、Name 和原始 Arguments。按需将审批交给 Store.Ask。用户拒绝时返回固定拒绝消息，回调报错或上下文取消则停止本次生成。
+
+仅普通对话接受工具。每次请求最多声明 128 个，每个步骤最多接收 32 个调用。流正常结束后，先检查整批编号、名称和参数，再按声明的调用序号逐一处理。单个参数或返回文本最多 60 KiB。已执行的操作不会因为后续调用失败而回滚。每轮最多 10 次模型请求，最后一步必须给出最终文本。示例见[库存查询审批](cms.md#库存查询审批)。
+
 ## 事件订阅依赖
 
 宿主在启用订阅或载入持久化配置前，可通过 [watch.Validate](../extensions/watch/watch.go) 检查同一作用域内完整的启用列表。下例约定 `watchEvents.watchId` 表示事件的来源，来源编号按字符串精确比较。

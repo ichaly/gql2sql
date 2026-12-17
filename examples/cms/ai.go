@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -30,12 +31,15 @@ func aiOwner(ctx context.Context) (string, error) {
 	return digest(who.tenant + "\x00" + who.id), nil
 }
 
+type toolOwner struct{}
+
 type generation struct {
+	api                  *engine.Engine
 	endpoint, key, model string
 	transport            http.RoundTripper
 }
 
-func (my generation) register(lifetime context.Context, cfg *engine.Config, db *sql.DB, d catalog.Dialect) error {
+func (my *generation) register(lifetime context.Context, cfg *engine.Config, db *sql.DB, d catalog.Dialect) error {
 	const ttl = 15 * time.Second
 	store := runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events")
 	threads, err := store.Threads("__gql2sql_ai_threads", 3)
@@ -62,7 +66,20 @@ func (my generation) register(lifetime context.Context, cfg *engine.Config, db *
 			}
 		}
 	}()
-	cfg.Extensions = append(cfg.Extensions, store.Events("aiEvents", aiOwner), func(s *engine.Schema) error {
+	// A queued tool must still belong to the same active user and tenant.
+	authenticate := cfg.Authenticate
+	cfg.Authenticate = func(ctx context.Context, r engine.Runner) (context.Context, error) {
+		expected, _ := ctx.Value(toolOwner{}).(string)
+		fresh, err := authenticate(ctx, r)
+		if err != nil || fresh == nil || expected == "" {
+			return fresh, err
+		}
+		if got, err := aiOwner(fresh); err != nil || got != expected {
+			return nil, unavailable
+		}
+		return fresh, nil
+	}
+	cfg.Extensions = append(cfg.Extensions, store.Events("aiEvents", aiOwner), store.Review("reviewAiTool", "aiEvents", aiOwner), func(s *engine.Schema) error {
 		fields := gql.Fields{"runId": {Type: gql.NewNonNull(gql.ID)}}
 		if err := s.ExternalMutation("cancelAiRun", "请求取消本人尚未完成的生成任务。", gql.FieldConfigArgument{"runId": {Type: gql.NewNonNull(gql.ID)}}, fields, func(p gql.ResolveParams) (any, error) {
 			owner, err := aiOwner(p.Context)
@@ -95,6 +112,7 @@ func (my generation) register(lifetime context.Context, cfg *engine.Config, db *
 			name, desc, out := "aiObject", "生成结构化对象，使用 aiEvents 跟随或重放。", fields
 			if chat {
 				name, desc = "aiChat", "发送一条消息，省略 threadId 创建对话，沿用最近 20 轮成功历史。"
+				args["stockTool"] = &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewEnum(gql.EnumConfig{Name: "AiToolApproval", Values: gql.EnumValueConfigMap{"disabled": {Value: "disabled"}, "ask": {Value: "ask"}, "always": {Value: "always"}}})), DefaultValue: "disabled", Description: "按商品编号查询库存并将结果发送给模型。仅本次提问有效。"}
 				args["threadId"] = &gql.ArgumentConfig{Type: gql.ID}
 				out = gql.Fields{"runId": {Type: gql.NewNonNull(gql.ID)}, "threadId": {Type: gql.NewNonNull(gql.ID)}}
 			} else {
@@ -129,11 +147,23 @@ func (my generation) register(lifetime context.Context, cfg *engine.Config, db *
 				if provided && id == "" {
 					return nil, unavailable
 				}
+				mode := p.Args["stockTool"].(string)
+				who, _ := p.Context.Value(identity{}).(session)
+				actor := session{id: who.id, hash: who.hash}
+				if mode != "disabled" && my.api == nil {
+					return nil, unavailable
+				}
 				turn, err := threads.Start(p.Context, owner, id, req.Prompt, ttl)
 				if err != nil {
 					return nil, err
 				}
 				launch(turn.RunID, func(ctx context.Context, emit func(string) error) (string, error) {
+					if mode != "disabled" {
+						req.Tools = []ai.Tool{my.stockTool(actor, owner, mode)}
+						req.Approve = func(ctx context.Context, c ai.Call) (bool, error) {
+							return store.Ask(ctx, turn.RunID, c.Arguments)
+						}
+					}
 					previous, err := threads.Messages(ctx, db, owner, turn.ThreadID, 0, 20, true)
 					if err != nil {
 						return "", err
@@ -191,4 +221,23 @@ func registerThreads(s *engine.Schema, threads *runs.Threads) error {
 		key := p.Args["threadId"].(string)
 		return map[string]any{"threadId": key}, threads.Delete(p.Context, owner, key)
 	})
+}
+
+// Only the host selects the document. Execute reauthenticates the original
+// session and rechecks row and field access after the decision.
+func (my *generation) stockTool(actor session, owner, mode string) ai.Tool {
+	return ai.Tool{Name: "productStock", Description: "Read the available stock of one product by ID.", Approval: mode,
+		InputSchema: `{"type":"object","properties":{"id":{"type":"string","pattern":"^[1-9][0-9]{0,17}$"}},"required":["id"]}`,
+		Execute: func(ctx context.Context, c ai.Call) (string, error) {
+			var vars map[string]any
+			if err := json.Unmarshal([]byte(c.Arguments), &vars); err != nil {
+				return "", err
+			}
+			res := my.api.Execute(context.WithValue(actor.context(ctx), toolOwner{}, owner), `query Stock($id:ID!){products(id:$id){id stock}}`, "", vars)
+			if len(res.Errors) != 0 {
+				return "", unavailable
+			}
+			data, err := json.Marshal(res.Data)
+			return string(data), err
+		}}
 }

@@ -22,7 +22,7 @@ func (my *Store) Events(name string, owner func(context.Context) (string, error)
 		}
 		cursors := s.Cursors(name)
 		item := gql.NewObject(gql.ObjectConfig{Name: strcase.ToPascal(name) + "Item", Fields: gql.Fields{
-			"kind": {Type: gql.NewNonNull(gql.String), Description: "事件类型为 run、action、result、failed 或 cancelled。"},
+			"kind": {Type: gql.NewNonNull(gql.String), Description: "事件类型为 run、action、asking、approved、denied、result、failed 或 cancelled。"},
 			"body": {Type: gql.NewNonNull(gql.String)}, "cursor": {Type: gql.NewNonNull(gql.String)},
 		}})
 		field := gql.Field{Type: gql.NewList(item), Description: "按提交顺序读取当前账号的任务事件，跟随订阅在终态后结束。", Args: gql.FieldConfigArgument{
@@ -45,14 +45,9 @@ func (my *Store) Events(name string, owner func(context.Context) (string, error)
 			}
 			var after int64
 			if token, ok := p.Args["after"].(string); ok {
-				v, err := c.Decode(token, 1)
+				after, err = revision(c, token)
 				if err != nil {
 					return page, err
-				}
-				raw, _ := v[0].(string)
-				after, err = strconv.ParseInt(raw, 10, 64)
-				if err != nil || after < 1 {
-					return page, ErrInactive
 				}
 			}
 			// Include the previous revision to tell an idle run from a completed
@@ -65,16 +60,14 @@ func (my *Store) Events(name string, owner func(context.Context) (string, error)
 				return page, err
 			}
 			defer rows.Close()
-			page.Done = true
+			var seq int64
+			var kind, body string
 			page.Rows = []any{}
 			selected := engine.Projection(p.Info)("cursor")
 			for rows.Next() {
-				var seq int64
-				var kind, body string
 				if err := rows.Scan(&seq, &kind, &body); err != nil {
 					return page, err
 				}
-				page.Done = kind != "run" && kind != "action"
 				if seq == after {
 					continue
 				}
@@ -92,10 +85,53 @@ func (my *Store) Events(name string, owner func(context.Context) (string, error)
 			if err := rows.Err(); err != nil {
 				return page, err
 			}
+			page.Done = kind == "" || kind == "result" || kind == "failed" || kind == "cancelled"
 			if !selected && len(page.Rows) > 0 && p.Args["follow"] == true {
 				page.Cursor, err = c.Encode([]any{strconv.FormatInt(after, 10)})
 			}
 			return page, err
 		})
 	}
+}
+
+// Review registers a decision bound to an owner's event cursor.
+func (my *Store) Review(name, events string, owner func(context.Context) (string, error)) engine.Extension {
+	return func(s *engine.Schema) error {
+		if owner == nil {
+			return ErrInactive
+		}
+		cursors := s.Cursors(events)
+		id := gql.NewNonNull(gql.ID)
+		return s.ExternalMutation(name, "以待确认事件的游标提交一次决定。", gql.FieldConfigArgument{
+			"runId": {Type: id}, "cursor": {Type: gql.NewNonNull(gql.String)}, "allow": {Type: gql.NewNonNull(gql.Boolean)},
+		}, gql.Fields{"runId": {Type: id}}, func(p gql.ResolveParams) (any, error) {
+			user, err := owner(p.Context)
+			if err != nil {
+				return nil, err
+			}
+			run := p.Args["runId"].(string)
+			c, err := cursors([]string{user, run})
+			if err != nil {
+				return nil, err
+			}
+			rev, err := revision(c, p.Args["cursor"].(string))
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"runId": run}, my.Decide(p.Context, user, run, rev, p.Args["allow"].(bool))
+		})
+	}
+}
+
+func revision(c *engine.Cursor, token string) (int64, error) {
+	v, err := c.Decode(token, 1)
+	if err != nil {
+		return 0, err
+	}
+	raw, _ := v[0].(string)
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 {
+		return 0, ErrInactive
+	}
+	return n, nil
 }

@@ -21,6 +21,7 @@ type Store struct {
 	start, claim, renew, cancel, drop   string
 	appendEvent, finish, expired, sweep string
 	record, read                        string
+	ask, decide, decision, resume       string
 }
 
 // New expects a unique (owner_ref,active_key) and never reused run IDs.
@@ -30,16 +31,21 @@ func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 	update := "UPDATE " + r + " SET "
 	live := " WHERE id=" + b(2) + " AND lease_until>" + b(3)
 	advance := "revision=revision+1"
+	const working = " IN ('running','asking','approved','denied')"
 	release := update + advance + ",active_key=NULL,lease_until=NULL,state="
 	terminal := release + "CASE WHEN state='stopping' THEN 'cancelled' ELSE "
 	return &Store{db: db, d: d, runs: r, events: e,
 		start:       "INSERT INTO " + r + "(id,owner_ref,active_key,lease_until,state,revision) VALUES(" + b(1) + "," + b(2) + "," + b(3) + "," + b(4) + ",'queued',1)",
 		claim:       update + "lease_until=" + b(1) + ",state='running'" + live + " AND state='queued'",
-		renew:       update + "lease_until=" + b(1) + live + " AND state='running'",
+		renew:       update + "lease_until=" + b(1) + live + " AND state" + working,
 		drop:        release + "'cancelled' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state='queued'",
-		cancel:      update + "state='stopping' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state='running'",
+		cancel:      update + "state='stopping' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state" + working,
 		appendEvent: update + advance + " WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state='running'",
-		finish:      terminal + b(1) + " END" + live + " AND state IN ('running','stopping')",
+		ask:         update + advance + ",state='asking' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state='running'",
+		decide:      update + advance + ",state=" + b(1) + live + " AND owner_ref=" + b(4) + " AND revision=" + b(5) + " AND state='asking'",
+		decision:    "SELECT state FROM " + r + " WHERE id=" + b(1) + " AND lease_until>" + b(2),
+		resume:      update + "state='running' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state=" + b(3),
+		finish:      terminal + b(1) + " END" + live + " AND (state" + working + " OR state='stopping')",
 		expired:     "SELECT id FROM " + r + " WHERE lease_until<=" + b(1) + " ORDER BY lease_until,id LIMIT 200",
 		sweep:       terminal + "'failed' END WHERE id=" + b(1) + " AND lease_until<=" + b(2),
 		record:      "INSERT INTO " + e + "(run_id,revision,kind,body) SELECT id,revision,CASE state WHEN 'queued' THEN 'run' WHEN 'running' THEN 'action' ELSE state END,CASE WHEN state IN ('cancelled','failed') THEN '' ELSE " + b(1) + " END FROM " + r + " WHERE id=" + b(2),

@@ -14748,3 +14748,64 @@ test('AI 助手跨页恢复对话、保留服务端问答并确认删除', async
     model.close()
   }
 })
+
+test('AI 工具跨刷新审批只发送已授权的库存，拒绝时不读取', async ({ page: p, baseURL }) => {
+  const original = schema
+  const results: string[] = []
+  const model = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const { messages, tools } = JSON.parse(body)
+    const last = messages.at(-1)
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (tools?.[0]?.function.name !== 'productStock') return res.end()
+    if (last.role === 'tool') results.push(last.content)
+    const delta = last.role === 'tool'
+      ? { content: results.length === 1 ? '已查看库存' : '未查看库存' }
+      : { tool_calls: [{ index: 0, id: 'stock', type: 'function', function: { name: 'productStock', arguments: '{"id":"1"}' } }] }
+    const finish_reason = last.role === 'tool' ? 'stop' : 'tool_calls'
+    res.end('data: ' + JSON.stringify({choices: [{delta,finish_reason}]}) + '\n\ndata: [DONE]\n\n')
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  const addr = model.address()
+  if (!addr || typeof addr === 'string') throw Error('model not listening')
+  try {
+    await withPeer(p, baseURL!, {
+      CMS_AI_ENDPOINT: 'http://127.0.0.1:' + addr.port, CMS_AI_MODEL: 'demo', CMS_AI_KEY: '',
+    }, async (origin) => {
+      schema = buildClientSchema((await graphql(p, env.CMS_EDITOR_TOKEN!, getIntrospectionQuery(), origin + '/graphql')).data)
+      await p.goto(origin)
+      await p.getByPlaceholder('访问令牌').fill(env.CMS_EDITOR_TOKEN!)
+      await button(p, '进入工作台').click()
+      await button(p, 'AI 助手').click()
+      for (const allow of [true,false]) {
+        const mode = p.getByLabel('本次向模型提供库存')
+        await expect(mode).toHaveValue('disabled')
+        await mode.selectOption('ask')
+        await p.getByPlaceholder('输入消息').fill('商品库存')
+        await button(p,'发送').click()
+        await expect(button(p,'允许一次')).toBeVisible()
+        expect(results).toHaveLength(allow ? 0 : 1)
+        if (allow) {
+          await p.reload()
+          await button(p, 'AI 助手').click()
+          await p.getByLabel('选择对话').selectOption({label:'商品库存'})
+          await expect(p.getByText('{"id":"1"}',{exact:true})).toBeVisible()
+        }
+        await button(p,allow?'允许一次':'拒绝').click()
+        await expect(p.getByText(allow?'已查看库存':'未查看库存',{exact:true})).toBeVisible()
+      }
+      expect(results).toHaveLength(2)
+      expect(JSON.parse(results[0]!)).toEqual({products:[{id:'1',stock:Number(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1"))}]})
+      expect(results[1]).toBe('Tool call denied.')
+      await button(p,'删除对话').click()
+      await button(p,'确认删除').click()
+      await expect(p.getByText('未查看库存',{exact:true})).toHaveCount(0)
+    })
+  } finally {
+    schema=original
+    model.closeAllConnections()
+    model.close()
+  }
+})

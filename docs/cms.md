@@ -22,8 +22,11 @@ subscription Generation($id: ID!, $pos: String) {
 query Replay($id: ID!) {
   aiEvents(runId: $id) { kind body cursor }
 }
-mutation Chat($prompt: String!, $thread: ID) {
-  aiChat(prompt: $prompt, threadId: $thread) { threadId runId }
+mutation Chat($prompt: String!, $thread: ID, $stock: AiToolApproval! = disabled) {
+  aiChat(prompt: $prompt, threadId: $thread, stockTool: $stock) { threadId runId }
+}
+mutation Review($id: ID!, $question: String!, $allow: Boolean!) {
+  reviewAiTool(runId: $id, cursor: $question, allow: $allow) { runId }
 }
 query Conversations {
   aiThreads { id title turns activeRunId }
@@ -50,6 +53,14 @@ mutation Cancel($id: ID!) {
 同一租户内每人最多保留三个对话，每个对话只能同时处理一个问题。首条问题去掉首尾空白后取前 100 个字符用作标题。发送时宿主会把本次问题和该对话最近 20 轮成功问答交给已配置的模型。请勿输入不应外发的信息。失败或取消的轮次保留在记录中，不会发送给模型。
 
 Messages 每次按轮读取，按时间正序返回。将最早的 turn 作为 before 获取上一页，边界不重复。查询他人对话返回空列表。只有本人能确认删除空闲对话，同时清除本地任务和事件。删除不会撤回提供商已收到的信息。
+
+### 库存查询审批
+
+提问前可在「本次向模型提供库存」选择「每次询问」或「本轮自动允许」。默认禁用，每轮结束后恢复禁用。允许时会向模型提供该账号可读的商品编号和库存量，后续问答也可能引用回复里的库存信息。模型只能指定一个商品编号，不能提供查询文档。
+
+调用 Chat 时可将 stock 设为 `ask`。订阅 Generation 收到 asking 后展示 body 中的商品编号。将该事件的 cursor 传给 Review 的 question，id 仍用本次 runId。拒绝时只向模型返回拒绝消息。允许后以当前权限执行 `products(id: $id) { id stock }`，结果始终为列表。等待期间可关闭面板再打开，或用 Cancel 停止。审批时间计入两分钟任务上限，过期后请重新提问。
+
+`always` 允许本轮内的多次库存查询。`disabled` 不向模型声明这个工具。启用多实例时各实例要共享任务表和引擎游标密钥，才能在另一实例直接复用已收到的游标。
 
 ## 仅新增表单
 

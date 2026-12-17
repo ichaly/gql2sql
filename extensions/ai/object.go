@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -26,7 +27,9 @@ const maxBytes = 60 << 10
 type Completion struct {
 	endpoint, key string
 	client        http.Client
-	payload       []byte
+	body          map[string]any
+	tools         map[string]Tool
+	approve       func(context.Context, Call) (bool, error)
 	schema        *jsonschema.Schema
 }
 
@@ -41,6 +44,8 @@ type Request struct {
 	Endpoint, Key, Model, Prompt, OutputSchema string
 	Tokens                                     int
 	Transport                                  http.RoundTripper
+	Tools                                      []Tool
+	Approve                                    func(context.Context, Call) (bool, error)
 }
 
 func (my Request) Validate() error {
@@ -71,42 +76,99 @@ func (my Request) Prepare(history []Message) (*Completion, error) {
 	body := map[string]any{"model": my.Model, "stream": true, "max_completion_tokens": my.Tokens, "messages": append(history[:len(history):len(history)], Message{"user", my.Prompt})}
 	var schema *jsonschema.Schema
 	if my.OutputSchema != "" {
-		spec := parseObject(my.OutputSchema)
-		if spec["type"] != "object" {
-			return nil, invalid
-		}
-		if draft, ok := spec["$schema"]; ok && draft != "http://json-schema.org/draft-07/schema#" && draft != "https://json-schema.org/draft-07/schema#" {
-			return nil, invalid
-		}
-		closeObjects(spec)
-		compiler := jsonschema.NewCompiler()
-		compiler.DefaultDraft(jsonschema.Draft7)
-		compiler.UseLoader(jsonschema.SchemeURLLoader{})
-		const uri = "urn:gql2sql:object"
-		if compiler.AddResource(uri, spec) != nil {
-			return nil, invalid
-		}
-		var err error
-		schema, err = compiler.Compile(uri)
+		spec, compiled, err := compileObject(my.OutputSchema)
 		if err != nil {
-			return nil, invalid
+			return nil, err
 		}
+		schema = compiled
 		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "result", "strict": true, "schema": spec}}
 	}
-	payload, err := json.Marshal(body)
-	if err != nil {
+	task := &Completion{endpoint: my.Endpoint, key: my.Key, client: http.Client{Transport: my.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, body: body, schema: schema, approve: my.Approve}
+	if err := task.register(my.Tools); err != nil {
 		return nil, err
 	}
-	return &Completion{my.Endpoint, my.Key, http.Client{Transport: my.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, payload, schema}, nil
+	return task, nil
 }
 
-// Run coalesces small deltas into writes. Only the terminal result has
-// passed schema validation. Refusals, partial streams and truncation fail.
+func compileObject(raw string) (map[string]any, *jsonschema.Schema, error) {
+	spec := parseObject(raw)
+	if spec["type"] != "object" {
+		return nil, nil, invalid
+	}
+	if draft, ok := spec["$schema"]; ok && draft != "http://json-schema.org/draft-07/schema#" && draft != "https://json-schema.org/draft-07/schema#" {
+		return nil, nil, invalid
+	}
+	closeObjects(spec)
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft7)
+	compiler.UseLoader(jsonschema.SchemeURLLoader{})
+	const uri = "urn:gql2sql:object"
+	if compiler.AddResource(uri, spec) != nil {
+		return nil, nil, invalid
+	}
+	schema, err := compiler.Compile(uri)
+	if err != nil {
+		return nil, nil, invalid
+	}
+
+	return spec, schema, nil
+}
+
+// Run uses a private transcript for each execution. Only completed steps
+// can invoke a tool. An incomplete last step must never start a side effect.
 func (my *Completion) Run(ctx context.Context, emit func(string) error) (string, error) {
-	if _, ok := ctx.Deadline(); !ok {
+	if _, ok := ctx.Deadline(); !ok || emit == nil {
 		return "", invalid
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, my.endpoint, bytes.NewReader(my.payload))
+	body := my.body
+	var seen map[string]bool
+	var transcript []any
+	var result strings.Builder
+	for step := range 10 {
+		var calls batch
+		text, err := my.stream(ctx, body, emit, &calls, maxBytes-result.Len())
+		if err != nil {
+			return "", err
+		}
+		if len(calls) == 0 && step == 0 {
+			return text, nil
+		}
+		result.WriteString(text)
+		if len(calls) == 0 {
+			return result.String(), nil
+		}
+		if step == 9 {
+			return "", invalid
+		}
+		if seen == nil {
+			seen = make(map[string]bool)
+			body = maps.Clone(body)
+			for _, msg := range body["messages"].([]Message) {
+				transcript = append(transcript, msg)
+			}
+		}
+		if err := my.validate(calls, seen); err != nil {
+			return "", err
+		}
+		transcript = append(transcript, map[string]any{"role": "assistant", "content": text, "tool_calls": calls})
+		for _, call := range calls {
+			output, err := my.invoke(ctx, call)
+			if err != nil {
+				return "", err
+			}
+			transcript = append(transcript, map[string]string{"role": "tool", "tool_call_id": call.ID, "content": output})
+		}
+		body["messages"] = transcript
+	}
+	return "", invalid
+}
+
+func (my *Completion) stream(ctx context.Context, body map[string]any, emit func(string) error, calls *batch, budget int) (string, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, my.endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return "", invalid
 	}
@@ -127,14 +189,14 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 	var text strings.Builder
 	last := 0
 	var sent time.Time
-	stopped := false
+	finish := ""
 	for event, err := range sse.Read(io.LimitReader(resp.Body, 8<<20), nil) {
 		if err != nil || event.Type == "error" {
 			return "", invalid
 		}
 		if event.Data == "[DONE]" {
 			raw := text.String()
-			if !stopped || strings.TrimSpace(raw) == "" {
+			if finish == "" || (finish == "tool_calls") != (len(*calls) > 0) || finish == "stop" && strings.TrimSpace(raw) == "" {
 				return "", invalid
 			}
 			if my.schema != nil {
@@ -154,8 +216,9 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 			Choices []struct {
 				Index int `json:"index"`
 				Delta struct {
-					Content string `json:"content"`
-					Refusal string `json:"refusal"`
+					Content string     `json:"content"`
+					Refusal string     `json:"refusal"`
+					Calls   []fragment `json:"tool_calls"`
 				} `json:"delta"`
 				Finish string `json:"finish_reason"`
 			} `json:"choices"`
@@ -164,12 +227,17 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 			return "", invalid
 		}
 		for _, c := range chunk.Choices {
-			if c.Index != 0 || stopped || c.Delta.Refusal != "" || c.Finish != "" && c.Finish != "stop" {
+			if c.Index != 0 || finish != "" || c.Delta.Refusal != "" || c.Finish != "" && c.Finish != "stop" && c.Finish != "tool_calls" {
 				return "", invalid
 			}
-			stopped = c.Finish == "stop"
+			finish = c.Finish
+			for _, part := range c.Delta.Calls {
+				if len(my.tools) == 0 || !calls.add(part) {
+					return "", invalid
+				}
+			}
 			text.WriteString(c.Delta.Content)
-			if text.Len() > maxBytes {
+			if text.Len() > budget {
 				return "", invalid
 			}
 			if text.Len() > last && (text.Len()-last >= 1024 || time.Since(sent) >= 100*time.Millisecond) {
