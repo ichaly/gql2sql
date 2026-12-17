@@ -7,37 +7,63 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from assertions import OUTSIDE, PG_ONLY, REVIEW
-from suite import FILES
+from assertions import PG_ONLY
 
 DATABASES = ("postgres", "mysql", "sqlite")
 LANES = ("original", "explicit")
-SQL_FILES = {"tests/" + name + "_test.go" for name in FILES}
-SDK_CASES = {
-    "TestAPQ",
-    "TestConfigReuse",
-    "TestParallelRuns",
-    "TestAllowList",
-    "TestAllowListWithNamespace",
-    "TestEnableSchema",
+
+POSTGRES_NOTES = {
+    "tests/adventureworks_test.go": "上游 AdventureWorks DDL 与数据仅在 PostgreSQL 装载，见 adventureworks.tsv",
+    "tests/intro_test.go": "上游自省快照绑定 PostgreSQL 夹具，项目自省另验三库",
+    "tests/query_pg_test.go": "上游 query_pg 套件限定 PostgreSQL，通用查询另验三库",
+}
+
+# Routing an entry to a separate test never grants it a SQL pass.
+REVIEWS = {
+    "adventureworks": "单独核对：样本建库与目录发现见 adventureworks.py，不计入业务查询",
+    "cache_invalidation_sources": "单独核对：跨来源缓存失效见 TestServiceCombinedSources",
+    "catalog_control_plane": "单独核对：控制面目录、流程与变更见 22-compatibility 的目录与流程分组回归",
+    "codesql_live": "单独核对：索引监听和跨来源引用见 TestLiveCodeIndex",
+    "container_retry": "排除：上游测试容器镜像拉取和重试，不经过引擎",
+    "dbint": "排除：TestMain 仅初始化上游测试环境",
+    "discovery": "单独核对：数据库发现、行数和目录缓存见 admin/workspace_test.go",
+    "fstable_toplevel": "单独核对：文件字段、别名与混合查询见 checkFileRoots",
+    "mock": "单独核对：上游 TestMockDB 从 DDL 模拟嵌套结果，需区分模拟器和真实查询",
+    "multidb": "单独核对：多源映射、连接与隔离见 gateway/multidb_test.go",
+    "query": "单独核对：远程关联和别名见 checkRemoteJoin",
+    "schema_diff": "单独核对：结构差异、约束和多源计划见 extensions/migrate",
+    "workflows": "单独核对：GraphQL 工作流变量见 TestWorkflowVariables，上游 REST 封装不属于业务接口",
+}
+FUNCTIONS = {
+    "TestReadInConfigWithEnvVars": "单独核对：宿主配置加载和环境变量，不属于表查询",
+    "TestConfigRoleManagement": "单独核对：角色配置与实际授权，不能用自省替代",
+    "TestDisableProdSecurity": "单独核对：生产权限策略及拒绝行为，不使用上游配置开关",
+    "Example_multiDBQueryMongoDB": "排除：MongoDB 不在三库 SQL 方言内",
+    "TestSchemaDiffMultiDB_SkipMongoDB": "单独核对：迁移只处理登记的 SQL 来源，见 TestMigrateSources",
 }
 
 
-def scope(source, function):
-    if OUTSIDE.search(function) or REVIEW.search(function):
-        return "inventory", "other backend, external integration or separate review"
-    if source in SQL_FILES or function in SDK_CASES:
-        return "sql", ""
-    if source == "tests/adventureworks_test.go":
-        if function in ("TestAdventureWorksDiscovery", "TestAdventureWorksSetup"):
-            return "inventory", "service metadata or database setup"
-        return (
-            "sql",
-            "upstream DDL with public AdventureWorks sample and direct SQL assertions; see adventureworks.tsv",
-        )
-    if source == "tests/multidb_test.go":
-        return "inventory", "cross-source workflow"
-    return "inventory", "SDK, server tooling, external backend or infrastructure"
+def review_note(source, function):
+    if function in FUNCTIONS:
+        return FUNCTIONS[function]
+    name = source.removeprefix("tests/").removesuffix("_test.go")
+    if name.startswith("openapi"):
+        return "单独核对：OpenAPI 投影、错误和关联见 remote_test.go 及 extensions/openapi"
+    if name.startswith(("bigquery", "clickhouse", "databricks", "hostedemu",
+                        "mssql", "redshift", "snowflake")):
+        return f"排除：{name} 专属后端或模拟器不在三库内，共用查询语义仍需核对"
+    return REVIEWS[name]
+
+
+def declarations(report):
+    # Pin identities independently of the executor's filtering and observed results.
+    with Path(__file__).with_name("baseline.tsv").open() as data:
+        rows = list(csv.DictReader(data, delimiter="\t"))
+    expected = {(r["source"], r["function"]) for r in rows}
+    actual = (report / "upstream-tests.txt").read_text().splitlines()
+    if len(expected) != 332 or len(rows) != 332 or Counter(actual) != Counter("#".join(k) for k in expected):
+        raise ValueError("upstream declarations differ from baseline.tsv")
+    return rows
 
 
 def operation_groups(report):
@@ -126,14 +152,12 @@ def project_results(report):
             writer.writerow([*key, count])
     for db in DATABASES:
         print(f"{db:9} project  {counts[db, 'passed']}/{counts[db, 'total']}")
-    return all(counts[db, "passed"] == counts[db, "total"] for db in DATABASES)
+    return all(counts[db, "passed"] == counts[db, "total"] == total
+               for db, total in {"postgres": 202, "mysql": 162, "sqlite": 162}.items())
 
 
 def summarize(report, require_all):
-    names = [
-        line.split("#")
-        for line in (report / "upstream-tests.txt").read_text().splitlines()
-    ]
+    cases = declarations(report)
     observed = {}
     for db in DATABASES:
         with (report / f"assertions-{db}.tsv").open() as data:
@@ -157,11 +181,14 @@ def summarize(report, require_all):
     with (report / "coverage.tsv").open("w") as f:
         writer = csv.writer(f, delimiter="\t", lineterminator="\n")
         writer.writerow(columns)
-        for source, function in sorted(names):
-            kind, note = scope(source, function)
+        for case in cases:
+            source, function, kind = case["source"], case["function"], case["scope"]
+            note = review_note(source, function) if kind == "inventory" else POSTGRES_NOTES.get(source, "")
             row = [source, function, kind, note]
             for db in DATABASES:
                 applies = kind == "sql" and (source not in PG_ONLY or db == "postgres")
+                if applies != (case[f"{db}_original"] not in ("outside", "not-applicable")):
+                    raise ValueError(f"database scope differs from baseline: {source} {function} {db}")
                 for lane in LANES:
                     key = db, lane, function
                     if applies:

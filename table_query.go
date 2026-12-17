@@ -189,18 +189,17 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 		if err := dec.Decode(&values); err != nil {
 			return c.engine.failed(ctx, err)
 		}
-		items := make([]map[string]any, len(values))
-		for j, v := range values {
-			var err error
-			items[j], err = my.roots[i].projection.unpack(c, v, probe)
-			if err != nil {
+		projection := my.roots[i].projection
+		projection.rows = make([]map[string]any, 0, len(values))
+		for _, v := range values {
+			if _, err := projection.unpack(c, v, probe); err != nil {
 				return c.engine.failed(ctx, err)
 			}
 		}
-		if err := my.roots[i].projection.complete(c.engine, ctx, runner); err != nil {
+		if err := projection.complete(c.engine, ctx, runner); err != nil {
 			return err
 		}
-		my.values[i] = items
+		my.values[i] = projection.rows
 	}
 	return nil
 }
@@ -223,11 +222,7 @@ func (my *tableProjection) unpack(c *tableCompiler, row []any, probe any) (map[s
 			if page := s.child.page; page != nil {
 				page.Rows = max(page.Rows, len(collection))
 			}
-			var items []map[string]any
-			if s.list {
-				items = make([]map[string]any, len(collection))
-				v = items
-			} else {
+			if !s.list {
 				v = nil
 			}
 			for j, item := range collection {
@@ -240,7 +235,8 @@ func (my *tableProjection) unpack(c *tableCompiler, row []any, probe any) (map[s
 					return nil, err
 				}
 				if s.list {
-					items[j] = child
+					// The decoded array belongs to this response. Keep its existing slice header in v.
+					collection[j] = child
 				} else {
 					if s.kind == "union" {
 						child["\x00type"] = s.child.model.object

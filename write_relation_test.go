@@ -1236,6 +1236,63 @@ func TestNestedRelatedLimit(t *testing.T) {
 	})
 }
 
+func TestNestedRelatedCommit(t *testing.T) {
+	for _, n := range []int{1, 50, 200} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+				// A cancelled transaction may discard the connection and its in-memory database.
+				if _, ok := d.(sqlite.Dialect); ok {
+					db = sqliteDB(t)
+				}
+				ctx := context.WithValue(t.Context(), identity{}, "A")
+				interrupted, cancel := context.WithCancel(ctx)
+				defer cancel()
+				var checked, notified int
+				api := relatedTree(t, db, d, n, func(s *engine.Schema) error {
+					return s.ValidateRows("nodes", "Notify after the entire tree commits.", func(ctx context.Context, _ engine.Runner, ids []any) error {
+						checked++
+						if len(ids) != 2*n+1 {
+							t.Fatal(ids)
+						}
+						if err := engine.AfterCommit(ctx, func() { notified++ }); err != nil {
+							return err
+						}
+						if checked == 1 {
+							cancel()
+						}
+						return nil
+					})
+				})
+				verify := func(want string, checks, events int) {
+					t.Helper()
+					var count int
+					if err := db.QueryRow("SELECT count(*) FROM nodes WHERE name=" + want).Scan(&count); err != nil || count != 2*n+1 || checked != checks || notified != events {
+						t.Fatal(err, count, checked, notified)
+					}
+				}
+				args := checkedTree(n, true)
+				last := 2*n + 1
+				exec(t, db, fmt.Sprintf("UPDATE nodes SET name='changed' WHERE id=%d", last))
+				r := api.Execute(ctx, checkedEdit, "", args)
+				if r.Data != nil || len(r.Errors) != 1 || fmt.Sprint(r.Errors[0].Extensions["inputPath"]) != fmt.Sprintf("[related nodes related nodes changes %d expected]", n-1) {
+					t.Fatal(r)
+				}
+				verify(fmt.Sprintf("CASE WHEN id=%d THEN 'changed' ELSE 'old' END", last), 0, 0)
+				exec(t, db, fmt.Sprintf("UPDATE nodes SET name='old' WHERE id=%d", last))
+				if r := api.Execute(interrupted, checkedEdit, "", args); r.Data != nil || len(r.Errors) != 1 || interrupted.Err() != context.Canceled {
+					t.Fatal(r)
+				}
+				verify("'old'", 1, 0)
+				data := success(t, api.Execute(ctx, checkedEdit, "", args))
+				if len(data["nodes"].([]any)) != 0 {
+					t.Fatal(data)
+				}
+				verify("CASE WHEN id=1 THEN 'root' WHEN parent_id=1 THEN 'middle' ELSE 'leaf' END", 2, 1)
+			})
+		})
+	}
+}
+
 func BenchmarkNestedRelated(b *testing.B) {
 	benchmarkTree(b, treeEdit, false)
 }

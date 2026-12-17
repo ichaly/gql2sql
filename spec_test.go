@@ -1749,34 +1749,92 @@ WHERE a.id=7 AND a.tenant_id='A' AND n.name IN ('child','blocked')`
 				}
 			}
 		})
+		denied := func(t *testing.T, stream <-chan *gql.Result) {
+			t.Helper()
+			select {
+			case r, ok := <-stream:
+				if !ok || len(r.Errors) != 1 || r.Errors[0].Message != "access denied" || r.Data != nil {
+					t.Fatalf("expected terminal denial, got %v", r)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no authorization refresh")
+			}
+			frame(t, stream, "")
+		}
 		t.Run("L02", func(t *testing.T) {
 			doc, vars := read(t, "L02")
-			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), identity{}, "A"))
-			defer cancel()
-			stream, err := e.Subscribe(ctx, doc, "", vars)
+			plan, err := e.PrepareSubscription(t.Context(), doc, "", vars)
 			if err != nil {
 				t.Fatal(err)
 			}
-			frame(t, stream, `{"products":[]}`)
-			exec(t, db, "INSERT INTO products(id,tenant_id,name) VALUES(4,'A','Next')")
-			t.Cleanup(func() { exec(t, db, "DELETE FROM products WHERE id=4") })
-			select {
-			case r := <-stream:
-				row := success(t, r)["products"].([]any)[0].(map[string]any)
-				if row["id"] != "4" || row["cursor"] == nil {
-					t.Fatal(row)
-				}
-				cancel()
-				frame(t, stream, "")
-				vars["last"] = row["cursor"]
-				again, err := e.Subscribe(context.WithValue(t.Context(), identity{}, "A"), doc, "", vars)
+			vars["last"] = "99"
+			var flag atomic.Bool
+			a := context.WithValue(context.WithValue(t.Context(), identity{}, "A"), revoked{}, &flag)
+			b, cancel := context.WithCancel(context.WithValue(t.Context(), identity{}, "B"))
+			defer cancel()
+			start := func(ctx context.Context) <-chan *gql.Result {
+				t.Helper()
+				stream, err := plan.Start(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				frame(t, again, `{"products":[]}`)
-			case <-time.After(3 * time.Second):
-				t.Fatal("no new row")
+				return stream
 			}
+			one, two := start(a), start(b)
+			next := func(ctx context.Context, stream <-chan *gql.Result, after, want string) string {
+				t.Helper()
+				const query = `query($last:ID!){products(after:$last,limit:1){id}}`
+				rows := success(t, e.Execute(ctx, query, "", map[string]any{"last": after}))["products"].([]any)
+				if len(rows) != 1 || rows[0].(map[string]any)["id"] != want {
+					t.Fatal(rows)
+				}
+				select {
+				case r, ok := <-stream:
+					if !ok {
+						t.Fatal("closed early")
+					}
+					page := success(t, r)["products"].([]any)
+					if len(page) != 1 {
+						t.Fatal(page)
+					}
+					row := page[0].(map[string]any)
+					token, _ := row["cursor"].(string)
+					if row["id"] != want || token == "" {
+						t.Fatal(row)
+					}
+					return token
+				case <-time.After(3 * time.Second):
+					t.Fatal("no new row")
+				}
+				return ""
+			}
+			frame(t, one, `{"products":[]}`)
+			last := next(b, two, "2", "3")
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err = tx.Exec("INSERT INTO products(id,tenant_id,name) VALUES(5,'B','Rollback')"); err != nil {
+				t.Fatal(err)
+			}
+			if err = tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			exec(t, db, "INSERT INTO products(id,tenant_id,name) VALUES(4,'A','Next')")
+			t.Cleanup(func() { exec(t, db, "DELETE FROM products WHERE id IN (4,6)") })
+			vars["last"] = next(a, one, "2", "4")
+			flag.Store(true)
+			denied(t, one)
+			again, err := e.Subscribe(context.WithValue(t.Context(), identity{}, "A"), doc, "", vars)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame(t, again, `{"products":[]}`)
+			exec(t, db, "INSERT INTO products(id,tenant_id,name) VALUES(6,'B','Next')")
+			next(b, two, last, "6")
+			cancel()
+			frame(t, two, "")
 		})
 		t.Run("L03 revoke during subscription", func(t *testing.T) {
 			doc, vars := read(t, "L03")
@@ -1788,15 +1846,7 @@ WHERE a.id=7 AND a.tenant_id='A' AND n.name IN ('child','blocked')`
 			}
 			frame(t, stream, first)
 			flag.Store(true)
-			select {
-			case r, ok := <-stream:
-				if !ok || len(r.Errors) == 0 || r.Data != nil {
-					t.Fatalf("expected terminal denial, got %v", r)
-				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("no authorization refresh")
-			}
-			frame(t, stream, "")
+			denied(t, stream)
 		})
 		t.Run("L03", func(t *testing.T) {
 			doc, vars := read(t, "L03")
