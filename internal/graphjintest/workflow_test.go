@@ -190,7 +190,7 @@ func TestWatchWorkflow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		item, due, err := box.Take(ctx, time.Minute, func(ctx context.Context, user, id string) (string, error) {
+		item, due, err := box.Take(ctx, time.Minute, func(ctx context.Context, _ engine.Runner, user, id string) (string, error) {
 			if user != "user_1" || id != "notify" {
 				return "", errors.New("unexpected workflow")
 			}

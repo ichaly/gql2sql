@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/mail"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/extensions/textfilter"
+	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"golang.org/x/crypto/bcrypt"
@@ -359,9 +361,19 @@ func registerPreferences(cfg *engine.Config, d catalog.Dialect, mail bool) {
 	language := gql.NewNonNull(gql.NewEnum(gql.EnumConfig{Name: "AccountLanguage", Values: gql.EnumValueConfigMap{
 		"zhCN": {Value: "zh-CN", Description: "简体中文"}, "enUS": {Value: "en-US", Description: "English"},
 	}}))
+	appearance := gql.NewNonNull(gql.NewEnum(gql.EnumConfig{Name: "AccountAppearance", Values: gql.EnumValueConfigMap{
+		"inherit": {Value: "inherit", Description: "使用站点默认外观"}, "auto": {Value: "auto", Description: "跟随系统"}, "light": {Value: "light", Description: "浅色"}, "dark": {Value: "dark", Description: "深色"},
+	}}))
 	page := gql.NewNonNull(gql.String)
 	fields := gql.Fields{
+		"appearance": {Type: appearance}, "defaultAppearance": {Type: appearance, Description: "站点默认外观，未设置时跟随系统。"},
 		"language": {Type: language}, "lastPage": {Type: page, Description: "上次访问的工作台路径，首次访问为空字符串。"},
+	}
+	colors := map[string]string{}
+	for key := range themeKeys["theme_overrides"] {
+		name := strcase.ToCamel(key)
+		colors[key] = name
+		fields[name] = &gql.Field{Type: gql.String, Description: "工作台配色，站点指定值优先于个人设置。"}
 	}
 	if mail {
 		fields["emailNotifications"] = &gql.Field{Type: gql.NewNonNull(gql.Boolean), Description: "是否为新站内通知发送邮件，默认关闭。"}
@@ -369,8 +381,12 @@ func registerPreferences(cfg *engine.Config, d catalog.Dialect, mail bool) {
 	prefs := gql.NewObject(gql.ObjectConfig{Name: "AccountPreferences", Fields: fields})
 	// Keep preferences out of authentication and subscription ticks.
 	scope := func(n int) string { return " WHERE id=" + b(n) + " AND tenant_id=" + b(n+1) + " AND status='active'" }
+	query := `SELECT a.ui_language,a.last_page,a.email_notifications,a.ui_appearance,
+ COALESCE(s.default_appearance,'auto'),a.theme_overrides,s.theme_overrides
+ FROM (SELECT tenant_id,ui_language,last_page,email_notifications,ui_appearance,theme_overrides FROM app_accounts` + scope(1) + `) a
+ LEFT JOIN app_site_settings s ON s.tenant_id=a.tenant_id`
 	read := func(ctx context.Context, r engine.Runner, g engine.Grant, _ map[string]any) (any, error) {
-		rows, err := r.QueryContext(ctx, "SELECT ui_language,last_page,email_notifications FROM app_accounts"+scope(1), ctx.Value(identity{}).(session).id, g.Tenant)
+		rows, err := r.QueryContext(ctx, query, ctx.Value(identity{}).(session).id, g.Tenant)
 		if err != nil {
 			return nil, err
 		}
@@ -378,18 +394,35 @@ func registerPreferences(cfg *engine.Config, d catalog.Dialect, mail bool) {
 		if !rows.Next() {
 			return nil, unavailable
 		}
-		var lang, path string
+		var lang, path, mode, site string
 		var enabled bool
-		if err = rows.Scan(&lang, &path, &enabled); err != nil {
+		var personal, defaults []byte
+		if err = rows.Scan(&lang, &path, &enabled, &mode, &site, &personal, &defaults); err != nil {
 			return nil, err
 		}
-		return map[string]any{"language": lang, "lastPage": path, "emailNotifications": enabled}, nil
+		result := map[string]any{"appearance": mode, "defaultAppearance": site, "language": lang, "lastPage": path, "emailNotifications": enabled}
+		for _, raw := range [][]byte{personal, defaults} {
+			if len(raw) == 0 {
+				continue
+			}
+			var values map[string]*string
+			if err := json.Unmarshal(raw, &values); err != nil {
+				return nil, err
+			}
+			for key, name := range colors {
+				if v := values[key]; v != nil {
+					result[name] = *v
+				}
+			}
+		}
+		return result, nil
 	}
 	cfg.Queries["accountPreferences"] = engine.Action{Resource: "AppAccount", Description: "当前邮箱账号的工作台偏好。", Type: gql.NewNonNull(prefs), Run: read}
 	for _, field := range []struct {
 		action, key, column, description string
 		typ                              *gql.NonNull
 	}{
+		{"setAccountAppearance", "appearance", "ui_appearance", "设置当前邮箱账号的外观，inherit 恢复站点默认值。", appearance},
 		{"setAccountLanguage", "language", "ui_language", "设置当前邮箱账号的工作台语言。", language},
 		{"setEmailNotifications", "emailNotifications", "email_notifications", "仅设置当前邮箱账号的通知邮件，不影响站内收件箱。", gql.NewNonNull(gql.Boolean)},
 		{"setLastPage", "lastPage", "last_page", "记录当前邮箱账号的工作台路径，空字符串清除记录。", page},

@@ -2,9 +2,7 @@ package watch
 
 import (
 	"context"
-
 	"database/sql"
-
 	"encoding/json"
 	"errors"
 	"time"
@@ -31,7 +29,12 @@ var ErrApproval = errors.New("watch action requires approval")
 
 // ResolveAction returns the freshly computed hash of the exact action that
 // will run. Return an empty string only for inbox-only events.
-type ResolveAction func(ctx context.Context, owner, watchID string) (string, error)
+type ResolveAction func(ctx context.Context, r engine.Runner, owner, watchID string) (string, error)
+
+// Keep resolver failures (including sql.ErrNoRows) distinct from queue state.
+type resolveError struct{ error }
+
+func (my resolveError) Unwrap() error { return my.error }
 
 // Delivery is one leased event. Use ID as the downstream idempotency key.
 // The payload may be a truncated preview. Reauthorize as Owner before dispatch.
@@ -69,9 +72,11 @@ func (my *Inbox) Take(ctx context.Context, ttl time.Duration, resolve ResolveAct
 		return item.reject(ctx, current.Valid)
 	}
 	if resolve != nil {
-		actual, err := resolve(ctx, item.Owner, item.WatchID)
+		call, cancel := context.WithDeadline(ctx, item.Deadline())
+		actual, err := resolve(call, my.db, item.Owner, item.WatchID)
+		cancel()
 		if err != nil {
-			return Delivery{}, 0, err
+			return Delivery{}, 0, resolveError{err}
 		}
 		if actual != event {
 			return item.reject(ctx, true)

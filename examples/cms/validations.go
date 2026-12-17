@@ -90,13 +90,7 @@ func validateSite(s *engine.Schema) error {
 		return nil
 	}
 	color := regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	return s.ValidateInput("app_site_settings", "标志和主题颜色使用 #RRGGBB。登录页外观可选 auto、light 或 dark。", func(_ context.Context, in engine.WriteInput) error {
-		if value, ok := in.Value("default_appearance"); ok {
-			text, _ := value.(string)
-			if !slices.Contains(appearances, text) {
-				return errors.New("invalid login appearance")
-			}
-		}
+	validateTheme := func(_ context.Context, in engine.WriteInput) error {
 		for key := range themeKeys["theme_overrides"] {
 			if value, ok := in.Value("theme_overrides." + key); ok && value != nil {
 				text, _ := value.(string)
@@ -105,13 +99,25 @@ func validateSite(s *engine.Schema) error {
 				}
 			}
 		}
+		return nil
+	}
+	if err := s.ValidateInput("app_accounts", "主题颜色使用 #RRGGBB。", validateTheme); err != nil {
+		return err
+	}
+	return s.ValidateInput("app_site_settings", "标志和主题颜色使用 #RRGGBB。登录页外观可选 auto、light 或 dark。", func(ctx context.Context, in engine.WriteInput) error {
+		if value, ok := in.Value("default_appearance"); ok {
+			text, _ := value.(string)
+			if !slices.Contains(appearances, text) {
+				return errors.New("invalid login appearance")
+			}
+		}
 		if value, ok := in.Value("project_color"); ok && value != nil {
 			text, _ := value.(string)
 			if !color.MatchString(text) {
 				return errors.New("invalid project color")
 			}
 		}
-		return nil
+		return validateTheme(ctx, in)
 	})
 }
 

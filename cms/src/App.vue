@@ -16,6 +16,7 @@ import {
   healthEnabled,
   projectEnabled,
   loginProjectFields,
+  themeFields,
   watchRows,
   sessionExpired,
   confirmSignOut,
@@ -24,7 +25,7 @@ import {
   type Collection,
   type Row,
 } from './api'
-import { english, tr, label, message, metadataFailure } from './locale'
+import { english, tr, label, display, message, metadataFailure } from './locale'
 const ServiceHealth = defineAsyncComponent(() => import('./ServiceHealth.vue'))
 const AccessOverview = defineAsyncComponent(() => import('./AccessOverview.vue'))
 const Workspace = defineAsyncComponent(() => import('./Workspace.vue'))
@@ -78,6 +79,63 @@ function icon(c: Collection) {
   if (c.fields.some((f) => f.control === 'file')) return 'i-lucide-images'
   if (!c.canCreate && !c.canDelete && !c.fields.some((f) => f.writable)) return 'i-lucide-table-2'
   return icons[resources.value.indexOf(c) % icons.length]
+}
+const appearance = ref('inherit')
+const siteAppearance = ref('auto')
+const savingAppearance = ref(false)
+const workspaceTheme = ref<Row>()
+const activeTheme = computed(() => !login.value && resources.value.length && accountPreferences.value)
+const colors = (theme?: Row) => Object.fromEntries(
+  Object.entries(themeFields).map(([key, variable]) => [variable, theme?.[key] || undefined]),
+)
+const preferenceQuery = `{accountPreferences{language lastPage appearance defaultAppearance ${Object.keys(themeFields).join(' ')}}}`
+async function refreshTheme(resource: string) {
+  if (!activeTheme.value || !['accounts', 'siteSettings'].includes(resource)) return
+  const token = sessionStorage.cmsToken
+  try {
+    const { accountPreferences: prefs } = await request(preferenceQuery)
+    if (token !== sessionStorage.cmsToken) return
+    siteAppearance.value = prefs.defaultAppearance
+    workspaceTheme.value = prefs
+  } catch {
+    if (token === sessionStorage.cmsToken)
+      toast.add({ title: tr('外观刷新失败，请重新加载。', 'Could not refresh appearance. Reload the page.'), color: 'warning' })
+  }
+}
+watch(
+  [() => appearance.value === 'inherit' ? siteAppearance.value : appearance.value, workspaceTheme, activeTheme],
+  ([mode, theme, active], _, cleanup) => {
+    if (!active) return
+    const root = document.documentElement
+    for (const [key, value] of Object.entries(colors(theme))) root.style.setProperty(key, value ?? null)
+    const media = matchMedia('(prefers-color-scheme: dark)')
+    const apply = () => root.classList.toggle('dark', mode === 'dark' || (mode === 'auto' && media.matches))
+    apply()
+    if (mode === 'auto') media.addEventListener('change', apply)
+    cleanup(() => {
+      media.removeEventListener('change', apply)
+      root.classList.remove('dark')
+      for (const key of Object.values(themeFields)) root.style.removeProperty(key)
+    })
+  },
+)
+async function setAppearance(select: HTMLSelectElement) {
+  const token = sessionStorage.cmsToken
+  savingAppearance.value = true
+  try {
+    const result = await request(
+      'mutation Appearance($mode:AccountAppearance!){setAccountAppearance(appearance:$mode)}',
+      { mode: select.value },
+    )
+    if (token === sessionStorage.cmsToken) appearance.value = result.setAccountAppearance
+  } catch {
+    if (token === sessionStorage.cmsToken) {
+      select.value = appearance.value
+      toast.add({ title: tr('外观保存失败，请重试。', 'Could not save appearance. Try again.'), color: 'error' })
+    }
+  } finally {
+    savingAppearance.value = false
+  }
 }
 const switching = ref(false)
 const languageError = ref(false)
@@ -138,10 +196,13 @@ async function init() {
     const collections = await discover()
     if (token !== sessionStorage.cmsToken) return
     const preference = accountPreferences.value
-      ? (await request('{accountPreferences{language lastPage}}')).accountPreferences
+      ? (await request(preferenceQuery)).accountPreferences
       : null
     if (token !== sessionStorage.cmsToken) return
     if (preference) english.value = preference.language === 'enUS'
+    appearance.value = preference?.appearance ?? 'inherit'
+    workspaceTheme.value = preference
+    siteAppearance.value = preference?.defaultAppearance ?? 'auto'
     savedPage = preference?.lastPage ?? ''
     resources.value = collections
     login.value = false
@@ -328,6 +389,7 @@ async function signOut() {
   logout()
 }
 function clearSession() {
+  workspaceTheme.value = undefined
   accountPreferences.value = languageError.value = false
   english.value = localStorage.cmsLanguage === 'en'
   sessionStorage.removeItem('cmsToken')
@@ -443,12 +505,7 @@ watch([() => route.path, loading], async ([, busy]) => {
       v-else-if="login || !resources.length"
       class="center login-page"
       :data-appearance="project?.defaultAppearance"
-      :style="{
-        '--light-primary': project?.lightPrimary || undefined,
-        '--dark-primary': project?.darkPrimary || undefined,
-        '--light-background': project?.lightBackground || undefined,
-        '--dark-background': project?.darkBackground || undefined,
-      }"
+      :style="colors(project)"
       :class="{ 'login-split': project?.publicForeground || project?.publicBackground }">
       <Teleport v-if="project?.publicFavicon" to="head">
         <link rel="icon" :href="project.publicFavicon" />
@@ -606,6 +663,20 @@ watch([() => route.path, loading], async ([, busy]) => {
           </template>
         </nav>
         <div class="sidefooter">
+          <label v-if="accountPreferences" class="flex items-center gap-3 px-3 py-2">
+            <UIcon name="i-lucide-palette" />
+            <select
+              class="min-w-0 grow bg-transparent"
+              :aria-label="tr('工作台外观', 'Workspace appearance')"
+              :value="appearance"
+              :disabled="savingAppearance"
+              @change="setAppearance($event.target as HTMLSelectElement)">
+              <option value="inherit">{{ tr('站点默认', 'Site default') }}</option>
+              <option v-for="mode in ['auto', 'light', 'dark']" :key="mode" :value="mode">
+                {{ display(mode, 'appearance') }}
+              </option>
+            </select>
+          </label>
           <button :disabled="switching" @click="switchLanguage">
             <UIcon name="i-lucide-languages" />
             {{ english ? '简体中文' : 'English' }}
@@ -667,6 +738,7 @@ watch([() => route.path, loading], async ([, busy]) => {
           :collections="readable" />
         <Workspace
           v-else-if="current"
+          @saved="refreshTheme"
           :key="current.name + current.canRead"
           :c="current"
           :all="readable" />

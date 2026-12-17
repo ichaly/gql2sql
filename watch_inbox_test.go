@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,14 +26,17 @@ func inboxFixture(t *testing.T, db *sql.DB, d catalog.Dialect) *watch.Inbox {
 	exec(t, db, `CREATE TABLE watch_rules(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40) NOT NULL,fence VARCHAR(40) NOT NULL,
  revision BIGINT NOT NULL DEFAULT 0,state VARCHAR(12) NOT NULL DEFAULT 'active',
  data_hash VARCHAR(64) NOT NULL DEFAULT '',cursor_value TEXT NOT NULL,last_error VARCHAR(160),
- updated_at BIGINT NOT NULL DEFAULT 0,expires_at BIGINT,action_hash VARCHAR(64) NOT NULL DEFAULT '',approved_hash VARCHAR(64))`)
+ updated_at BIGINT NOT NULL DEFAULT 0,expires_at BIGINT,action_hash VARCHAR(64) NOT NULL DEFAULT '',approved_hash VARCHAR(64),rejected_hash VARCHAR(64))`)
 	t.Cleanup(func() { exec(t, db, "DROP TABLE watch_rules") })
 	exec(t, db, `CREATE TABLE watch_events(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40) NOT NULL,watch_id VARCHAR(40) NOT NULL,
  revision BIGINT NOT NULL,data_hash VARCHAR(64) NOT NULL,data_json TEXT NOT NULL,data_truncated BOOLEAN NOT NULL,
  action_hash VARCHAR(64) NOT NULL DEFAULT '',delivery_status VARCHAR(20) NOT NULL DEFAULT 'pending',
  retry_at BIGINT DEFAULT 0,delivery_attempts INT4 NOT NULL DEFAULT 0,receipt_json TEXT,completed_at BIGINT,seen BOOLEAN NOT NULL DEFAULT FALSE,
- created_at BIGINT NOT NULL,UNIQUE(owner_ref,watch_id,revision))`)
+ created_at BIGINT NOT NULL,digest_at BIGINT,window_ms BIGINT,severity VARCHAR(8),summary TEXT,is_digest BOOLEAN NOT NULL DEFAULT FALSE,
+ UNIQUE(owner_ref,watch_id,revision,is_digest))`)
 	t.Cleanup(func() { exec(t, db, "DROP TABLE watch_events") })
+	exec(t, db, "CREATE INDEX digest_due ON watch_events(digest_at,id)")
+	exec(t, db, "CREATE INDEX digest_members ON watch_events(owner_ref,watch_id,delivery_status,window_ms,action_hash,created_at,revision)")
 	exec(t, db, "CREATE INDEX watch_due ON watch_events(retry_at,id)")
 	exec(t, db, `INSERT INTO watch_rules(id,owner_ref,fence,cursor_value,last_error) VALUES('orders','A','v1','','retry'),('other','B','v2','','retry')`)
 	box, err := watch.NewInbox(db, d, "watch_rules", "watch_events", 128)
@@ -111,7 +116,7 @@ func TestWatchInbox(t *testing.T) {
 		outcomes := make(chan error, 2)
 		for range 2 {
 			go func() {
-				_, ok, err := p.Record(ctx, r, token)
+				_, ok, err := p.Record(ctx, r, watch.Frame{Cursor: token})
 				if ok != (err == nil) {
 					err = fmt.Errorf("inserted=%v: %v", ok, err)
 				}
@@ -124,7 +129,7 @@ func TestWatchInbox(t *testing.T) {
 		}
 		check(1, token)
 		p = load()
-		if _, ok, err := p.Record(ctx, r, token); err != nil || ok {
+		if _, ok, err := p.Record(ctx, r, watch.Frame{Cursor: token}); err != nil || ok {
 			t.Fatal(ok, err)
 		}
 		check(1, token)
@@ -144,13 +149,13 @@ func TestWatchInbox(t *testing.T) {
 		}
 		second, last := next(p, "3", "paid")
 		// Force insertion to fail after the update. Neither change may escape.
-		exec(t, db, "INSERT INTO watch_events SELECT 'block',owner_ref,watch_id,2,data_hash,data_json,data_truncated,action_hash,delivery_status,retry_at,delivery_attempts,receipt_json,completed_at,seen,created_at FROM watch_events WHERE revision=1")
-		if _, ok, err := p.Record(ctx, second, last); err == nil || err == watch.ErrStale || ok {
+		exec(t, db, "INSERT INTO watch_events SELECT 'block',owner_ref,watch_id,2,data_hash,data_json,data_truncated,action_hash,delivery_status,retry_at,delivery_attempts,receipt_json,completed_at,seen,created_at,digest_at,window_ms,severity,summary,is_digest FROM watch_events WHERE revision=1")
+		if _, ok, err := p.Record(ctx, second, watch.Frame{Cursor: last}); err == nil || err == watch.ErrStale || ok {
 			t.Fatal(ok, err)
 		}
 		exec(t, db, "DELETE FROM watch_events WHERE id='block'")
 		check(1, token)
-		p, ok, err := p.Record(ctx, second, last)
+		p, ok, err := p.Record(ctx, second, watch.Frame{Cursor: last})
 		if err != nil || !ok {
 			t.Fatal(err)
 		}
@@ -161,7 +166,7 @@ func TestWatchInbox(t *testing.T) {
 			} else {
 				exec(t, db, "UPDATE watch_rules SET "+q+" WHERE id='orders'")
 			}
-			if _, ok, err := p.Record(ctx, r, token); ok || err != watch.ErrStale {
+			if _, ok, err := p.Record(ctx, r, watch.Frame{Cursor: token}); ok || err != watch.ErrStale {
 				t.Fatal(q, err)
 			}
 			if _, err := box.Load(ctx, "A", "orders", "v1"); err != watch.ErrStale {
@@ -178,7 +183,7 @@ func TestWatchInbox(t *testing.T) {
 			t.Fatal(err)
 		}
 		const small = `{"orders":[{"id":"1","status":"new"}]}`
-		p, ok, err = p.Record(ctx, &gql.Result{Data: json.RawMessage(small)}, "")
+		p, ok, err = p.Record(ctx, &gql.Result{Data: json.RawMessage(small)}, watch.Frame{})
 		if err != nil || !ok {
 			t.Fatal(err)
 		}
@@ -190,7 +195,7 @@ func TestWatchInbox(t *testing.T) {
 		for i, end := range []string{"a", "b", "a"} {
 			data := row{"orders": []any{row{"note": strings.Repeat("界🙂", 100) + end}}}
 			raw, _ := json.Marshal(data)
-			p, ok, err = p.Record(ctx, &gql.Result{Data: data}, "")
+			p, ok, err = p.Record(ctx, &gql.Result{Data: data}, watch.Frame{})
 			if err != nil || !ok {
 				t.Fatal(err)
 			}
@@ -317,10 +322,10 @@ func TestWatchInitial(t *testing.T) {
 				t.Fatal(failed)
 			}
 			failed.Data = frame.Data
-			if _, ok, err := p.Record(ctx, failed, ""); ok || err == nil || err.Error() != "invalid watch result" {
+			if _, ok, err := p.Record(ctx, failed, watch.Frame{}); ok || err == nil || err.Error() != "invalid watch result" {
 				t.Fatal(ok, err)
 			}
-			_, ok, err := p.Record(ctx, frame, "")
+			_, ok, err := p.Record(ctx, frame, watch.Frame{})
 			if err != nil || ok != (attempt == 0) {
 				t.Fatal(ok, err)
 			}
@@ -546,7 +551,7 @@ func TestWatchDelivery(t *testing.T) {
 			t.Fatal(err)
 		}
 		const data = `{"orders":[{"id":"1"}]}`
-		p, ok, err := p.Record(ctx, &gql.Result{Data: json.RawMessage(data)}, "")
+		p, ok, err := p.Record(ctx, &gql.Result{Data: json.RawMessage(data)}, watch.Frame{})
 		if err != nil || !ok {
 			t.Fatal(err)
 		}
@@ -586,7 +591,7 @@ func TestWatchDelivery(t *testing.T) {
 		if err := next.Complete(ctx, db, false, 3, receipt); err != watch.ErrStale {
 			t.Fatal(err)
 		}
-		if _, ok, err := p.Record(ctx, &gql.Result{Data: json.RawMessage(`{"orders":[]}`)}, ""); err != nil || !ok {
+		if _, ok, err := p.Record(ctx, &gql.Result{Data: json.RawMessage(`{"orders":[]}`)}, watch.Frame{}); err != nil || !ok {
 			t.Fatal(err)
 		}
 		second, retry, err := box.Take(ctx, time.Minute, nil)
@@ -656,7 +661,7 @@ func TestWatchUnseen(t *testing.T) {
 		for _, i := range []int{2, 3, 1, 0} {
 			s := scopes[i]
 			for n := 1; n <= 2; n++ {
-				p, inserted, err := positions[i].Record(ctx, &gql.Result{Data: row{"items": []any{row{"id": n}}}}, "")
+				p, inserted, err := positions[i].Record(ctx, &gql.Result{Data: row{"items": []any{row{"id": n}}}}, watch.Frame{})
 				if err != nil || !inserted {
 					t.Fatal(err)
 				}
@@ -720,7 +725,7 @@ func TestWatchApproval(t *testing.T) {
 		}
 		record := func(n int) {
 			t.Helper()
-			next, ok, err := p.Record(ctx, &gql.Result{Data: row{"orders": []any{row{"id": n}}}}, "")
+			next, ok, err := p.Record(ctx, &gql.Result{Data: row{"orders": []any{row{"id": n}}}}, watch.Frame{})
 			if err != nil || !ok {
 				t.Fatal(ok, err)
 			}
@@ -743,7 +748,7 @@ func TestWatchApproval(t *testing.T) {
 		exec(t, db, "UPDATE watch_rules SET approved_hash=action_hash WHERE id='orders'")
 		calls := 0
 		live := script
-		resolve := func(_ context.Context, owner, id string) (string, error) {
+		resolve := func(_ context.Context, _ engine.Runner, owner, id string) (string, error) {
 			calls++
 			if owner != "A" || id != "orders" {
 				t.Fatal(owner, id)
@@ -779,6 +784,296 @@ func TestWatchApproval(t *testing.T) {
 		check(4, "approval_required")
 		if _, _, err := box.Take(ctx, time.Minute, nil); err != sql.ErrNoRows {
 			t.Fatal(err)
+		}
+	})
+}
+
+// GraphJin serv/watch_first_wave_test.go:343 and serv/watches_test.go:433.
+func TestWatchDigest(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		ctx := t.Context()
+		inboxFixture(t, db, d)
+		box, err := watch.NewInbox(db, d, "watch_rules", "watch_events", 65535)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(want int, where string) {
+			t.Helper()
+			var n int
+			if err := db.QueryRow("SELECT COUNT(*) FROM watch_events WHERE " + where).Scan(&n); err != nil || n != want {
+				t.Fatalf("%s got %d want %d: %v", where, n, want, err)
+			}
+		}
+		a, err := box.Load(ctx, "A", "orders", "v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := box.Load(ctx, "B", "other", "v2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range []time.Duration{-1, time.Second, 8 * 24 * time.Hour} {
+			if _, ok, err := a.Record(ctx, &gql.Result{Data: 1}, watch.Frame{Window: w}); ok || err == nil {
+				t.Fatal(w, ok, err)
+			}
+		}
+		add := func(p *watch.Position, n int, w time.Duration, severity string) {
+			t.Helper()
+			next, ok, err := p.Record(ctx, &gql.Result{Data: map[string]int{"value": n}}, watch.Frame{Window: w, Severity: severity, Summary: fmt.Sprintf(" item %d ", n)})
+			if err != nil || !ok {
+				t.Fatal(n, ok, err)
+			}
+			*p = next
+		}
+		for i := range 53 {
+			sev := "info"
+			if i == 1 {
+				sev = " WARNING "
+			}
+			if i == 52 {
+				sev = "critical"
+			}
+			add(&a, i, time.Minute, sev)
+		}
+		add(&a, 53, time.Hour, "warn")
+		add(&b, 1, time.Minute, "warn")
+		check(55, "delivery_status='digest_queued' AND seen AND retry_at IS NULL AND digest_at=created_at+window_ms")
+		if _, err := box.FlushDigest(ctx); err != sql.ErrNoRows {
+			t.Fatal(err)
+		}
+		if _, _, err := box.Take(ctx, time.Minute, nil); err != sql.ErrNoRows {
+			t.Fatal(err)
+		}
+		exec(t, db, "UPDATE watch_events SET digest_at=1,created_at=0 WHERE owner_ref='A' AND revision=1")
+		// Force failure after the member update. No receipt may escape rollback.
+		exec(t, db, "INSERT INTO watch_events(id,owner_ref,watch_id,revision,data_hash,data_json,data_truncated,created_at,is_digest,retry_at) VALUES('collision','A','orders',53,'','{}',FALSE,0,TRUE,NULL)")
+		if _, err := box.FlushDigest(ctx); err == nil || err == sql.ErrNoRows {
+			t.Fatal(err)
+		}
+		check(55, "delivery_status='digest_queued' AND receipt_json IS NULL")
+		exec(t, db, "DELETE FROM watch_events WHERE id='collision'")
+		id, err := box.FlushDigest(ctx)
+		if err != nil || id == "" {
+			t.Fatal(id, err)
+		}
+		if _, err := box.FlushDigest(ctx); err != sql.ErrNoRows {
+			t.Fatal(err)
+		}
+		check(53, `delivery_status='digested' AND owner_ref='A' AND seen AND digest_at IS NULL AND retry_at IS NULL AND completed_at IS NOT NULL AND receipt_json='{"digestEventId":"`+id+`"}'`)
+		check(1, "is_digest AND delivery_status='pending' AND NOT seen AND severity='critical' AND revision=53")
+		check(2, "delivery_status='digest_queued' AND (owner_ref='B' OR window_ms=3600000)")
+		item, wait, err := box.Take(ctx, time.Minute, nil)
+		if err != nil || wait != 0 || item.ID != id || item.Truncated || item.Owner != "A" || item.WatchID != "orders" {
+			t.Fatal(item.ID, wait, err)
+		}
+		rows, err := db.Query("SELECT id,revision,created_at FROM watch_events WHERE delivery_status='digested' ORDER BY created_at,revision")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var ids []string
+		var entries []map[string]any
+		var last int64
+		for rows.Next() {
+			var key string
+			var n int
+			if err := rows.Scan(&key, &n, &last); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, key)
+			if n <= 50 {
+				severity := "info"
+				if n == 2 {
+					severity = "warn"
+				}
+				entries = append(entries, map[string]any{"id": key, "severity": severity, "createdAt": last, "summary": fmt.Sprintf("item %d", n-1)})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(ids)
+		want, err := json.Marshal(map[string]any{"kind": "digest", "windowMs": 60000, "count": 53, "maxSeverity": "critical", "from": 0, "to": last, "events": entries, "eventIds": ids})
+		if err != nil || string(item.Data) != string(want) {
+			t.Fatalf("digest mismatch %s vs %s", item.Data, want)
+		}
+		if err := item.Complete(ctx, db, true, 1, map[string]any{"id": id}); err != nil {
+			t.Fatal(err)
+		}
+		exec(t, db, "UPDATE watch_rules SET action_hash='changed' WHERE id='other'")
+		exec(t, db, "UPDATE watch_events SET digest_at=1 WHERE owner_ref='B'")
+		if _, err := box.FlushDigest(ctx); err != nil {
+			t.Fatal(err)
+		}
+		check(1, "is_digest AND owner_ref='B' AND delivery_status='approval_required' AND retry_at IS NULL AND NOT seen")
+		add(&b, 2, time.Minute, "critical")
+		check(1, "owner_ref='B' AND revision=2 AND delivery_status='approval_required' AND retry_at IS NULL AND digest_at IS NULL AND NOT seen")
+		if _, _, err := box.Take(ctx, time.Minute, nil); err != sql.ErrNoRows {
+			t.Fatal(err)
+		}
+		api := setup(t, db, d, &engine.Config{Policy: policy, Refresh: 15 * time.Millisecond, Resources: []engine.Resource{
+			{Table: "watch_events", Tenant: "owner_ref", Fields: []string{"id", "seen", "is_digest"}, Operations: []string{"list", "get", "count"}},
+		}})
+		caller, cancel := context.WithCancel(context.WithValue(ctx, identity{}, "A"))
+		defer cancel()
+		stream, err := api.Subscribe(caller, `subscription {watchEvents(where:{seen:{eq:false},isDigest:{eq:true}}){countRows}}`, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame(t, stream, `{"watchEvents":[{"countRows":"1"}]}`)
+		exec(t, db, "UPDATE watch_events SET digest_at=1 WHERE window_ms=3600000 AND delivery_status='digest_queued'")
+		results := make(chan error, 4)
+		for range cap(results) {
+			go func() { _, err := box.FlushDigest(ctx); results <- err }()
+		}
+		wins := 0
+		for range cap(results) {
+			switch err := <-results; err {
+			case nil:
+				wins++
+			case watch.ErrStale, sql.ErrNoRows:
+			default:
+				t.Error(err)
+			}
+		}
+		if wins != 1 {
+			t.Fatal(wins)
+		}
+		frame(t, stream, `{"watchEvents":[{"countRows":"2"}]}`)
+		check(1, "is_digest AND owner_ref='A' AND revision=54 AND severity='warn' AND delivery_status='pending'")
+
+	})
+}
+
+// GraphJin serv/revision_signal_test.go:363. Recover an event persisted without a wake signal.
+func TestWatchWorker(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		box := inboxFixture(t, db, d)
+		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+		defer cancel()
+		if err := box.Run(ctx, watch.Worker{}); err == nil {
+			t.Fatal("invalid worker accepted")
+		}
+		type receipt struct {
+			id, owner, rule string
+			revision        int64
+		}
+		delivered := make(chan receipt, 50)
+		reported := make(chan error, 50)
+		wake := make(chan struct{})
+		transient := fmt.Errorf("temporarily unavailable")
+		var failed, missing bool
+		worker := watch.Worker{Sweep: time.Hour, Lease: 2 * time.Second, Wake: wake, Report: func(err error) { reported <- err },
+			Resolve: func(call context.Context, _ engine.Runner, owner, id string) (string, error) {
+				if _, ok := call.Deadline(); !ok {
+					return "", fmt.Errorf("missing resolver deadline")
+				}
+				if !missing {
+					missing = true
+					return "", sql.ErrNoRows
+				}
+				return "", nil
+			},
+			Handle: func(call context.Context, item watch.Delivery) error {
+				if end, ok := call.Deadline(); !ok || end.After(item.Deadline()) {
+					return fmt.Errorf("missing lease deadline")
+				}
+				if item.ID == "retry" && !failed {
+					failed = true
+					return transient
+				}
+				if err := item.Complete(call, db, true, 1, map[string]any{"id": item.ID}); err != nil {
+					return err
+				}
+				delivered <- receipt{item.ID, item.Owner, item.WatchID, item.Revision}
+				return nil
+			},
+		}
+		start := func(w watch.Worker) func() {
+			child, stop := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() { done <- box.Run(child, w) }()
+			return func() {
+				stop()
+				if err := <-done; err != context.Canceled {
+					t.Fatal(err)
+				}
+			}
+		}
+		signal := func() {
+			t.Helper()
+			select {
+			case wake <- struct{}{}:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+		read := func() receipt {
+			t.Helper()
+			select {
+			case r := <-delivered:
+				return r
+			case err := <-reported:
+				t.Fatal(err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			return receipt{}
+		}
+		insert := func(id string, n int) {
+			t.Helper()
+			exec(t, db, fmt.Sprintf("INSERT INTO watch_events(id,owner_ref,watch_id,revision,data_hash,data_json,data_truncated,created_at) VALUES('%s','A','orders',%d,'hash','{}',FALSE,1)", id, n))
+		}
+		insert("missing", 4)
+		insert("retry", 1)
+		stop := start(worker)
+		for _, want := range []error{sql.ErrNoRows, transient} {
+			select {
+			case err := <-reported:
+				if !errors.Is(err, want) {
+					t.Fatal(err, want)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+		insert("hint", 2)
+		signal()
+		for _, want := range []receipt{{"hint", "A", "orders", 2}, {"missing", "A", "orders", 4}, {"retry", "A", "orders", 1}} {
+			if got := read(); got != want {
+				t.Fatal(got, want)
+			}
+		}
+		stop()
+		worker.Sweep = 100 * time.Millisecond
+		stop = start(worker)
+		// Wait through the initial sweep before the out-of-process write.
+		signal()
+		time.Sleep(30 * time.Millisecond)
+		insert("missed", 3)
+		if got := read(); got != (receipt{"missed", "A", "orders", 3}) {
+			t.Fatal(got)
+		}
+		close(wake)
+		p, err := box.Load(ctx, "B", "other", "v2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := p.Record(ctx, &gql.Result{Data: map[string]bool{"ok": true}}, watch.Frame{Window: time.Minute}); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		exec(t, db, "UPDATE watch_events SET digest_at=1 WHERE owner_ref='B'")
+		summary := read()
+		if summary.owner != "B" || summary.rule != "other" || summary.revision != 1 {
+			t.Fatal(summary)
+		}
+		stop()
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM watch_events WHERE delivery_status='delivered' AND retry_at IS NULL AND delivery_attempts=1 AND (owner_ref='A' OR (is_digest AND id="+d.Bind(1)+"))", summary.id).Scan(&n); err != nil || n != 5 {
+			t.Fatal(n, err)
+		}
+		if len(delivered)+len(reported) != 0 {
+			t.Fatal("unexpected worker activity")
 		}
 	})
 }

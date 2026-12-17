@@ -170,7 +170,15 @@ ALTER TABLE app_accounts ADD COLUMN description TEXT;
 邮箱账号首次进入工作台默认显示简体中文。使用侧栏或顶栏的语言按钮切换，保存成功后才切换界面。其他浏览器在登录或重新加载工作台时读取账号偏好。退出后恢复当前浏览器的本地语言。登录页与固定令牌只修改浏览器偏好。语言设置不改系统翻译、内容译本或 API 名称。
 
 ```graphql
-query Preferences { accountPreferences { language lastPage } }
+query Preferences {
+  accountPreferences {
+    language lastPage appearance defaultAppearance
+    lightPrimary darkPrimary lightBackground darkBackground
+  }
+}
+mutation SwitchAppearance($mode: AccountAppearance!) {
+  setAccountAppearance(appearance: $mode)
+}
 mutation SwitchLanguage($language: AccountLanguage!) {
   setAccountLanguage(language: $language)
 }
@@ -182,7 +190,28 @@ mutation SwitchLanguage($language: AccountLanguage!) {
 ALTER TABLE app_accounts ADD COLUMN ui_language VARCHAR(5)
   NOT NULL DEFAULT 'zh-CN' CHECK (ui_language IN ('zh-CN', 'en-US'));
 ALTER TABLE app_accounts ADD COLUMN last_page VARCHAR(512) NOT NULL DEFAULT '';
+ALTER TABLE app_accounts ADD COLUMN theme_overrides JSON;
+ALTER TABLE app_accounts ADD COLUMN ui_appearance VARCHAR(7)
+  NOT NULL DEFAULT 'inherit' CHECK (ui_appearance IN ('inherit', 'auto', 'light', 'dark'));
 ```
+
+### 工作台外观
+
+邮箱账号在侧栏选择站点默认、跟随系统、浅色或深色。个人设置为 `inherit` 时使用本租户的站点默认值。设为 `auto` 会直接跟随浏览器，包括系统在使用中切换深浅色的情况。固定的 `light` 和 `dark` 优先于站点与系统。其他浏览器在登录或刷新后生效。退出时清除工作台主题，登录页仍按公开设置展示。
+
+站点是否公开登录信息不影响已登录成员读取默认外观。个人深浅模式只通过上面的偏好接口读写。固定令牌无法调用 setAccountAppearance。
+
+在“个人资料”中分别编辑浅色和深色的主色、页面背景，颜色使用 `#RRGGBB`。账号资料与站点设置共用引擎的 JSON 成员更新。账号管理员也可以在账号管理中修改相应资料。工作台按键选择站点已指定的颜色，再取个人颜色，最后用内置值。例如站点指定了浅色主色，其余三项仍可使用个人设置。保存不会覆盖被站点配色遮盖的个人值。保存本人资料或本站设置后重新查询一次工作台偏好，退出后移除这些颜色。
+
+```graphql
+mutation PersonalColors($id: ID!) {
+  accounts(id: $id, update: {mergeThemeOverrides: {darkPrimary: "#99bbff"}}) {
+    id darkPrimary
+  }
+}
+```
+
+以上 mutation 返回个人保存值。查询 accountPreferences 的同名字段返回合并后的颜色，未设置时为 null。普通邮箱账号只能修改自己的资料。
 
 ### 恢复上次页面
 

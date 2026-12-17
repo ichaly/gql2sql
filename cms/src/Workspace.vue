@@ -105,6 +105,7 @@ const ManualFlows = defineAsyncComponent(() => import('./ManualFlows.vue'))
 const FlowTrace = defineAsyncComponent(() => import('./FlowTrace.vue'))
 const ActivityChanges = defineAsyncComponent(() => import('./ActivityChanges.vue'))
 const HistoryPanel = defineAsyncComponent(() => import('./HistoryPanel.vue'))
+const emit = defineEmits<{ saved: [resource: string] }>()
 const { c, all } = defineProps<{ c: Collection; all: Collection[] }>()
 const createRules = c.actions.includes('createAccessRules')
 const editRules = c.actions.includes('updateAccessRules')
@@ -1008,6 +1009,7 @@ async function perform(run: () => Promise<unknown>) {
   formError.value = ''
   try {
     await run()
+    emit('saved', c.name)
     if (!c.watchMetadata) refreshMetadata()
     saving.value = false
     close()

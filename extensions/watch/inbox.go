@@ -25,7 +25,8 @@ type Inbox struct {
 	d                                catalog.Dialect
 	cleanup                          [3]cleanupQuery
 	limit                            int
-	load, advance, insert            string
+	rules, load, advance, insert     string
+	digest                           digestQueries
 	queue                            outbox.Queue[string]
 	readDelivery, complete, approved string
 }
@@ -41,7 +42,8 @@ func NewInbox(db *sql.DB, d catalog.Dialect, rules, events string, limit int) (*
 	r, e := catalog.TableSQL(d, rules), catalog.TableSQL(d, events)
 	b := d.Bind
 	const eligible = "(action_hash='' OR action_hash=approved_hash)"
-	return &Inbox{db: db, d: d, cleanup: cleanupQueries(d, r, e), limit: limit,
+	return &Inbox{db: db, d: d, rules: r, cleanup: cleanupQueries(d, r, e), limit: limit,
+		digest:       digestSQL(d, r, e, eligible),
 		queue:        outbox.New[string](db, d, events, "id"),
 		readDelivery: "SELECT e.owner_ref,e.watch_id,e.revision,e.data_json,e.data_truncated,e.action_hash,r.action_hash,r.approved_hash FROM " + e + " e LEFT JOIN " + r + " r ON r.id=e.watch_id AND r.owner_ref=e.owner_ref WHERE e.id=" + b(1) + " AND e.retry_at=" + b(2) + " AND e.delivery_status='pending'",
 		approved:     " AND EXISTS (SELECT 1 FROM " + r + " r WHERE r.id=" + e + ".watch_id AND r.owner_ref=" + e + ".owner_ref AND r.action_hash=" + e + ".action_hash AND " + eligible + ")",
@@ -82,7 +84,11 @@ func (my *Inbox) Load(ctx context.Context, owner, id, fence string) (Position, e
 // Record stores one successful GraphQL frame. For follow, supply the last
 // row's cursor. For snapshots, use an empty cursor. Consecutive identical
 // deliveries are skipped, but returning to a prior value is a new event.
-func (my Position) Record(ctx context.Context, result *gql.Result, cursor string) (Position, bool, error) {
+func (my Position) Record(ctx context.Context, result *gql.Result, frame Frame) (Position, bool, error) {
+	cursor := frame.Cursor
+	if err := frame.validate(); err != nil {
+		return my, false, err
+	}
 	if my.inbox == nil {
 		return my, false, ErrStale
 	}
@@ -113,7 +119,13 @@ func (my Position) Record(ctx context.Context, result *gql.Result, cursor string
 	}
 	// Keep the queue's (retry_at, id) index chronological within each second.
 	eventID := strconv.FormatInt(now, 10) + rand.Text()
-	if err := oneRow(tx.ExecContext(ctx, store.insert, eventID, data, truncated, now/1000, my.owner, my.id)); err != nil {
+	if frame.Window > 0 {
+		ms := frame.Window.Milliseconds()
+		err = oneRow(tx.ExecContext(ctx, store.digest.queue, eventID, data, truncated, now+ms, ms, level(frame.Severity), frame.Summary, my.owner, my.id))
+	} else {
+		err = oneRow(tx.ExecContext(ctx, store.insert, eventID, data, truncated, now/1000, my.owner, my.id))
+	}
+	if err != nil {
 		return my, false, err
 	}
 	if err = tx.Commit(); err != nil {

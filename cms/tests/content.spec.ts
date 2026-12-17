@@ -10242,6 +10242,81 @@ test('上次访问恢复时重新校验集合与记录，明确链接优先', as
   expect(otherProducts()).toBe(before)
 })
 
+test('工作台外观按个人、站点和系统顺序解析，退出后清除', async ({ page: p }) => {
+  const token = await inviteReader(p, 'theme@example.invalid', '个人外观', crypto.randomUUID())
+  const set = 'mutation{setAccountAppearance(appearance:light)}'
+  expect(validate(schema, parse(set))).toEqual([])
+  expect(validate(schema, parse('{accounts{uiAppearance}}'))).not.toHaveLength(0)
+  expect((await graphql(p, env.CMS_ADMIN_TOKEN!, set)).errors).toBeTruthy()
+  expect((await graphql(p, token, 'mutation{setAccountAppearance(appearance:blue)}')).errors).toBeTruthy()
+  const site = " FROM app_site_settings WHERE tenant_id='A'"
+  const original = sql('SELECT default_appearance' + site)
+  const saved = () => sql("SELECT ui_appearance FROM app_accounts WHERE email='theme@example.invalid'")
+  const bg = (dark: boolean) =>
+    expect(p.locator('html')).toHaveCSS('background-color', dark ? 'rgb(16, 20, 33)' : 'rgb(255, 255, 255)')
+  try {
+    sql("UPDATE app_site_settings SET default_appearance='dark' WHERE tenant_id='A'")
+    await p.emulateMedia({ colorScheme: 'light' })
+    await login(p, token)
+    const select = p.getByLabel('工作台外观')
+    await expect(select).toHaveValue('inherit')
+    await bg(true)
+    await select.selectOption('auto')
+    await bg(false)
+    await p.emulateMedia({ colorScheme: 'dark' })
+    await bg(true)
+    await select.selectOption('light')
+    await bg(false)
+    expect(saved()).toBe('light')
+    await p.reload()
+    await expect(select).toHaveValue('light')
+    await bg(false)
+    await button(p, 'English').click()
+    const english = p.getByLabel('Workspace appearance')
+    await english.selectOption({ label: 'Site default' })
+    await bg(true)
+    expect(saved()).toBe('inherit')
+    await english.selectOption('dark')
+    await expect.poll(saved).toBe('dark')
+    await button(p, '简体中文').click()
+    const siteColors = 'mutation{siteSettings(id:1,update:{mergeThemeOverrides:{lightPrimary:"#2163d0",darkBackground:"#192030"}}){lightPrimary darkBackground}}'
+    expect((await graphql(p, env.CMS_ADMIN_TOKEN!, siteColors)).data).toEqual({
+      siteSettings: [{ lightPrimary: '#2163d0', darkBackground: '#192030' }],
+    })
+    await p.getByRole('link', { name: '个人资料' }).click()
+    await p.getByText('个人外观', { exact: true }).click()
+    await p.getByLabel('浅色主题主色').fill('#334455')
+    await p.getByLabel('深色主题主色').fill('#99bbff')
+    await p.getByLabel('浅色页面背景').fill('#f0f2ff')
+    await p.getByLabel('深色页面背景').fill('#151515')
+    await button(p, '保存').click()
+    await expect(p.locator('html')).toHaveCSS('background-color', 'rgb(25, 32, 48)')
+    const primary = () => p.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--ui-primary').trim())
+    await expect.poll(primary).toBe('#99bbff')
+    const personal = () => JSON.parse(sql("SELECT theme_overrides FROM app_accounts WHERE email='theme@example.invalid'"))
+    const stored = { light_primary: '#334455', dark_primary: '#99bbff', light_background: '#f0f2ff', dark_background: '#151515' }
+    expect(personal()).toEqual(stored)
+    const invalid = 'mutation{accounts(where:{name:{eq:"个人外观"}},update:{mergeThemeOverrides:{lightPrimary:"red",darkPrimary:"#223344"}}){id}}'
+    expect((await graphql(p, token, invalid)).errors?.map((e: {message:string}) => e.message)).toEqual(['invalid theme color'])
+    expect(personal()).toEqual(stored)
+    await select.selectOption('light')
+    await expect(p.locator('html')).toHaveCSS('background-color', 'rgb(240, 242, 255)')
+    await expect.poll(primary).toBe('#2163d0')
+    await p.reload()
+    await expect(select).toHaveValue('light')
+    await expect.poll(primary).toBe('#2163d0')
+    await select.selectOption('dark')
+    await expect.poll(primary).toBe('#99bbff')
+    await button(p, '切换账号').click()
+    await expect(p.getByPlaceholder('访问令牌')).toBeVisible()
+    await bg(false)
+    expect((await graphql(p, token, set)).errors[0].message).toBe('session expired')
+    expect(saved()).toBe('dark')
+  } finally {
+    sql("UPDATE app_site_settings SET theme_overrides=NULL,default_appearance='" + original + "' WHERE tenant_id='A'")
+  }
+})
+
 test('邮箱账号个人资料和语言跨浏览器保存，切换账号后恢复浏览器语言', async ({
   page: p,
   browser,

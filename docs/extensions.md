@@ -55,22 +55,81 @@ stream, err := active["summary"].Resume(ctx, api, "summary", "watchEvents", "wat
 
 ## 持久化订阅事件
 
-可选包 `extensions/watch` 的 `NewInbox(db, dialect, rules, events, limit)` 使用宿主管理的两张物理表。按[三库建表样例](../watch_inbox_test.go)迁移。标识符按字节精确比较，MySQL 使用区分大小写的二进制排序规则。投递排期 retry_at 使用 Unix 秒，其余时间使用 Unix 毫秒。规则 ID 不复用，变更定义、重新启用或转移执行权时必须换用全新的 `fence`，更新 `updated_at`。事件内容不可变，投递状态和已读状态另行更新。建议为规则建立 `(owner_ref,state,id)` 和事件建立 `(owner_ref,id)` 索引，保留事件的 `(owner_ref,watch_id,revision)` 唯一约束。
+可选包 `extensions/watch` 的 `NewInbox(db, dialect, rules, events, limit)` 使用宿主管理的两张物理表。按[三库建表样例](../watch_inbox_test.go)迁移。标识符按字节精确比较，MySQL 使用区分大小写的二进制排序规则。投递排期 retry_at 使用 Unix 秒，其余时间使用 Unix 毫秒。规则 ID 不复用，变更定义、重新启用或转移执行权时必须换用全新的 `fence`，更新 `updated_at`。事件内容不可变，投递状态和已读状态另行更新。建议为规则建立 `(owner_ref,state,id)` 和事件建立 `(owner_ref,id)` 索引，保留事件的 `(owner_ref,watch_id,revision,is_digest)` 唯一约束。
 
-宿主先校验身份和当前租约。用 `box.Load(ctx, owner, id, fence)` 取得位置，把 `pos.Cursor()` 用于恢复。收到成功帧后调用 `next, inserted, err := pos.Record(ctx, frame, cursor)`。追加订阅传末行游标，普通快照传空字符串。只在成功后替换位置。连续相同的摘要和游标不访问数据库，也不证明租约仍然有效。新帧用一次条件更新和一次插入提交，遇到 `ErrStale` 停止旧任务。存储上限为 64 至 65535 字节，超出后保存带有 `truncated` 和 UTF-8 文本 `prefix` 的 JSON，摘要始终覆盖完整数据。
+宿主先校验身份和当前租约。用 `box.Load(ctx, owner, id, fence)` 取得位置，把 `pos.Cursor()` 用于恢复。收到成功帧后调用 `next, inserted, err := pos.Record(ctx, frame, watch.Frame{Cursor: cursor})`。追加订阅传末行游标，普通快照传空字符串。只在成功后替换位置。连续相同的摘要和游标不访问数据库，也不证明租约仍然有效。新帧用一次条件更新和一次插入提交，遇到 `ErrStale` 停止旧任务。存储上限为 64 至 65535 字节，超出后保存带有 `truncated` 和 UTF-8 文本 `prefix` 的 JSON，摘要始终覆盖完整数据。
 
 `box.Preview(ctx, owner, cutoff)` 分三组返回候选，每组按 ID 最多 200 条。宿主持有预览，五分钟内用同一身份调用 `preview.Apply(ctx, owner, selection)`。普通清理只从 `preview.Candidates()` 选取到期的 `Expire` 和超过保留期的孤立事件 `DeleteEvents`。只有用户明确勾选的长期暂停规则才可写入 `DeletePaused`。每组一次批量写入，选中项不再满足预览条件时整批回滚。重新预览才能清理刚失去关联的旧事件。
+
+### 窗口摘要
+
+宿主处理成功帧时设置 `watch.Frame{Window: time.Minute, Severity: "warn", Summary: "有新订单"}`，追加订阅同时填写 Cursor。窗口以整毫秒指定，范围为一分钟到七天。默认零值直接投递。将窗口与生成摘要的流程一起纳入动作审核。未批准的动作直接进入待审核状态。入组事件已读，无投递排期，窗口从最早成员开始。
+
+可信任务循环调用 `id, err := box.FlushDigest(ctx)`，每次处理一个到期组。遇到 `sql.ErrNoRows` 等待下次调度，遇到 `watch.ErrStale` 重新选组。按归属、规则、动作摘要和窗口隔离，包含选取成员时已经入组的全部事件。按创建时间和修订排序，正文含前 50 项、全组计数、最高严重级别和按字典序排列的全部编号。超出存储限制沿用快照截断规则。成员回执中的 digestEventId 指向同一个未读摘要，宿主可按归属和回执追溯成员。摘要使用成员最大修订号，不推进订阅游标。发出前再次核对动作和批准状态，使用现有 Take 和 Complete 处理重试与回执。
+
+迁移事件表时增加可空的 digest_at、window_ms（BIGINT）、severity（VARCHAR(8)）、summary（TEXT）和非空默认假的 is_digest（BOOLEAN），替换原有三列唯一约束。按[建表样例](../watch_inbox_test.go)建立 digest_due 和 digest_members 索引。正常合并一次选组、一次读取成员、事务内一次更新和一次插入。工作进程按组持有编号，内存随组大小增长。宿主应按流量设置窗口和调度频率。
 
 ### 工作流批准与变更
 
 规则表增加 `action_hash VARCHAR(64) NOT NULL DEFAULT ''` 和 `approved_hash VARCHAR(64)`，事件表增加相同的 action_hash。普通收件箱使用空摘要。外部动作按以下顺序执行。
 
 1. 宿主先解析登记的查询正文，将固定的变量、操作名与原文保存在 `watch.Definition` 中。调用 `def.ActionHash(script, settings)` 计算摘要，settings 包括目标和影响执行的所有选项。游标检查点与凭据不写入配置。保存配置时采用新 fence。
-2. 只有审核通过时才将对应摘要写入 approved_hash。未获批准的事件仍写入收件箱，状态为 approval_required，排期为空。批准新配置不会自动投递旧事件。
-3. 领取时由 `resolve(ctx, owner, watchID)` 读取实时配置，返回本次实际将执行的工作流摘要。必须执行同一份已核对的脚本快照。收件箱没有动作时传 nil。事件、当前配置、已批准摘要或实际脚本不一致时只记录 approval_required，不返回载荷。读取配置的临时错误保留重试机会。
+2. 审核动作由下方 GraphQL 突变处理。只有审核通过时才将对应摘要写入 approved_hash。未获批准的事件仍写入收件箱，状态为 approval_required，排期为空。批准新配置不会自动投递旧事件。
+3. 领取时由 `resolve(ctx, runner, owner, watchID)` 读取实时配置，返回本次实际将执行的工作流摘要。必须执行同一份已核对的脚本快照。收件箱没有动作时传 nil。事件、当前配置、已批准摘要或实际脚本不一致时只记录 approval_required，不返回载荷。读取配置的临时错误保留重试机会。
 4. 成功回执再次复核规则表。用户在执行期间撤回批准时，本地动作必须把 Complete 的错误原样交给引擎回滚。已发出的外部请求无法通过本地事务撤销。
 
 宿主负责审核权限和配置版本管理。摘要仅用于比较配置，不能代替执行者身份或权限。完整示例见[工作流测试](../internal/graphjintest/workflow_test.go)。
+
+### 订阅动作审核
+
+规则表增加可空的 rejected_hash VARCHAR(64)。在同一个收件箱的规则资源上登记 `cfg.Actions["reviewWatchAction"] = box.ReviewAction("WatchRule", resolve)`。规则资源使用 owner_ref 作为归属列，主键为 id。允许读取 action_hash、approved_hash、rejected_hash，禁止直接写入这三列。请为自定义动作单独授权。resolve 使用传入的 runner 读取配置，审核时与规则锁定共用事务，领取时使用队列数据库。重新计算的值必须与当前定义和客户端预期同时一致。
+
+```graphql
+mutation Review($id: ID!, $hash: String!, $decision: WatchActionDecision!) {
+  reviewWatchAction(keys: [$id], expectedActionHash: $hash, decision: $decision) {
+    id actionHash approvedHash rejectedHash
+  }
+}
+```
+
+keys 只能有一个本人可见的规则编号。批准用 approve，拒绝用 reject。两种操作都会清空相反决定，并按标准资源列表返回最新状态。只有 approvedHash 或 rejectedHash 与 actionHash 一致时相应决定有效。定义变更时宿主应更换 fence 并清除历史决定。动作审核不处理流程预览或流程批准。
+
+### 暂缓未读提醒
+
+[可运行示例](../watch_snooze_test.go)只使用标准表字段、输入校验和行条件。事件表增加可空的 snoozed_until BIGINT，允许收件人在本人范围内修改。普通 BIGINT 以 GraphQL String 传递十进制 Unix 毫秒，清除时显式传 null。写入时通过 ValidateInput 拒绝过去的时间。未读徽标的 count 操作通过 Grant.MatchAny 允许时间为空或不晚于当前时间的两组记录。每次订阅刷新重新计算截止时间，因此到期不依赖清理任务或额外写入。只把这个条件用于未读计数，列表仍能找到暂缓记录。
+
+```graphql
+mutation Snooze($id: ID!, $until: String) {
+  watchEvents(id: $id, update: {snoozedUntil: $until}) {
+    id seen snoozedUntil
+  }
+}
+subscription Badge {
+  watchEvents(where: {seen: {eq: false}}) { countRows }
+}
+```
+
+示例只开放未读徽标所需的计数策略。宿主应保留租户与行条件，另有其他统计口径时不要给全部聚合套用相同条件。示例按订阅刷新周期访问数据库，未启用依赖外部版本通知的跳过策略。
+
+### 后台投递调度
+
+宿主在服务启动时调用 `box.Run(ctx, worker)`，在退出时取消 ctx 并等待返回。该方法阻塞到取消，不自动启动全局任务。示例参数如下。
+
+```go
+worker := watch.Worker{
+    Sweep: 30 * time.Second,
+    Lease: time.Minute,
+    Wake: committed,
+    Resolve: resolveAction,
+    Handle: deliver,
+    Report: reportError,
+}
+err := box.Run(ctx, worker)
+```
+
+Wake 是可选的提交后信号通道。使用容量为一的通道可以合并重复提示。进程启动立即扫描。空闲时等到队列下次重试、收到提示或周期扫描，三者以先到为准。错过通知或通道关闭后仍按 Sweep 恢复。周期扫描同时处理到期摘要。每轮最多合并 32 组摘要并处理 32 条投递，满批后立即继续。任务按租约截止时间限定 Resolve 和 Handle 的上下文，宿主应响应取消。不得从未受信的事件内容决定执行身份。
+
+Handle 必须按所有者身份重新授权。成功或永久失败时调用 Complete，临时错误直接返回，租约到期后再次投递。Report 同步收到处理错误，应快速返回。单条动作解析失败保留该条租约，继续处理其余事件。数据库不可用时等下一次扫描或唤醒。到期规则清理沿用独立的预览和确认流程，调度器不会删除记录。
 
 ### 投递租约与回执
 

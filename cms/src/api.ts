@@ -1,8 +1,14 @@
 import { reactive, ref as signalRef } from 'vue'
 import { createClient } from 'graphql-sse'
+export const themeFields = {
+  lightPrimary: '--light-primary',
+  darkPrimary: '--dark-primary',
+  lightBackground: '--light-background',
+  darkBackground: '--dark-background',
+}
 export const loginProjectFields = [
   'name', 'tagline', 'publicNote', 'defaultAppearance', 'projectColor',
-  'lightPrimary', 'darkPrimary', 'lightBackground', 'darkBackground',
+  ...Object.keys(themeFields),
   'projectLogo', 'publicForeground', 'publicBackground', 'publicFavicon',
 ]
 export type Row = Record<string, any>
@@ -430,7 +436,7 @@ export async function discover() {
     sessionStorage.cmsToken?.startsWith('gqs.') && actions('refreshSession', 'changePassword')
   accountPreferences.value =
     sessionTools.value &&
-    actions('setAccountLanguage', 'setLastPage') &&
+    actions('setAccountLanguage', 'setAccountAppearance', 'setLastPage') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'accountPreferences')
   notificationPreference.value = accountPreferences.value && actions('setEmailNotifications')
   projectEnabled.value =

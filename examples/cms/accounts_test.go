@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -505,6 +506,7 @@ func TestAccountLanguage(t *testing.T) {
 	// The same registered table serves personal and administrative requests.
 	for _, doc := range []string{
 		"{accounts{role}}",
+		"{accounts{themeOverrides lightPrimary}}",
 		"{accounts(orderBy:{status:asc}){id}}",
 		"{accounts(where:{role:{eq:\"editor\"}}){id}}",
 		"mutation{accounts(id:\"editor\",update:{role:\"publisher\",title:\"blocked\"}){id}}",
@@ -556,11 +558,53 @@ func TestAccountLanguage(t *testing.T) {
 			t.Fatal(saved, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, "UPDATE app_site_settings SET default_appearance='dark' WHERE tenant_id='A'"); err != nil {
+		t.Fatal(err)
+	}
+	appearances := func() map[string]string {
+		t.Helper()
+		rows, err := tx.QueryContext(ctx, "SELECT id,ui_appearance FROM app_accounts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		values := map[string]string{}
+		for rows.Next() {
+			var id, mode string
+			if err := rows.Scan(&id, &mode); err != nil {
+				t.Fatal(err)
+			}
+			values[id] = mode
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return values
+	}
+	want := appearances()
+	for _, mode := range []string{"inherit", "light", "auto", "dark", "dark", "inherit"} {
+		r := api.ExecuteOn(caller, tx, "mutation{setAccountAppearance(appearance:"+mode+")}", "", nil)
+		if len(r.Errors) > 0 || r.Data.(map[string]any)["setAccountAppearance"] != mode {
+			t.Fatal(r)
+		}
+		r = api.ExecuteOn(caller, tx, "{accountPreferences{appearance defaultAppearance}}", "", nil)
+		if len(r.Errors) > 0 {
+			t.Fatal(r.Errors)
+		}
+		pref := r.Data.(map[string]any)["accountPreferences"].(map[string]any)
+		if pref["appearance"] != mode || pref["defaultAppearance"] != "dark" {
+			t.Fatal(pref)
+		}
+		want["editor"] = mode
+		if !maps.Equal(want, appearances()) {
+			t.Fatal("unexpected change to account appearance", mode)
+		}
+	}
 	// A revoked session must not read or update the preference.
 	if _, err = tx.ExecContext(ctx, "UPDATE app_accounts SET status='suspended' WHERE id='editor'"); err != nil {
 		t.Fatal(err)
 	}
-	for _, doc := range []string{"{accountPreferences{language lastPage}}", `mutation{setLastPage(lastPage:"/articles")}`, "mutation{setAccountLanguage(language:enUS)}", "{accounts{title}}", `mutation{accounts(id:"editor",update:{location:"forbidden"}){id}}`} {
+	for _, doc := range []string{"{accountPreferences{language lastPage}}", `mutation{setLastPage(lastPage:"/articles")}`, "mutation{setAccountLanguage(language:enUS)}", "mutation{setAccountAppearance(appearance:light)}", "{accounts{title}}", `mutation{accounts(id:"editor",update:{location:"forbidden"}){id}}`} {
 		r := api.ExecuteOn(caller, prefs, doc, "", nil)
 		if len(r.Errors) != 1 || r.Errors[0].Message != "session expired" || prefs.queries != 1 {
 			t.Fatal(r, prefs.queries)

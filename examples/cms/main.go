@@ -313,7 +313,18 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 		{Name: "publish", From: "review", To: "published", Zh: "发布", En: "Publish"},
 		{Name: "unpublish", From: "published", To: "draft", Zh: "撤回发布", En: "Unpublish"},
 	}
-	profile := []string{"last_name", "first_name", "title", "location", "description", "avatar_id"}
+	profileColumns := []string{"last_name", "first_name", "title", "location", "description", "avatar_id", "theme_overrides"}
+	profile := map[string]bool{}
+	for _, column := range profileColumns {
+		if keys := themeKeys[column]; keys != nil {
+			for key := range keys {
+				profile[strcase.ToCamel(key)] = true
+			}
+		} else {
+			profile[strcase.ToCamel(column)] = true
+		}
+	}
+	profileRead := map[string]bool{"id": true, "name": true, "email": true}
 	var flowFields map[string][]string
 	updates := map[string]bool{"promoteVersion": true, "setProductTags": true, "setDashboardReaders": true, "setDashboardRoles": true}
 	translated := slices.Clone(steps)
@@ -374,7 +385,7 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 					return engine.Grant{Tenant: who.tenant}, nil
 				}
 				switch a.Action {
-				case "generateTwoFactorSecret", "enableTwoFactor", "disableTwoFactor", "twoFactorEnabled", "accountPreferences", "setEmailNotifications", "setAccountLanguage", "setLastPage":
+				case "generateTwoFactorSecret", "enableTwoFactor", "disableTwoFactor", "twoFactorEnabled", "accountPreferences", "setEmailNotifications", "setAccountLanguage", "setAccountAppearance", "setLastPage":
 					if who.hash == "" {
 						return engine.Grant{}, unavailable
 					}
@@ -403,15 +414,13 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			if a.Resource == "AppAccount" && !a.Custom && who.hash != "" && who.role != "admin" {
 				switch a.Action {
 				case "get", "list", "count", "update":
-					for _, field := range a.Fields {
-						if field != "id" && field != "name" && field != "email" && field != "avatar" && !slices.Contains(profile, field) {
-							return engine.Grant{}, unavailable
-						}
+					// avatar is the allowed relation, not a mapped column. Check its key and every other dependency.
+					fields := a.Fields
+					if slices.Contains(fields, "avatar") {
+						fields = slices.DeleteFunc(slices.Clone(fields), func(f string) bool { return f == "avatar" })
 					}
-					for _, field := range a.Inputs {
-						if !slices.Contains(profile, field) {
-							return engine.Grant{}, unavailable
-						}
+					if !a.CoversFields(fields, profileRead, profile) || !a.CoversFields(a.Inputs, profile) {
+						return engine.Grant{}, unavailable
 					}
 					return engine.Grant{Tenant: who.tenant, Match: map[string]any{"id": who.id}}, nil
 				}
@@ -534,7 +543,7 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			}
 			return g, nil
 		},
-		Discovery: &engine.Discovery{Exclude: []string{"app_public_policies", "app_permissions.category_key", "app_permissions.author_key", "app_actor", "app_item_ids", "app_events.change_data", "app_events.category_at_event", "app_products.cover_kind", "app_assets.image_flag", "app_store", "app_storage", "app_uploads", "app_parts", "app_bookmarks", "app_sessions", "app_accounts.avatar_kind", "app_site_settings.image_kind", "app_notification_mail", "app_accounts.email_notifications", "app_accounts.ui_language", "app_accounts.last_page", "app_accounts.password_hash", "app_accounts.otp_secret", "app_accounts.otp_step"}, Overrides: []engine.Resource{
+		Discovery: &engine.Discovery{Exclude: []string{"app_public_policies", "app_permissions.category_key", "app_permissions.author_key", "app_actor", "app_item_ids", "app_events.change_data", "app_events.category_at_event", "app_products.cover_kind", "app_assets.image_flag", "app_store", "app_storage", "app_uploads", "app_parts", "app_bookmarks", "app_sessions", "app_accounts.avatar_kind", "app_site_settings.image_kind", "app_notification_mail", "app_accounts.email_notifications", "app_accounts.ui_language", "app_accounts.ui_appearance", "app_accounts.last_page", "app_accounts.password_hash", "app_accounts.otp_secret", "app_accounts.otp_step"}, Overrides: []engine.Resource{
 			{Table: "app_dashboard_readers", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
 			{Table: "app_role_choices", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
 			{Table: "app_low_stock", View: &engine.View{Key: "id"}, Fields: []string{"id", "name", "stock"}},
@@ -557,7 +566,7 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			{Table: "app_comments", Presets: []string{"author"}, Writable: []string{"body", "article_id"}},
 			{Table: "app_notifications", Writable: []string{"state", "status"}, Operations: []string{"get", "count", "list", "update", "delete"}},
 			{Table: "app_roles", Writable: []string{"name", "description", "icon", "parent_id"}},
-			{Table: "app_accounts", Writable: slices.Concat([]string{"name", "role", "status"}, profile), Operations: []string{"list", "get", "count", "update"}},
+			{Table: "app_accounts", JSONKeys: themeKeys, Writable: slices.Concat([]string{"name", "role", "status"}, profileColumns), Operations: []string{"list", "get", "count", "update"}},
 			{Table: "app_events", Loaders: map[string]engine.Loader{"changes": eventChanges(), "operationVisible": operationVisible(d)}, Writable: []string{}, Operations: []string{"list", "get", "count"}, Polymorphic: map[string]engine.Polymorphic{"item": {Kind: "collection", ID: "item_id", Targets: targets}}},
 			{Table: "app_activity", Operations: []string{"list", "get", "count"}},
 		}},
@@ -644,6 +653,10 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 		"app_events":   {Zh: "活动记录", En: "Activity", Display: "label", Fields: map[string]cms.Label{"label": title("当时名称", "Recorded name"), "actor": title("操作者", "Actor"), "ip": title("来源地址", "IP address"), "user_agent": title("客户端", "User agent"), "operation_id": title("操作编号", "Operation ID"), "origin": title("请求来源", "Origin"), "event": title("操作", "Operation"), "collection": {Zh: "集合", En: "Collection", Control: "collection"}, "item_id": title("当前记录", "Current item"), "created_at": title("时间", "Time")}},
 		"app_activity": {Zh: "文章历史", En: "Article history", Display: "title", Fields: map[string]cms.Label{"article_id": title("文章编号", "Article ID"), "title": title("标题", "Title"), "body": {Zh: "正文", En: "Body", Control: "textarea"}, "author_id": title("作者编号", "Author ID"), "category_id": title("分类编号", "Category ID"), "date": title("发布日期", "Date"), "status": {Zh: "原状态", En: "Source state", Options: []string{"draft", "review", "published"}}, "event": title("操作", "Operation"), "created_at": title("时间", "Time")}},
 	}
+	for key := range themeKeys["theme_overrides"] {
+		path := "theme_overrides." + key
+		collections["app_accounts"].Fields[path] = collections["app_site_settings"].Fields[path]
+	}
 	registerPolicies(&cfg, collections, d)
 	registerExtensions(&cfg, collections, d)
 	registerVersions(&cfg, d)
@@ -729,8 +742,8 @@ func seed(db *sql.DB, driver string) error {
 			if err := db.QueryRow("SELECT id FROM app_registration_settings WHERE id=1 AND tenant_id='A' AND email_filter IS NOT NULL AND (default_role IS NULL OR default_role IN (SELECT name FROM app_roles WHERE tenant_id='A')) AND verify_email IN (0,1)").Scan(&id); err != nil {
 				return fmt.Errorf("请检查注册设置表及初始记录: %w", err)
 			}
-			if err := db.QueryRow("SELECT count(a.email_notifications)+count(m.retry_at) FROM app_notification_mail m JOIN app_accounts a ON a.id=m.account_id WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移账号邮件偏好、通知投递表及其触发器: %w", err)
+			if err := db.QueryRow("SELECT count(a.theme_overrides)+count(a.ui_appearance)+count(a.email_notifications)+count(m.retry_at) FROM app_notification_mail m JOIN app_accounts a ON a.id=m.account_id WHERE 1=0").Scan(&id); err != nil {
+				return fmt.Errorf("请先迁移账号外观和邮件偏好、通知投递表及其触发器: %w", err)
 			}
 			if err := db.QueryRow("SELECT count(status)+count(sender)+count(message)+count(comment_id) FROM app_notifications WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移通知表 app_notifications 的归档状态、发件人、主题、正文、文章和评论关联: %w", err)
@@ -775,7 +788,7 @@ CREATE INDEX asset_folder ON app_assets(tenant_id,folder_id,id);
 CREATE INDEX asset_uploader ON app_assets(tenant_id,uploaded_by,id);
 CREATE INDEX asset_recent ON app_assets(tenant_id,uploaded_at,id);
 CREATE TABLE app_registration_settings(id INT PRIMARY KEY CHECK(id=1),tenant_id VARCHAR(20) NOT NULL,enabled SMALLINT NOT NULL CHECK(enabled IN (0,1)),email_filter TEXT NOT NULL,default_role VARCHAR(20),verify_email SMALLINT NOT NULL CHECK(verify_email IN (0,1)),FOREIGN KEY(tenant_id,default_role) REFERENCES app_roles(tenant_id,name));
-CREATE TABLE app_accounts(id VARCHAR(32) PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(80) NOT NULL,email VARCHAR(254) UNIQUE,last_name VARCHAR(80),first_name VARCHAR(80),title TEXT,location TEXT,description TEXT,avatar_id INTEGER,avatar_kind SMALLINT NOT NULL DEFAULT 1 CHECK(avatar_kind=1),email_notifications BOOLEAN NOT NULL DEFAULT FALSE,last_page VARCHAR(512) NOT NULL DEFAULT '',ui_language VARCHAR(5) NOT NULL DEFAULT 'zh-CN' CHECK(ui_language IN ('zh-CN','en-US')),password_hash VARCHAR(80),otp_secret VARCHAR(128),otp_step BIGINT NOT NULL DEFAULT 0,role VARCHAR(20),status VARCHAR(20) NOT NULL DEFAULT 'active',CHECK(status IN ('draft','suspended','archived') OR (status='active' AND (email IS NULL OR password_hash IS NOT NULL)) OR (status='unverified' AND email IS NOT NULL AND password_hash IS NOT NULL) OR (status='invited' AND email IS NOT NULL AND password_hash IS NULL)),UNIQUE(id,tenant_id),FOREIGN KEY(tenant_id,role) REFERENCES app_roles(tenant_id,name),FOREIGN KEY(avatar_id) REFERENCES app_assets(id),FOREIGN KEY(avatar_id,tenant_id,avatar_kind) REFERENCES app_assets(id,tenant_id,image_flag));
+CREATE TABLE app_accounts(id VARCHAR(32) PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(80) NOT NULL,email VARCHAR(254) UNIQUE,last_name VARCHAR(80),first_name VARCHAR(80),title TEXT,location TEXT,description TEXT,avatar_id INTEGER,avatar_kind SMALLINT NOT NULL DEFAULT 1 CHECK(avatar_kind=1),email_notifications BOOLEAN NOT NULL DEFAULT FALSE,last_page VARCHAR(512) NOT NULL DEFAULT '',theme_overrides JSON,ui_appearance VARCHAR(7) NOT NULL DEFAULT 'inherit' CHECK(ui_appearance IN ('inherit','auto','light','dark')),ui_language VARCHAR(5) NOT NULL DEFAULT 'zh-CN' CHECK(ui_language IN ('zh-CN','en-US')),password_hash VARCHAR(80),otp_secret VARCHAR(128),otp_step BIGINT NOT NULL DEFAULT 0,role VARCHAR(20),status VARCHAR(20) NOT NULL DEFAULT 'active',CHECK(status IN ('draft','suspended','archived') OR (status='active' AND (email IS NULL OR password_hash IS NOT NULL)) OR (status='unverified' AND email IS NOT NULL AND password_hash IS NOT NULL) OR (status='invited' AND email IS NOT NULL AND password_hash IS NULL)),UNIQUE(id,tenant_id),FOREIGN KEY(tenant_id,role) REFERENCES app_roles(tenant_id,name),FOREIGN KEY(avatar_id) REFERENCES app_assets(id),FOREIGN KEY(avatar_id,tenant_id,avatar_kind) REFERENCES app_assets(id,tenant_id,image_flag));
 CREATE INDEX account_avatar ON app_accounts(avatar_id,tenant_id);
 INSERT INTO app_accounts(id,tenant_id,name,role) VALUES ('editor','A','内容编辑','editor'),('reader','A','内容读者','reader'),('publisher','A','内容发布者','publisher'),('other','B','另一工作区编辑','editor');
 CREATE TABLE app_sessions(digest VARCHAR(64) PRIMARY KEY,account_id VARCHAR(32) NOT NULL,kind VARCHAR(16) NOT NULL,expires BIGINT NOT NULL,delivery TEXT,retry_at BIGINT NOT NULL DEFAULT 0,FOREIGN KEY(account_id) REFERENCES app_accounts(id) ON DELETE CASCADE);

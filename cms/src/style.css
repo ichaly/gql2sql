@@ -1,14 +1,23 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 :root {
+  color-scheme: light;
   font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --ui-primary: #5146dc;
+  --ui-primary: var(--light-primary, #5146dc);
   --ui-radius: 0.375rem;
   --line: #e4e7ee;
   --ink: #202339;
   --muted: #687289;
   color: var(--ink);
-  background: #fff;
+  --ui-bg: light-dark(var(--light-background, #fff), var(--dark-background, #101421));
+  background: var(--ui-bg);
+}
+:root.dark {
+  color-scheme: dark;
+  --ui-primary: var(--dark-primary, #b9b3ff);
+  --line: #343c51;
+  --ink: #edf0fa;
+  --muted: #b4bfd4;
 }
 body {
   margin: 0;
@@ -31,7 +40,7 @@ a {
   grid-template-columns: 231px minmax(0, 1fr);
 }
 aside {
-  background: #f6f7fb;
+  background: light-dark(#f6f7fb, #171d2d);
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -72,7 +81,7 @@ th button,
   font-size: 22px;
 }
 .brand small {
-  color: #666f88;
+  color: light-dark(#666f88, #b4bfd4);
   font-weight: 580;
   font-size: 11px;
   letter-spacing: 1px;
@@ -91,7 +100,7 @@ nav h3 {
 nav a,
 .sidefooter button {
   gap: 13px;
-  color: #535d75;
+  color: light-dark(#535d75, #b4bfd4);
   padding: 12px 14px;
   border-radius: 9px;
   font-weight: 520;
@@ -99,12 +108,12 @@ nav a,
 }
 nav a:hover,
 .sidefooter button:hover {
-  background: #ebeef5;
+  background: light-dark(#ebeef5, #202739);
 }
 nav a.active,
 nav a.router-link-exact-active {
-  background: #e8e7fd;
-  color: #493bd1;
+  background: light-dark(#e8e7fd, #303255);
+  color: light-dark(#493bd1, #cecaff);
   font-weight: 630;
 }
 nav a > span,
@@ -134,7 +143,7 @@ header strong {
   font-weight: 550;
 }
 .badge {
-  background: #f4f6f9;
+  background: light-dark(#f4f6f9, #171d2d);
   border-radius: 6px;
   padding: 4px 9px;
   font-size: 12px;
@@ -157,8 +166,8 @@ h2 {
 }
 .count {
   border-radius: 7px;
-  background: #eef0f7;
-  color: #677088;
+  background: light-dark(#eef0f7, #202739);
+  color: light-dark(#677088, #b4bfd4);
   padding: 2px 8px;
   font-size: 13px;
   font-weight: 600;
@@ -197,7 +206,7 @@ i {
   min-height: 28px;
 }
 .switch button.active {
-  background: #eeecff;
+  background: light-dark(#eeecff, #303255);
   color: var(--ui-primary);
 }
 .search {
@@ -217,12 +226,12 @@ table {
 th,
 td {
   padding: 0 14px;
-  border-bottom: 1px solid #eaeef3;
+  border-bottom: 1px solid light-dark(#eaeef3, #343c51);
 }
 th {
   height: 45px;
-  background: #f8f9fb;
-  color: #6b7387;
+  background: light-dark(#f8f9fb, #171d2d);
+  color: light-dark(#6b7387, #b4bfd4);
   font-size: 12px;
   font-weight: 560;
 }
@@ -238,7 +247,7 @@ td {
   max-width: 330px;
   text-overflow: ellipsis;
   overflow: hidden;
-  color: #515c70;
+  color: light-dark(#515c70, #b4bfd4);
   font-size: 13px;
 }
 td:first-child,
@@ -257,11 +266,11 @@ tbody tr {
   cursor: pointer;
 }
 tbody tr:hover {
-  background: #f8f9ff;
+  background: light-dark(#f8f9ff, #171d2d);
 }
 tr.chosen,
 .selection {
-  background: #f2f1ff;
+  background: light-dark(#f2f1ff, #303255);
 }
 .selection,
 .warning {
@@ -281,8 +290,8 @@ input[type="checkbox"] {
   font-weight: 570;
 }
 .chip {
-  color: #5b6377;
-  background: #f1f3f8;
+  color: light-dark(#5b6377, #b4bfd4);
+  background: light-dark(#f1f3f8, #171d2d);
   padding: 3px 8px;
   border-radius: 5px;
 }
@@ -414,7 +423,7 @@ body:has(dialog[open]) {
   flex-direction: column;
   width: min(94vw, 520px);
   max-height: 95dvh;
-  background: white;
+  background: light-dark(white, #202739);
   border-radius: 14px;
   box-shadow: 0 18px 50px #17183420;
 }
@@ -462,7 +471,7 @@ body:has(dialog[open]) {
 .control {
   display: grid;
   gap: 8px;
-  color: #354158;
+  color: light-dark(#354158, #b4bfd4);
   font-size: 14px;
 }
 .control span {
@@ -479,9 +488,9 @@ textarea,
   width: 100%;
   min-width: 0;
   padding: 10px;
-  border: 1px solid #d2d8e2;
+  border: 1px solid light-dark(#d2d8e2, #343c51);
   border-radius: 8px;
-  background: #fff;
+  background: light-dark(#fff, #101421);
 }
 .login-page .login input {
   border-color: light-dark(#d2d8e2, #53617b);
@@ -508,7 +517,7 @@ textarea,
   width: 100%;
   max-height: 230px;
   object-fit: contain;
-  background: #f1f3f8;
+  background: light-dark(#f1f3f8, #171d2d);
   border-radius: 8px;
 }
 .thumb {
@@ -602,10 +611,10 @@ textarea,
   padding: 12px;
   display: grid;
   gap: 10px;
-  background: #f6f7fb;
+  background: light-dark(#f6f7fb, #171d2d);
   border-radius: 14px;
 }
 .lane .card {
-  background: white;
+  background: light-dark(white, #202739);
   overflow-wrap: anywhere;
 }
