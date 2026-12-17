@@ -203,3 +203,18 @@
 | internal/catalog/build · 7 | 343、378、383 片段变更，683、701 查询摘要，982、983 文件使用示例 | TestCompilerDocumentCatalog 比较完整源码摘要、变量、片段元数据、重复登记和执行结果。TestCompilerFileCatalog 从自省描述核对索引与直接读取示例，检查内容和打开次数 |
 | internal/catalog/table_links · 5 | 103、106、110、144、153 在目录中展示列表、聚合和双向关系 | TestCompilerTableLinks 以真实字段描述为入口，执行公开名改写后的示例，与独立 SQL 对照 |
 | error_repair、internal/qcode/table_suggestion、selected_column_hint · 17 | 返回表名、列名建议及聚合条件修复方法 | TestCompilerFieldHints 只建议当前实例公开字段，40 个候选中列出 24 个并报告剩余 16 个。校验错误位置、提示和零 SQL，合法投影对照真实数据。聚合边界先查标量再筛选 |
+
+## 写入、冲突回读与通知 {#compiler-writes}
+
+本批核对 88 个 compiler 位置，累计 498/702。按来源路径、行和列去重。下表路径相对 core，psql 和 qcode 位于 internal 内，省略 _test.go。上游生成 SQL 的断言保留在固定版本，项目按三库实际返回值和落库状态验收。
+
+| 来源与位置数 | 上游预期 | 项目契约和证据 |
+| --- | --- | --- |
+| psql/insert 13、update 10、null_literal_dialects 2 | 编译字面量、变量、空值、关联写入和条件更新 | [TestCompilerProductWrites](../../internal/graphjintest/psql_write_test.go) 按自省声明输入，单引用只接收一个连接键，拒绝数组。对照用户、商品、评论及采购关联的实际值，区分置空与未写入 |
+| psql/linear 4、mutate 4、qcode/mutate_strict 7 | 按方言选择写入步骤、编译合并和删除，限制未知字段 | 同一入口核对主键回读、删除前值、显式主键 upsert 和带 where 的拒绝。变量及嵌套未知字段按输入类型校验。linear 287 用 MySQL 验证通用语义，266 属于其他数据库范围 |
+| qcode/hasura_mutation 15 | 解析前缀突变、返回包装和原生写法，拒绝不支持的组合 | [TestCompilerWrites](../../internal/graphjintest/mutation_contract_test.go) 将 25、72、92、107 与原生 122 对照。公开表根统一返回列表，包装语法未发布。138–166、176、182 检查拒绝和数据库状态，动态构造的 53 另测，不重复计数 |
+| psql/bulk_update_dialects 2、qcode/bulk_update 5 | 按主键连接批量更新输入，限制缺键和不一致字段 | [bulk_updates、bulk_rejections](../../internal/graphjintest/compiler_test.go) 核对有无过滤条件、错误和零执行。保留单字母违反种子约束的失败，另测首行合法而次行非法，两次均无数据且 100 行原值不变。合法写入核对三条语句、列表顺序及全部 100 行。75 的 MSSQL、Oracle、MongoDB 方言拒绝不适用于项目三库，61、64 的 Snowflake 另属 other-surface |
+| psql/conflict_get 2、qcode/conflict_get 15 | 推断冲突目标，按常量、变量、角色预设取已有记录 | [TestCompilerConflicts](../../internal/graphjintest/qcode_conflict_test.go) 使用 onConflict 枚举，仅允许 insert。复合主键只读，未发布对应突变。检查唯一键、预设、读权限和冲突后存量值。另由 conflict_winners、conflict_constraints 验证竞争和其他约束错误 |
+| cross_database_mutation 9 | 78、87、102、139、149、168、213、234、238 涉及跨库调度、失败及独占动作 | [TestServiceMutations](../../gateway/mutation_test.go) 按文档顺序提交各服务。首服务失败无数据，后续失败明确返回已提交的列表、failedService 和 completedServices。独占动作混用在写入前拒绝。核对两库的工单状态和备注数，未承诺分布式回滚 |
+
+同一引擎的多根突变另测事务原子性。嵌套写入已暂存子表和父表通知，第二根批改条件失配时只返回 edited 路径的错误，两个表还原且无提交通知。更正条件后两个通知各一次，重复冲突回读不再通知。独立 SQL 逐次检查邮箱、名称、父子键和总数。

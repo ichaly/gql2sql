@@ -326,17 +326,23 @@ In field "users": In field "connect": Expected type "ID", found [1, 2].` {
 	t.Run("linear", func(t *testing.T) {
 		checkLinearWrites(t, db, api, linear)
 	})
-
+	verifyPurchase()
 }
 
 func emptyProductTables(t *testing.T, db *sql.DB) *sql.Tx {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := db.BeginTx(ctx, nil)
+	// The test context is canceled before Cleanup. Let Cleanup own the
+	// rollback so database/sql cannot discard SQLite's in-memory connection.
+	tx, err := db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tx.Rollback() })
+	t.Cleanup(func() {
+		if err := tx.Rollback(); err != nil {
+			t.Error(err)
+		}
+	})
 	for _, table := range []string{"purchases", "customers", "comments", "products", "users"} {
 		if table == "comments" {
 			if _, err := tx.ExecContext(ctx, "UPDATE pw_comments SET parent_id=NULL"); err != nil {

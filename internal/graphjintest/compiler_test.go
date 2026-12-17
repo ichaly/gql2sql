@@ -193,7 +193,7 @@ func checkBulkRejections(t *testing.T, f fixture, cases inventory) {
 		doc, err := f.schema.explicit(query, vars)
 		if err == nil {
 			r := f.api.ExecuteOn(t.Context(), c, doc, "", vars)
-			if len(r.Errors) == 0 || c.statements != 0 {
+			if r.Data != nil || len(r.Errors) == 0 || c.statements != 0 {
 				t.Fatal(doc, r.Errors, c.statements)
 			}
 			err = r.Errors[0]
@@ -242,9 +242,15 @@ func checkBulkUpdates(t *testing.T, f fixture, cases inventory) {
 				}
 				return f.api.ExecuteOn(ctx, r, doc, "", vars)
 			}
-			invalid := run(nil, "a", "b")
-			if len(invalid.Errors) != 1 || invalid.Errors[0].Message != "operation failed" || invalid.Errors[0].Extensions["inputPath"] != nil {
-				t.Fatal(invalid.Errors)
+			var n int
+			for _, first := range []string{"a", "aa"} {
+				invalid := run(nil, first, "b")
+				if invalid.Data != nil || len(invalid.Errors) != 1 || invalid.Errors[0].Message != "operation failed" || invalid.Errors[0].Extensions["inputPath"] != nil {
+					t.Fatal(invalid.Data, invalid.Errors)
+				}
+				if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM products WHERE name=concat('Product ',id)").Scan(&n); err != nil || n != 100 {
+					t.Fatal(n, err)
+				}
 			}
 			tx, err := f.db.BeginTx(ctx, nil)
 			if err != nil {
@@ -264,7 +270,6 @@ func checkBulkUpdates(t *testing.T, f fixture, cases inventory) {
 			if v := result(data, err, want); v.status != "matched" {
 				t.Fatal(v, string(data))
 			}
-			var n int
 			const check = "SELECT count(*) FROM products WHERE name=CASE id WHEN 1 THEN 'aa' WHEN 2 THEN 'bb' ELSE concat('Product ',id) END"
 			if err := tx.QueryRowContext(ctx, check).Scan(&n); err != nil || n != 100 {
 				t.Fatal(n, err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,19 @@ func checkConflictInputs(t *testing.T, db *sql.DB, d database, docs, sqlDocs map
 		return e
 	}
 	cfg.Discovery = &engine.Discovery{CompositeReads: true, Exclude: exclude}
+	var staged, committed []string
+	cfg.Extensions = []engine.Extension{func(s *engine.Schema) error {
+		for _, table := range []string{"infer_users", "infer_profiles"} {
+			if err := s.AfterInsert(table, "Report inserted keys.", func(ctx context.Context, _ engine.Runner, ids []any) error {
+				event := table + fmt.Sprint(ids)
+				staged = append(staged, event)
+				return engine.AfterCommit(ctx, func() { committed = append(committed, event) })
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
 	api := open()
 	q := func(line int) string { return strings.ReplaceAll(docs[line], "on_conflict", "onConflict") }
 	for line, want := range map[int]string{
@@ -112,8 +126,13 @@ Expected type "Conflict", found update.`,
 		t.Fatal(r.Errors, r.Data)
 	}
 	verify(q(139), []row{})
+	if !slices.Equal(staged, []string{"infer_users[1]"}) || !slices.Equal(committed, staged) {
+		t.Fatal(staged, committed)
+	}
+	cfg.Extensions = nil
 	cfg.Discovery = nil
 	cfg.Resources = []engine.Resource{{Table: "infer_users", Fields: []string{"id", "name", "email"}, Writable: []string{"name"}, Presets: []string{"email"}}}
+	published := api
 	api = open()
 	mode = ""
 	if msg := rejectDocument(t, db, api, q(65)); msg != "missing insert preset" {
@@ -122,8 +141,58 @@ Expected type "Conflict", found update.`,
 	mode = "preset"
 	exec("INSERT INTO infer_users VALUES(1000,'preset@example.com','Existing')")
 	verify(q(65), []row{{"id": 1000, "email": "preset@example.com"}})
-	var count, correct, children int
-	if err := db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN (id=1 AND email='ada@example.com' AND name='Stored') OR (id=1000 AND email='preset@example.com' AND name='Existing') THEN 1 ELSE 0 END),(SELECT COUNT(*) FROM infer_profiles) FROM infer_users`).Scan(&count, &correct, &children); err != nil || count != 2 || correct != 2 || children != 0 {
-		t.Fatal(count, correct, children, err)
+	checkState := func(t *testing.T, added int) {
+		t.Helper()
+		original := "Stored"
+		if added == 1 {
+			original = "one"
+		}
+		const query = `SELECT COUNT(*), SUM(CASE WHEN
+			(id=1 AND email='ada@example.com' AND name='%s') OR
+			(id=1000 AND email='preset@example.com' AND name='Existing') OR
+			(id=700 AND email IS NULL AND name='two') THEN 1 ELSE 0 END),
+			(SELECT COUNT(*) FROM infer_profiles),
+			(SELECT COUNT(*) FROM infer_profiles WHERE id=701 AND user_id=700) FROM infer_users`
+		var count, correct, children, linked int
+		if err := db.QueryRowContext(ctx, fmt.Sprintf(query, original)).Scan(&count, &correct, &children, &linked); err != nil || count != 2+added || correct != count || children != added || linked != added {
+			t.Fatal(count, correct, children, linked, err)
+		}
 	}
+	checkState(t, 0)
+	t.Run("nested_changes", func(t *testing.T) {
+		mode = ""
+		staged, committed = nil, nil
+		const create = `created:users(insert:{id:700,name:"fresh",profiles:[{id:701}]},onConflict:get){id name profiles{id}}`
+		const batch = `mutation($old:String!){` + create + `
+			edited:users(changes:[
+				{id:1,expected:{name:{eq:"Stored"}},patch:{name:"one"}},
+				{id:700,expected:{name:{eq:$old}},patch:{name:"two"}}
+			],orderBy:{id:desc}){id name}}`
+		keys := []string{"infer_profiles[701]", "infer_users[700]"}
+		failed := published.Execute(ctx, batch, "", row{"old": "stale"})
+		if failed.Data != nil || len(failed.Errors) != 1 || failed.Errors[0].Message != "change target unavailable" || len(failed.Errors[0].Path) != 1 || failed.Errors[0].Path[0] != "edited" || failed.Errors[0].Extensions["inputPath"] != nil {
+			t.Fatal(failed.Data, failed.Errors)
+		}
+		if !slices.Equal(staged, keys) || len(committed) != 0 {
+			t.Fatal(staged, committed)
+		}
+		checkState(t, 0)
+		staged = nil
+		child := []row{{"id": 701}}
+		for _, tc := range []struct {
+			doc        string
+			vars, want row
+		}{
+			{batch, row{"old": "fresh"}, row{"created": []row{{"id": 700, "name": "fresh", "profiles": child}}, "edited": []row{{"id": 700, "name": "two"}, {"id": 1, "name": "one"}}}},
+			{"mutation{" + create + "}", nil, row{"created": []row{{"id": 700, "name": "two", "profiles": child}}}},
+		} {
+			r := published.Execute(ctx, tc.doc, "", tc.vars)
+			got, err := json.Marshal(r.Data)
+			want, _ := json.Marshal(tc.want)
+			if v := result(got, err, want); len(r.Errors) != 0 || v.status != "matched" || !slices.Equal(staged, keys) || !slices.Equal(committed, keys) {
+				t.Fatal(r.Errors, v, string(got), staged, committed)
+			}
+			checkState(t, 1)
+		}
+	})
 }
