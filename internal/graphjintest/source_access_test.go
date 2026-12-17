@@ -6,14 +6,42 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 )
+
+// Fixtures use simple, semicolon-separated statements. Exclude existing
+// tables and drop only tables created here, in reverse dependency order.
+func sourceTables(t *testing.T, db *sql.DB, d database, seed string) engine.Config {
+	t.Helper()
+	cfg := engine.Config{}
+	exclude, err := cfg.CatalogTables(t.Context(), db, d.dialect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Discovery = &engine.Discovery{Exclude: exclude}
+	for stmt := range strings.SplitSeq(seed, ";") {
+		stmt = strings.TrimSpace(stmt)
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(stmt, err)
+		}
+		if strings.HasPrefix(stmt, "CREATE TABLE ") {
+			table := strings.Fields(stmt)[2]
+			t.Cleanup(func() {
+				if _, err := db.Exec("DROP TABLE " + table); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+	return cfg
+}
 
 // The pinned upstream fixture uses SQLite. Keep its original rows and query
 // texts, including nullable paths, two parents and parallel foreign keys.
@@ -29,22 +57,26 @@ func TestRelatedSourceRules(t *testing.T) {
 	if !ok || !end {
 		t.Fatal("missing relatedRulesDB")
 	}
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(seed); err != nil {
-		t.Fatal(err)
-	}
+	compilerDatabases(t, inv, source, 28, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		// MySQL ignores inline REFERENCES. Keep the pinned columns and data,
+		// expressing each link as a table constraint on that dialect.
+		statements := seed
+		if d.name == "mysql" {
+			fk := regexp.MustCompile(`(\w+) INTEGER REFERENCES`)
+			statements = fk.ReplaceAllString(seed, "$1 INTEGER, FOREIGN KEY ($1) REFERENCES")
+		}
+		checkRelatedRules(t, db, d, sourceTables(t, db, d, statements), docs)
+	})
+}
+
+func checkRelatedRules(t *testing.T, db *sql.DB, d database, cfg engine.Config, source map[int]string) {
 	type row = map[string]any
 	type caller struct {
 		enterprise, optOut bool
 		email, deny        string
 	}
 	var role caller
-	api, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+	cfg.Policy = func(_ context.Context, a engine.Access) (engine.Grant, error) {
 		g := engine.Grant{Inherit: !(role.optOut && a.PublicName == "invoices")}
 		switch {
 		case a.PublicName == role.deny:
@@ -55,7 +87,8 @@ func TestRelatedSourceRules(t *testing.T) {
 			g.Match = row{"email": role.email}
 		}
 		return g, nil
-	}})
+	}
+	api, err := engine.New(t.Context(), db, d.dialect, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,15 +97,16 @@ func TestRelatedSourceRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	docs := map[int]string{}
-	for _, op := range inv.samples {
-		if op.path != source || !strings.HasPrefix(op.function, "TestRowRules") || !strings.HasPrefix(op.query, "query") {
+	for line, query := range source {
+		if !strings.HasPrefix(query, "query") {
 			continue
 		}
-		// SQLite INTEGER uses the lossless string comparison input.
-		query := strings.Replace(op.query, "gt: 0", `gt: "0"`, 1)
-		docs[op.line], err = schema.explicit(query, nil)
+		if d.name == "sqlite" {
+			query = strings.Replace(query, "gt: 0", `gt: "0"`, 1)
+		}
+		docs[line], err = schema.explicit(query, nil)
 		if err != nil {
-			t.Fatal(op.location(), err)
+			t.Fatal(line, err)
 		}
 	}
 	check := func(line int, want row) {
@@ -104,15 +138,21 @@ func TestRelatedSourceRules(t *testing.T) {
 	role = caller{enterprise: true}
 	check(113, ids("accounts", 1, 3))
 	check(114, ids("subscriptions", 1, 3))
-	check(117, ids("invoices", 1, 3, 4))
 	check(119, ids("payments", 1, 4))
 	check(121, ids("invoices", 1, 3, 4))
-	const allowed = "SELECT i.id FROM invoices i JOIN accounts a ON a.id=i.account_id JOIN subscriptions s ON s.id=i.subscription_id JOIN accounts b ON s.account_id=b.id WHERE a.plan='enterprise' AND b.plan='enterprise'"
-	var count, amount int
-	if err = db.QueryRow("SELECT count(*),sum(amount) FROM invoices WHERE id IN ("+allowed+")").Scan(&count, &amount); err != nil || count != 3 || amount != 800 {
-		t.Fatal(count, amount, err)
+	checkInvoices := func() {
+		t.Helper()
+		const totals = `SELECT count(*),sum(i.amount) FROM invoices i
+JOIN accounts a ON a.id=i.account_id JOIN subscriptions s ON s.id=i.subscription_id
+JOIN accounts b ON s.account_id=b.id WHERE a.plan='enterprise' AND b.plan='enterprise'`
+		var count, amount int
+		if err := db.QueryRow(totals).Scan(&count, &amount); err != nil || count != 3 || amount != 800 {
+			t.Fatal(count, amount, err)
+		}
+		check(117, ids("invoices", 1, 3, 4))
+		check(132, row{"invoices": []row{{"count_id": strconv.Itoa(count), "sum_amount": strconv.Itoa(amount)}}})
 	}
-	check(132, row{"invoices": []row{{"count_id": strconv.Itoa(count), "sum_amount": strconv.Itoa(amount)}}})
+	checkInvoices()
 	check(135, row{"subscriptions": []row{{"count_id": "2", "sum_seats": "17"}}})
 	check(138, row{"payments": []row{{"sum_amount": "500"}}})
 	account := row{"plan": "enterprise"}
@@ -135,6 +175,16 @@ func TestRelatedSourceRules(t *testing.T) {
 	check(220, ids("tickets", 1, 2))
 	check(223, row{"tickets": []row{{"count_id": "2"}}})
 	check(232, accounts)
+	// The original invoice pairs agree on the account. Make each path
+	// fail independently and verify the unconnected table remains visible.
+	if _, err := db.Exec("INSERT INTO invoices VALUES (7,1,2,700),(8,2,1,800)"); err != nil {
+		t.Fatal(err)
+	}
+	role = caller{enterprise: true}
+	checkInvoices()
+	checkListResult(t, db, api, "unrelated", "{notes{id}}", nil, ids("notes", 1))
+	role = caller{}
+	check(241, ids("invoices", 1, 2, 3, 4, 5, 6, 7, 8))
 	if len(docs) != 23 {
 		t.Fatalf("expected 23 query positions, got %d", len(docs))
 	}
@@ -143,49 +193,48 @@ func TestRelatedSourceRules(t *testing.T) {
 // The host selects the published schema before validation. Excluded tables
 // must have the same GraphQL surface as physically absent tables.
 func TestHiddenSourceTables(t *testing.T) {
-	inv := checkedInventory(t)
+	compilerDatabases(t, checkedInventory(t), "core/source_access_hidden_test.go", 13, checkHiddenTables)
+}
+
+func checkHiddenTables(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 	type anonymous struct{}
-	dbs := map[*engine.Engine]*sql.DB{}
-	build := func(full, admin bool) *engine.Engine {
-		db, err := sql.Open("sqlite3", ":memory:")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		db.SetMaxOpenConns(1)
-		ddl := "CREATE TABLE invoices(id INTEGER PRIMARY KEY, order_id INTEGER, customer_id INTEGER)"
-		var excluded []string
-		if full {
-			ddl = `CREATE TABLE orders(id INTEGER PRIMARY KEY);
- CREATE TABLE customers(id INTEGER PRIMARY KEY);
- INSERT INTO customers VALUES(7);
- CREATE TABLE _graphjin_messages(id TEXT PRIMARY KEY);
- CREATE TABLE invoices(id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id), customer_id INTEGER REFERENCES customers(id))`
-			excluded = []string{"orders", "_graphjin_messages"}
-			if !admin {
-				excluded = append(excluded, "customers")
-			}
-		}
-		if _, err = db.Exec(ddl + ";INSERT INTO invoices VALUES(1,NULL,NULL)"); err != nil {
-			t.Fatal(err)
-		}
-		api, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{ReadOnly: true, Discovery: &engine.Discovery{Exclude: excluded}, Policy: func(ctx context.Context, _ engine.Access) (engine.Grant, error) {
+	build := func(cfg engine.Config, prefix string, hidden ...string) *engine.Engine {
+		cfg.ReadOnly = true
+		cfg.StripTablePrefixes = []string{prefix}
+		cfg.Discovery = &engine.Discovery{Exclude: slices.Concat(cfg.Discovery.Exclude, hidden)}
+		cfg.Policy = func(ctx context.Context, _ engine.Access) (engine.Grant, error) {
 			if ctx.Value(anonymous{}) != nil {
 				return engine.Grant{}, engine.ErrFieldDenied
 			}
 			return engine.Grant{}, nil
-		}})
+		}
+		api, err := engine.New(t.Context(), db, d.dialect, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		dbs[api] = db
 		return api
 	}
-	full, bare, admin := build(true, false), build(false, false), build(true, true)
+	bare := build(sourceTables(t, db, d, `CREATE TABLE bare_invoices (id INTEGER PRIMARY KEY, order_id INTEGER, customer_id INTEGER);
+INSERT INTO bare_invoices VALUES(1,NULL,NULL)`), "bare_")
+	cfg := sourceTables(t, db, d, `CREATE TABLE hidden_orders (id INTEGER PRIMARY KEY);
+CREATE TABLE hidden_customers (id INTEGER PRIMARY KEY);
+INSERT INTO hidden_customers VALUES(7);
+CREATE TABLE _graphjin_messages (id VARCHAR(32) PRIMARY KEY);
+CREATE TABLE hidden_invoices (id INTEGER PRIMARY KEY, order_id INTEGER, customer_id INTEGER,
+ FOREIGN KEY(order_id) REFERENCES hidden_orders(id), FOREIGN KEY(customer_id) REFERENCES hidden_customers(id));
+INSERT INTO hidden_invoices VALUES(1,NULL,NULL)`)
+	full := build(cfg, "hidden_", "hidden_orders", "_graphjin_messages", "hidden_customers")
+	admin := build(cfg, "hidden_", "hidden_orders", "_graphjin_messages")
+	var baseline clientSchema
 	for _, api := range []*engine.Engine{full, bare, admin} {
 		schema, err := discover(t.Context(), api)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if api == full {
+			baseline = schema
+		} else if api == bare && !reflect.DeepEqual(baseline, schema) {
+			t.Fatal("excluded tables changed the introspected schema")
 		}
 		for _, table := range []string{"orders", "customers", "graphjinMessages"} {
 			_, exists := findField(schema["Query"].Fields, table)
@@ -196,7 +245,7 @@ func TestHiddenSourceTables(t *testing.T) {
 	}
 	invalid := func(api *engine.Engine, q string) string {
 		t.Helper()
-		counter := &queryCounter{Runner: dbs[api]}
+		counter := &queryCounter{Runner: db}
 		r := api.ExecuteOn(t.Context(), counter, q, "", nil)
 		if len(r.Errors) != 1 || r.Data != nil || counter.statements != 0 || !strings.Contains(r.Errors[0].Message, "Cannot query field") {
 			t.Fatal(q, r.Errors, counter.statements)
@@ -204,24 +253,22 @@ func TestHiddenSourceTables(t *testing.T) {
 		return r.Errors[0].Message
 	}
 	anon := context.WithValue(t.Context(), anonymous{}, true)
-	n := 0
-	for _, op := range inv.samples {
-		if op.path != "core/source_access_hidden_test.go" || op.function != "TestHiddenTablesReadAsMissing" {
+	for line, q := range docs {
+		if line == 62 { // graphQLError helper call, not a document.
 			continue
 		}
-		n++
-		if op.line == 141 {
+		if line == 141 {
 			for _, api := range []*engine.Engine{full, bare} {
-				checkDenied(t, api, anon, dbs[api], op.query, nil, 0)
-				checkListResult(t, dbs[api], api, op.location(), op.query, nil, map[string]any{"invoices": []map[string]string{{"id": "1"}}})
+				checkDenied(t, api, anon, db, q, nil, 0)
+				checkListResult(t, db, api, q, q, nil, map[string]any{"invoices": []map[string]string{{"id": "1"}}})
 			}
 			continue
 		}
-		got, want := invalid(full, op.query), invalid(bare, op.query)
+		got, want := invalid(full, q), invalid(bare, q)
 		if got != want {
-			t.Fatal(op.location(), got, want)
+			t.Fatal(q, got, want)
 		}
-		if op.line == 121 && got != `Cannot query field "invoice" on type "Query". Did you mean "invoices"?` {
+		if line == 121 && got != `Cannot query field "invoice" on type "Query". Did you mean "invoices"?` {
 			t.Fatal(got)
 		}
 		if _, hint, ok := strings.Cut(got, " Did you mean "); ok {
@@ -231,13 +278,10 @@ func TestHiddenSourceTables(t *testing.T) {
 				}
 			}
 		}
-		if op.line == 127 {
-			checkDenied(t, admin, anon, dbs[admin], op.query, nil, 0)
-			checkListResult(t, dbs[admin], admin, op.location(), op.query, nil, map[string]any{"customers": []map[string]string{{"id": "7"}}})
+		if line == 127 {
+			checkDenied(t, admin, anon, db, q, nil, 0)
+			checkListResult(t, db, admin, q, q, nil, map[string]any{"customers": []map[string]string{{"id": "7"}}})
 		}
-	}
-	if n != 12 {
-		t.Fatal(n)
 	}
 }
 
@@ -245,23 +289,35 @@ func TestHiddenSourceTables(t *testing.T) {
 // visible columns and the region predicate for each caller.
 func TestSourceModeGrants(t *testing.T) {
 	compilerDatabases(t, checkedInventory(t), "core/source_access_grants_test.go", 12, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
-		if docs[316] != `{ region: { eq: "emea" } }` {
-			t.Fatal(docs[316])
+		for _, line := range []int{54, 118, 316} {
+			if docs[line] != `{ region: { eq: "emea" } }` {
+				t.Fatal(line, docs[line])
+			}
 		}
-		if _, err := db.Exec("CREATE TABLE grant_orders(id INTEGER PRIMARY KEY,account_id VARCHAR(20),region VARCHAR(12),amount INTEGER)"); err != nil {
-			t.Fatal(err)
+		if docs[243] != `{ region: { eq: $user_email } }` {
+			t.Fatal(docs[243])
 		}
-		defer db.Exec("DROP TABLE grant_orders")
-		if _, err := db.Exec("INSERT INTO grant_orders VALUES(1,'acct_1','emea',10),(2,'acct_1','apac',20),(3,'acct_2','emea',30)"); err != nil {
-			t.Fatal(err)
-		}
+		sourceTables(t, db, d, `CREATE TABLE grant_orders (id INTEGER PRIMARY KEY,account_id VARCHAR(20),region VARCHAR(24),amount INTEGER);
+INSERT INTO grant_orders VALUES(1,'acct_1','emea',10),(2,'acct_1','apac',20),(3,'acct_2','emea',30),(4,'acct_3','a@example.test',40),(5,'acct_3','b@example.test',50);
+CREATE TABLE grant_notes (id INTEGER PRIMARY KEY,body VARCHAR(30));
+INSERT INTO grant_notes VALUES(1,'original')`)
 		type caller struct {
 			account string
 			roles   []string
 		}
 		type subject struct{}
-		cfg := engine.Config{NumericScalars: true, Resources: []engine.Resource{{Table: "grant_orders", PublicName: "orders", Tenant: "account_id", Fields: []string{"id", "region", "amount"}}}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+		type email struct{}
+		cfg := engine.Config{NumericScalars: true, Resources: []engine.Resource{
+			{Table: "grant_orders", PublicName: "orders", Tenant: "account_id", Fields: []string{"id", "region", "amount"}},
+			{Table: "grant_notes", PublicName: "notes", Fields: []string{"id", "body"}, Writable: []string{"body"}, Delete: true},
+		}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			who, _ := ctx.Value(subject{}).(caller)
+			if a.PublicName == "notes" {
+				if who.account == "" || slices.Contains(who.roles, "finance") {
+					return engine.Grant{}, engine.ErrFieldDenied
+				}
+				return engine.Grant{}, nil
+			}
 			g := engine.Grant{Tenant: who.account}
 			if slices.Contains(who.roles, "sales") {
 				// Sales adds all regions, so only the common columns are readable.
@@ -269,7 +325,11 @@ func TestSourceModeGrants(t *testing.T) {
 					return g, engine.ErrFieldDenied
 				}
 			} else if slices.Contains(who.roles, "finance") {
-				g.Match = map[string]any{"region": "emea"}
+				region, _ := ctx.Value(email{}).(string)
+				if region == "" {
+					region = "emea"
+				}
+				g.Match = map[string]any{"region": region}
 			}
 			return g, nil
 		}}
@@ -297,13 +357,7 @@ func TestSourceModeGrants(t *testing.T) {
 				col = "region"
 			}
 			want := control("SELECT id,"+col+" FROM grant_orders WHERE account_id='"+tc.account+"'"+tc.extra+" ORDER BY id", tc.count, "id", col)
-			counter := &queryCounter{Runner: db}
-			r := api.ExecuteOn(ctx, counter, q, "", nil)
-			got, err := json.Marshal(r.Data)
-			expected, _ := json.Marshal(map[string]any{"orders": want})
-			if len(r.Errors) != 0 || result(got, err, expected).status != "matched" || counter.statements != 1 {
-				t.Fatal(q, tc, r.Errors, string(got), string(expected), counter.statements)
-			}
+			checkOperationAs(t, ctx, db, api, q, q, "", nil, map[string]any{"orders": want})
 		}
 		for _, roles := range [][]string{{"sales"}, {"sales", "finance"}, {"finance", "sales"}} {
 			ctx := context.WithValue(t.Context(), subject{}, caller{"acct_1", roles})
@@ -312,6 +366,25 @@ func TestSourceModeGrants(t *testing.T) {
 			}
 		}
 		checkDenied(t, api, t.Context(), db, docs[365], nil, 0)
+		t.Run("whole_table", func(t *testing.T) {
+			finance := context.WithValue(t.Context(), subject{}, caller{"acct_3", []string{"finance"}})
+			finance = context.WithValue(finance, email{}, "a@example.test")
+			const read = "{notes{id body}}"
+			for _, q := range []string{
+				read,
+				`mutation{notes(insert:{id:2,body:"new"}){id}}`,
+				`mutation{notes(id:1,update:{body:"new"}){id}}`,
+				`mutation{notes(upsert:{id:1,body:"new"}){id}}`,
+				`mutation{notes(id:1,delete:true){id}}`,
+			} {
+				checkDenied(t, api, finance, db, q, nil, 0)
+			}
+			type row = map[string]any
+			sales := context.WithValue(t.Context(), subject{}, caller{"acct_3", []string{"sales"}})
+			want := control("SELECT id,region,amount FROM grant_orders WHERE account_id='acct_3' AND region='a@example.test'", 1, "id", "region", "amount")
+			checkOperationAs(t, finance, db, api, docs[243], "{orders{id region amount}}", "", row{"user_email": "b@example.test"}, row{"orders": want})
+			checkOperationAs(t, sales, db, api, "sales", read, "", nil, row{"notes": []row{{"id": 1, "body": "original"}}})
+		})
 	})
 }
 
@@ -428,13 +501,8 @@ func TestCompilerSourceAccounts(t *testing.T) {
 		}{
 			{actor, query, "users", "users"}, {admin, "{auditLogs{id}}", "auditLogs", "audit_logs"}, {actor, "{orders{id}}", "orders", "orders"},
 		} {
-			c := &queryCounter{Runner: db}
-			r := api.ExecuteOn(tc.ctx, c, tc.doc, "", row{"account_id": "acct_2"})
-			got, err := json.Marshal(r.Data)
-			want, _ := json.Marshal(row{tc.root: control("SELECT id FROM src_"+tc.table+" WHERE account_id='acct_1'", 1, "id")})
-			if len(r.Errors) != 0 || result(got, err, want).status != "matched" || c.statements != 1 {
-				t.Fatal(tc.doc, string(got), r.Errors, c.statements)
-			}
+			want := control("SELECT id FROM src_"+tc.table+" WHERE account_id='acct_1'", 1, "id")
+			checkOperationAs(t, tc.ctx, db, api, tc.root, tc.doc, "", row{"account_id": "acct_2"}, row{tc.root: want})
 		}
 		r := api.Execute(actor, "mutation{orders(insert:{id:3,amount:55}){id amount}}", "", row{"account_id": "acct_2"})
 		raw, err := json.Marshal(r.Data)
@@ -496,9 +564,6 @@ func TestAPISourceRules(t *testing.T) {
 				t.Fatal(q, err)
 			}
 			want := control("SELECT id,user_id FROM api_orders"+where+" ORDER BY id DESC", tc.count, "id", "userId")
-			if want == nil {
-				want = []row{}
-			}
 			checkListResult(t, db, api, docs[51], q, nil, row{"shopOrders": want})
 		}
 		user = 0

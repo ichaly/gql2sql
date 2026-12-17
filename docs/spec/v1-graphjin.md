@@ -171,3 +171,19 @@
 | qcode/expr · 15 | 数值表达式、关系路径、别名、全局聚合及缓存 | TestCompilerExpressions、aggregate_path、aggregate_forms、column_policy 分别核对聚合 SQL、跨表路径及反向拒绝、条件分支和列权限。插入后保持旧修订再切换修订验证刷新。521 行是另计的 review-fixture |
 | qcode/orderby_agg、psql/orderby_agg · 6 | 排序保留分组、提升隐式聚合或引用未投影指标 | aggregate_forms 以租户范围内的分组和普通排序 SQL 校验全部结果。psql 第 132、145 行只验证 SQL Server 方言，第 161 行只验证 Oracle 方言，均属 other-surface，不计入三库 |
 | qcode/limit_set、qcode/limit_variable_mysql、psql/limit_variable_mysql · 7 | 分辨默认与显式页长，限制变量页长，MySQL 拒绝分页订阅变量 | compiler_pages 从受测实例自省生成声明。无游标的 first 改用 limit。三库统一支持订阅分页，按当前权限筛选后应用订阅时的变量。详见[分页与订阅](05-pagination.md#p01) |
+
+## 外键与数据源权限 {#compiler-sources}
+
+本批在 core 下核对 95 个 compiler 位置。以下文件省略 _test.go。累计 343/702 个位置，剩余 359 个。动态调用与规则字符串单列说明，不能给它们登记独立查询通过。
+
+| 来源与位置数 | 上游预期 | 项目断言与入口 |
+|---|---|---|
+| internal/qcode/qcode · 7 | 36、59 检查列权限，90、104 插入，325、342 非法输入，474 片段 | TestCompilerQCode/inputs 按公开名与主键列表执行，拒绝受限列，不允许插入后通过响应泄露。独立 SQL 比较生成键、实际写入和行数。非法文档拒绝且零 SQL |
+| 同文件 · 9 | 135、153、173、194 区分外键值与目标条件，259、272、301 测名称冲突和多外键，210、228 拒绝 where 变量 | foreign_keys 核对 SQL 实际访问的表和列权限。项目只要自省给出输入类型便接受条件变量。订阅按原条件返回编号 6、空列表、编号 7，取消后关闭 |
+| 同文件 · 3 | 370、398、425 不同拆分的片段 | TestReplay/documents/user_fragments 按公开类型和字段合并，投影、顺序和 SQL 一致 |
+| 同文件 · 18 | 453 及 547–1481 的 compiler 记录测试去重、聚簇、排序、分区及警告 | reporting 用主键补序、逐页核对 20、1、0 行，分析查询缺少必要分区时拒绝。未引入数据库警告或自动追加日期。1179、1195、1236 另属 review-fixture。855、897、1292、1333、1369、1411、1447 是 Snowflake 特定行为，另属 other-surface。均用本项目分区规则对照，不代表支持 Snowflake |
+| source_access_related · 28 | 23 个查询，73 为调用入口，100、217 为账户和邮箱规则，152、227 比较生成的过滤文本 | TestRelatedSourceRules 复用上游数据，检查不同父表取交集、同一父表多条外键取并集。独立 JOIN 核对冲突记录，另查未关联的 notes。按 H01 继承的上级拒绝时，下级也拒绝。无公开规则字符串生成器 |
+| source_access_hidden · 13 | 62 是错误辅助函数，12 个静态查询区分普通、管理与匿名身份 | TestHiddenSourceTables 逐字对照隐藏和物理缺表的错误，比较自省类型、枚举、字段、参数和输入。管理实例仅额外开放 customers。匿名查询已发布字段由策略拒绝，零 SQL |
+| source_access_grants · 12 | 54、118、316 固定区域，127、128 账户或所有者，243 身份条件及整表禁用。362、365、373、376 读角色组合 | TestSourceModeGrants 按租户和角色核对范围，身份邮箱来自宿主，整表禁用覆盖查询及四种写入。127、128 的身份条件分别由账号与所有者专项验证。57 是上游配置同时声明禁用和条件的冲突，项目无此配置入口，TestRelatedRuleMapping 拒绝此类转换。342 是查询辅助调用 |
+| source_access · 4 | 54、174、214、220 校验账号规则、屏蔽表和身份优先级 | TestCompilerSourceAccounts 不公开租户列，主体验证后读取及写入仅使用身份中的账号。独立 SQL 核对另一个账号未变 |
+| api_service · 1 | 51 按当前用户限制重命名后的订单 | TestAPISourceRules 使用公开名 shopOrders，与实际 user_id 的手写 SQL 对照，跨用户主键查询为空列表 |

@@ -235,29 +235,19 @@ func checkForeignKeys(t *testing.T, db *sql.DB, d database, docs map[int]string)
 		}
 		// Subscription arguments are captured by value, including nested objects.
 		vars["where"].(row)["email"].(row)["eq"] = "test@test.com"
-		for _, frame := range []struct{ want, change string }{
-			{`{"users":[{"id":6}]}`, "UPDATE fk_users SET email=NULL WHERE id=6"},
-			{`{"users":[]}`, "UPDATE fk_users SET email='other' WHERE id=7"},
-			{`{"users":[{"id":7}]}`, ""},
+		checkFrame(t, watch, stream, row{"users": []row{{"id": 6}}})
+		for _, frame := range []struct {
+			change string
+			want   []row
+		}{
+			{"UPDATE fk_users SET email=NULL WHERE id=6", []row{}},
+			{"UPDATE fk_users SET email='other' WHERE id=7", []row{{"id": 7}}},
 		} {
-			select {
-			case r := <-stream:
-				if r == nil || len(r.Errors) != 0 {
-					t.Fatal(r)
-				}
-				got, err := json.Marshal(r.Data)
-				if err != nil || string(got) != frame.want {
-					t.Fatal(string(got), err)
-				}
-			case <-watch.Done():
-				t.Fatal(watch.Err(), frame.want)
-			}
-			if frame.change == "" {
-				break
-			}
 			if _, err := db.ExecContext(watch, frame.change); err != nil {
 				t.Fatal(err)
 			}
+			checkFrame(t, watch, stream, row{"users": frame.want})
 		}
+		stopStream(t, cancel, stream)
 	})
 }

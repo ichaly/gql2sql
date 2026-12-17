@@ -887,8 +887,13 @@ func checkListResult(t *testing.T, db engine.Runner, api *engine.Engine, fn, q s
 }
 func checkOperationResult(t *testing.T, db engine.Runner, api *engine.Engine, fn, q, name string, vars, expected map[string]any) {
 	t.Helper()
+	checkOperationAs(t, t.Context(), db, api, fn, q, name, vars, expected)
+}
+
+func checkOperationAs(t *testing.T, ctx context.Context, db engine.Runner, api *engine.Engine, fn, q, name string, vars, expected map[string]any) {
+	t.Helper()
 	counter := &queryCounter{Runner: db}
-	r := api.ExecuteOn(t.Context(), counter, q, name, vars)
+	r := api.ExecuteOn(ctx, counter, q, name, vars)
 	got, err := json.Marshal(r.Data)
 	want, _ := json.Marshal(expected)
 	if v := result(got, err, want); len(r.Errors) != 0 || v.status != "matched" || counter.statements != 1 {
