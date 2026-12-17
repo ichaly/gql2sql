@@ -189,8 +189,8 @@ func Register(config map[string]Collection, defaults Defaults) engine.Extension 
 					}
 				}
 				item.spec.Transitions = slices.Clone(spec.Transitions)
-				item.spec.StateField = t.Field(spec.StateField)
 			}
+			item.spec.StateField = t.Field(spec.StateField)
 			for _, link := range t.FilterLinks() {
 				if target := names[link.Target]; target != "" {
 					link.Target = target
