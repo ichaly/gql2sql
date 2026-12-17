@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -63,7 +64,7 @@ paths:
         '200':
           description: Version
           content:
-            text/html:
+            text/html; charset=UTF-8:
               schema: {type: string}
 `
 	for _, tc := range []struct {
@@ -137,6 +138,130 @@ paths:
 				want := fmt.Sprintf(`{"magentoVersion":{"value":"Magento/2.4 (Community)"},"users":[{"full":%s,"id":%q,"live":%s}]}`, detailed, id, tc.want)
 				if len(r.Errors) != 0 || string(got) != want || calls.Load() != 2 {
 					t.Fatal(r.Errors, string(got), calls.Load())
+				}
+			}
+		})
+	}
+}
+
+// GraphJin core/openapi/text_response_test.go. Only the host-selected GET
+// is exposed. A failed response must not populate the revision cache.
+func TestTextProjection(t *testing.T) {
+	const spec = `openapi: 3.0.3
+info: {title: Notes, version: '1'}
+paths:
+  /notes/{id}:
+    get:
+      operationId: note
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Note
+          content:
+            %s
+`
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("CREATE TABLE tickets(id INTEGER PRIMARY KEY); INSERT INTO tickets VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	const text = "  <p>中文 &amp; é</p>\n "
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		kind := r.Header.Get("Accept")
+		w.Header().Set("Content-Type", kind+"; charset=UTF-8")
+		switch r.URL.Path {
+		case "/notes/json":
+			if kind != "application/json" {
+				t.Errorf("Accept %q", kind)
+			}
+			fmt.Fprint(w, `"json"`)
+		case "/notes/html", "/notes/plain":
+			if kind != "text/"+strings.TrimPrefix(r.URL.Path, "/notes/") {
+				t.Errorf("Accept %q", kind)
+			}
+			fmt.Fprint(w, text)
+		case "/notes/empty":
+		case "/notes/invalid":
+			w.Write([]byte{0xff})
+		case "/notes/charset":
+			w.Header().Set("Content-Type", "text/plain; charset=iso-8859-1")
+			fmt.Fprint(w, "invalid")
+		case "/notes/mismatch":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, text)
+		case "/notes/missing":
+			w.Header()["Content-Type"] = nil
+			fmt.Fprint(w, text)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	build := func(content string) (*engine.Engine, error) {
+		src := openapi.Source{BaseURL: srv.URL, Document: []byte(fmt.Sprintf(spec, content)), Transport: srv.Client().Transport,
+			Queries:   map[string]openapi.Query{"note": {Name: "note"}},
+			Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil },
+			Revision:  func(context.Context, string, map[string]any) (string, string) { return "notes", "v1" }}
+		return engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Extensions: []engine.Extension{src.Register}})
+	}
+	const plain = "text/plain: {schema: {type: string}}"
+	for _, media := range []string{
+		"text/plain: {schema: {type: object}}",
+		"text/plain: {schema: {type: string, format: binary}}",
+		"text/csv: {schema: {type: string}}",
+		"text/html; charset=latin1: {schema: {type: string}}",
+		plain + "\n            text/plain; charset=utf-8: {schema: {type: string}}",
+	} {
+		if _, err := build(media); err == nil {
+			t.Errorf("published %s", media)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal(calls.Load())
+	}
+	const q = `query($id:String!){tickets{id} body:note(id:$id){value}}`
+	for _, tc := range []struct{ media, key, want string }{
+		{plain + "\n            text/html: {schema: {type: string}}", "plain", text},
+		{"text/html; charset=utf-8: {schema: {type: string}}", "html", text},
+		{plain + "\n            application/json: {schema: {type: string}}", "json", "json"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			api, err := build(tc.media)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := calls.Load()
+			intro := api.Execute(t.Context(), `{__type(name:"ApiNote"){fields{name type{name}}}}`, "", nil)
+			data, _ := json.Marshal(intro.Data)
+			if len(intro.Errors) != 0 || string(data) != `{"__type":{"fields":[{"name":"value","type":{"name":"String"}}]}}` {
+				t.Fatal(string(data), intro.Errors)
+			}
+			value, _ := json.Marshal(tc.want)
+			for range 2 {
+				r := api.Execute(t.Context(), q, "", map[string]any{"id": tc.key})
+				got, _ := json.Marshal(r.Data)
+				if len(r.Errors) != 0 || string(got) != `{"body":{"value":`+string(value)+`},"tickets":[{"id":"1"}]}` || calls.Load() != before+1 {
+					t.Fatal(string(got), r.Errors, calls.Load()-before)
+				}
+			}
+			if tc.key != "plain" {
+				return
+			}
+			for _, key := range []string{"empty", "invalid", "charset", "mismatch", "missing"} {
+				for range 2 {
+					before := calls.Load()
+					r := api.Execute(t.Context(), q, "", map[string]any{"id": key})
+					got, _ := json.Marshal(r.Data)
+					if string(got) != `{"body":null,"tickets":[{"id":"1"}]}` || len(r.Errors) != 1 || r.Errors[0].Message != "operation failed" || len(r.Errors[0].Path) != 1 || r.Errors[0].Path[0] != "body" || calls.Load() != before+1 {
+						t.Errorf("%s: %s %v calls %d", key, got, r.Errors, calls.Load()-before)
+					}
 				}
 			}
 		})

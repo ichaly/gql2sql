@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	engine "gitee.com/ichaly/gql2sql"
 	"github.com/ettle/strcase"
@@ -248,6 +249,24 @@ func responseFields(shape *openapi3.Schema, prefix string, columns map[string]co
 	return fields, nil
 }
 
+// Match the declared representation and the response header the same way.
+// GraphQL strings are UTF-8. No transcoding is performed.
+func responseMedia(raw string) string {
+	media, params, err := mime.ParseMediaType(raw)
+	if err != nil {
+		return ""
+	}
+	switch media {
+	case "application/json":
+		return media
+	case "text/plain", "text/html":
+		if charset, ok := params["charset"]; !ok || strings.EqualFold(charset, "utf-8") {
+			return media
+		}
+	}
+	return ""
+}
+
 func (my *operation) register(schema *engine.Schema, inherited openapi3.Parameters, op *openapi3.Operation) error {
 	field := gql.Field{Description: op.Summary, Args: gql.FieldConfigArgument{}}
 	my.params = map[string]*openapi3.Parameter{}
@@ -287,9 +306,21 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 	if response == nil {
 		return errors.New("missing HTTP 200 response")
 	}
+	// Pick one schema at registration, independent of map iteration order.
+	responses := map[string]*openapi3.Schema{}
+	for raw, content := range response.Value.Content {
+		media := responseMedia(raw)
+		if media == "" || content == nil || content.Schema == nil {
+			continue
+		}
+		if responses[media] != nil {
+			return fmt.Errorf("ambiguous response type %s", media)
+		}
+		responses[media] = content.Schema.Value
+	}
 	for _, media := range []string{"application/json", "text/plain", "text/html"} {
-		if content := response.Value.Content[media]; content != nil && content.Schema != nil {
-			my.media, my.response = media, content.Schema.Value
+		if shape := responses[media]; shape != nil {
+			my.media, my.response = media, shape
 			break
 		}
 	}
@@ -297,15 +328,15 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 		return errors.New("missing JSON or text response schema")
 	}
 	shape := my.response
+	if my.media != "application/json" && (!shape.Type.Is("string") || shape.Format == "binary" || my.query.Envelope != "") {
+		return errors.New("expected a text response")
+	}
 	if key := my.query.Envelope; key != "" {
 		prop := shape.Properties[key]
 		if prop == nil || prop.Value.WriteOnly {
 			return fmt.Errorf("unavailable response property %s", key)
 		}
 		shape = prop.Value
-	}
-	if my.media != "application/json" && !shape.Type.Is("string") {
-		return errors.New("expected a text response")
 	}
 	list := shape.Type.Is("array")
 	if list {
@@ -528,8 +559,7 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 	if status == http.StatusNoContent {
 		return event.result(nil), nil
 	}
-	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || media != my.media {
+	if responseMedia(resp.Header.Get("Content-Type")) != my.media {
 		return nil, fmt.Errorf("unexpected upstream response %d", resp.StatusCode)
 	}
 	const limit = 4 << 20
@@ -550,6 +580,9 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 			return nil, err
 		}
 	} else {
+		if len(data) == 0 || !utf8.Valid(data) {
+			return nil, errors.New("invalid upstream text")
+		}
 		result = string(data)
 	}
 	if err := my.response.VisitJSON(result, openapi3.VisitAsResponse()); err != nil {

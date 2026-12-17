@@ -316,3 +316,36 @@ coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别�
 单库七份请求每次只执行一条数据 SQL。每个数据库分别对 24 个根选择和 7 个关联选择逐一撤权，要求无数据、单个 access denied、零数据 SQL。供应商请求计数覆盖所有拒绝分支。
 
 跨库两份文档从组合网关自省，生产库与仓库依次使用 SQLite 与 PostgreSQL、PostgreSQL 与 MySQL、MySQL 与 SQLite。每组分别撤销七个根字段的权限，核对拒绝服务无数据、错误消息与路径、另一服务全部结果。未测另外三个反向配对。报表夹具使用可区分列和顺序的整数值，覆盖超出页长的数据与租户隔离，不用于证明生产源时间、精度、文本类型或设备接入。
+
+## 外围数据库和服务来源 {#surface-core-tests}
+
+本批核对 other-surface 中 core 的 65 个位置和 tests 的 102 个位置。下表省略 _test.go，psql 和 qcode 位于 core/internal。文件后的括号是位置数。行号沿用冻结上游版本。按原生方言、接口和内部实现排除的部分仍在分母内。项目测试入口说明通用行为的验证范围，不表示执行了对应数据库。
+
+### 远程、文件及网关
+
+| 来源和行号 | 上游预期、项目取舍和依据 |
+| --- | --- |
+| core/fstable_bridge (7) 294、316、338、363、600、616、631 | [file_roots](../../internal/graphjintest/files_test.go) 核对前缀倒序、按键查单条列表、逐行游标两页、UTF-8 文本和 Base64。二进制不能作为正文返回。上游单对象和独立游标根不发布 |
+| tests/fstable_toplevel (5) 59、140、155、169、234 | 同入口核对混合 SQL 与文件根、未知列拒绝及别名。使用宿主文件索引，排除上游存储桥接实现 |
+| core/openapi/text_response (6) 48、103、104、105、190、267 | [TestTextProjection、TestObjectProjection](../../extensions/openapi/projection_test.go) 核对 text/plain、text/html、UTF-8 参数、对象及 binary 拒绝、CSV 排除。190 为构造运行时的配置。文档可声明多种类型，按[固定优先级](../extensions.md#openapi-查询)选一种。上游允许无 Content-Type，项目要求响应匹配声明。按宿主约定禁止重定向，授权和重试由宿主决定 |
+| core/openapi_mutation (11) 49、79、88、104、137、218、258、263、268、273、281 | [外部写入与自省](22-compatibility.md#外部写入与自省)逐项对应授权、只读、重载撤销、完成事件、别名与独占根。TestGraphJinOpenAPIWrites 使用上游规范，未暴露通用 JSON 调用入口 |
+| core/openapi_saas (1) 82 | [TestAccountSources](../../internal/graphjintest/remote_test.go) 读取原文及 Salesforce 规范，账户根按主键返回列表。宿主提供包含原两页数据的完整工单列表及本例可表示的 GraphQL Int，关联后按状态筛选并排序。隐藏关联键，撤权或不可见账户不访问远程。同键两行每来源只请求一次。上游 int64 规范、固定 page[size] 和 links.next 自动续页不在扩展契约内，不计为原端点通过 |
+| tests/openapi_query_regression (3) 129、166、219，tests/openapi (1) 149，tests/openapi_text_response (1) 69，tests/openapi_toplevel (3) 128、230、339，tests/query (2) 1562、1627 | [remote_join](../../internal/graphjintest/remote_test.go) 对照过滤排序分页、关联失配、超时、付款、文本、顶层与别名、混合根和远程加载。超时场景只在 SQLite 经 HTTP 验部分结果，其余九项三库各执行一次 |
+| core/multidb (5) 629、643、672、703、854 | 五项是预期的子查询文本，涉及数字键、字符串键、嵌套投影和默认键。网关按服务组合和批量键执行，排除内部字符串逐字相同。TestJoinedCollection、TestJoinedFilterBatches、TestJoinedAliases 与 TestNestedServiceFailure 检查实际结果、批次、别名与失败路径 |
+| tests/multidb (8) 63、97、130、172、179、323、365、404 | [TestMultiDBDashboard](../../gateway/multidb_test.go) 对照两种单来源读取、缓存隔离、并发两根和三根及分页变量。130 依赖 MongoDB，排除其原生读取。365 的第三库使用 MySQL 验证路由，详见[网关](#网关) |
+| tests/codesql_live (1) 102 | TestLiveCodeIndex 核对文件变更与元数据引用。代码索引属于可选宿主来源 |
+| tests/catalog_control_plane (15) 19、91、125、168、195、225、250、274、302–305、307、315、375 | 19 为目录搜索，250、274、315 为配置预览、应用与修订，见 TestCatalogSearch、TestWorkspaceVersions。302–305 对应重载、变更预览、查询校验和修订提示，项目使用发布流程与文档校验，排除上游专用管理根。307、375 为调用点。91、125、168、195、225 依赖宿主管理脚本的增查执行改删，排除上游工作流运行时，CMS 验证不能证明脚本源码、摘要和执行一致 |
+
+### 其他数据库与模拟器
+
+| 来源和行号 | 排除原因与三库参照 |
+| --- | --- |
+| psql/cassandra_dialect (5) 79、105、133、145、179 | Cassandra 分区访问、CQL 运算符与 ALLOW FILTERING 不适用。三库用 partitions 验证分区限制及授权豁免，关系按 R01 验收 |
+| psql/colref_dialects (2) 55、69，in_variable_dialects (3) 45、46、54，render_scoped (3) 17–19 | MongoDB 同集合与多跳列引用、变量排除集合及并发 BSON 渲染不适用。column_references、range_predicates 对照 SQL 值和拒绝，编译隔离由竞态检查覆盖，未验证 MongoDB 渲染器 |
+| psql/linear (1) 266、mssql_identifier_mapping (1) 45、orderby_agg (3) 132、145、161，tests/mssql_dialect (5) 63、85、108、168、212 | SQL Server 多根更新、表级命名和嵌套聚合排序以及 Oracle 分组 SQL 不适用。TestCompilerProductWrites、TestCompilerIdentifiers、aggregate_forms 和 compiler_pages 核对三库别名、映射、排序与变量上限 |
+| psql/redshift_dialect (8) 15、25、35、50、64、74、86、98，tests/redshift_surface (13) 36、70、123、179、184、245、274、284、313、323、338、374、403 | Redshift 编译、发现、批轮询方言、写入主键限制、有限搜索及 GIS 不适用。项目分别验证订阅帧与游标、显式与生成主键、删除前值、TestMultiColumnSearch 和 points。未承诺上游轮询批次或 Redshift 限制 |
+| tests/redshift_native (6) 33、56、66、85、93、113，tests/redshiftemu/driver (1) 68，tests/databricks_simulator (5) 45、63、76、86、95 | 排除专用模拟驱动及其 SQL 断言。TestCompilerWarehouseReads、aggregate_path、column_references 和 partitions 对应嵌套过滤、分组、列比较和分区。经中间表访问按公开关系名，集合取一条仍返回列表 |
+| qcode/bulk_update (2) 61、64，qcode/qcode (7) 855、897、1292、1333、1369、1411、1447 | 排除 Snowflake 强制 where、自动追加分区过滤与警告。bulk_updates 按主键定位，分区约束缺失时按项目策略拒绝，不能自动改变数据范围 |
+| tests/snowflake_surface (13) 24、42、58、75、96、113、130、147、165、197、202、204、222，tests/snowflakeemu/snowflakeemu (1) 167 | Snowflake 大小写、聚簇元数据和 DuckDB 模拟器不适用。TestCompilerIdentifiers、TestCompilerQCode、TestCompilerWrites 和 documents 验证名称隔离、排序、键写入与条件投影 |
+| tests/clickhouse_harness (18) 250、267、273、276、281、284、302、319、351、398、436、467、514、564、607、655、693、713 | 排除 ClickHouse 的写入与读取驱动。三库对照 TestCompilerProductWrites、compiler_pages、nested_cursors、cursor_under_inserts、windows、aggregate_path 与 aggregate_forms，分别检查持久值、分页、窗口和嵌套聚合 |
+| tests/bigquerylive/serve_live (1) 109 | 上游依赖 BigQuery 在线服务启动及访问真实云库，超出三库矩阵，未执行云端调用 |

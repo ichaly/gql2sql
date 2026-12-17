@@ -547,7 +547,9 @@ query FilterAlerts($severity: String!, $minimum: Int!) {
 
 HTTP 200 的 JSON 响应支持标量、对象及对应数组。嵌套对象和列表按声明的层级选择，字段逐层转为小驼峰，跳过 writeOnly。响应仍按完整 OpenAPI 文档校验。嵌套投影不增加 HTTP 请求。只把直接标量列用于本地筛选、排序和游标，纯嵌套的列表不发布空的 where 与 orderBy。示例见[扩展市场](cms.md#扩展管理)。
 
-路径和查询参数限标量。文本响应（text/plain、text/html）通过 value 字段读取。暂不支持请求体、递归对象、多维数组和 int64 整数。可在 extensions/openapi 目录运行 `go test -race ./...` 验证。
+路径和查询参数限标量。GET 不支持请求体、递归对象、多维数组和 int64 整数。可在 extensions/openapi 目录运行 `go test -race ./...` 验证。
+
+同一 HTTP 200 声明有多种响应时，依次优先选择 application/json、text/plain、text/html 中带 schema 的一种。重复声明同一规范化媒体类型会导致构建失败。请求的 Accept 和响应的 Content-Type 必须对应。文本只接受非 binary 的 string 声明，不设置 Envelope。可以省略字符集，显式声明时仅接受 UTF-8。通过 `value` 字段读取正文，保留空格、换行和 HTML 标记。缺失媒体类型、正文为零字节或 UTF-8 无效时，该字段返回 null，错误路径使用请求别名，失败结果不会缓存。见[文本投影测试](../extensions/openapi/projection_test.go)。
 
 ### 外部列表计数
 

@@ -729,3 +729,112 @@ func TestCompilerManagedCounts(t *testing.T) {
 		}
 	})
 }
+
+// The host supplies a complete, bounded ticket list. The OpenAPI extension
+// filters the list after loading it and never follows provider paging links.
+func TestAccountSources(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "core/openapi_saas_test.go", 1, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		cfg := exampleConfig("saas_")
+		addAgentTables(t, db, &cfg, agentFixture{"accounts", "id INTEGER PRIMARY KEY,tenant VARCHAR(2),salesforce_account_id VARCHAR(12),zendesk_organization_id INTEGER", "(1,'A','001A',52),(2,'B','002B',53),(3,'A','001A',52)", "id"})
+		sales, err := os.ReadFile(filepath.Join(os.Getenv("GRAPHJIN_UPSTREAM"), "examples/saas-openapi/specs/salesforce.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const tickets = `openapi: 3.0.3
+info: {title: Organization tickets, version: '1'}
+paths:
+  /organizations/{organization_id}/tickets:
+    get:
+      operationId: listZendeskOrganizationTickets
+      parameters:
+        - {name: organization_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Both pages of the account fixture
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tickets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: integer}
+                        subject: {type: string}
+                        status: {type: string}
+`
+		var accounts, support atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.RequestURI() {
+			case "/crm/sobjects/Account/001A":
+				accounts.Add(1)
+				fmt.Fprint(w, `{"Id":"001A","Name":"Acme","OwnerId":"005A"}`)
+			case "/support/organizations/52/tickets":
+				support.Add(1)
+				fmt.Fprint(w, `{"tickets":[{"id":15,"status":"closed","subject":"Done"},{"id":16,"status":"open","subject":"Blocked"}]}`)
+			default:
+				t.Errorf("unexpected request %s", r.URL.RequestURI())
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		register := func(doc []byte, base, op, name, column, param, key, envelope string) engine.Extension {
+			src := openapi.Source{Document: doc, BaseURL: srv.URL + base, Transport: srv.Client().Transport,
+				Queries: map[string]openapi.Query{op: {Name: name, Envelope: envelope, Join: &openapi.Join{Table: "saas_accounts", Column: column, Param: param}}},
+				Authorize: func(_ context.Context, id string, args row) (http.Header, error) {
+					if id != op || len(args) != 1 || fmt.Sprint(args[param]) != key {
+						return nil, engine.ErrFieldDenied
+					}
+					return nil, nil
+				}}
+			return src.Register
+		}
+		cfg.Extensions = []engine.Extension{
+			register(sales, "/crm", "getSalesforceAccount", "salesforceAccount", "salesforce_account_id", "recordId", "001A", ""),
+			register([]byte(tickets), "/support", "listZendeskOrganizationTickets", "zendeskTickets", "zendesk_organization_id", "organizationId", "52", "tickets"),
+		}
+		api := exampleEngine(t, db, d, cfg)
+		schema, err := discover(t.Context(), api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := schema.explicit(docs[82], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hidden := range []string{"salesforceAccountId", "zendeskOrganizationId"} {
+			if msg := rejectDocument(t, db, api, "{accounts{"+hidden+"}}"); !strings.Contains(msg, hidden) {
+				t.Fatal(msg)
+			}
+		}
+		checkDenied(t, api, context.WithValue(t.Context(), exampleDenied{}, "accounts"), db, q, nil, 0)
+		if accounts.Load() != 0 || support.Load() != 0 {
+			t.Fatal("lookup before authorization")
+		}
+		for _, tc := range []struct {
+			doc, filter string
+			n           int
+			calls       int32
+		}{
+			{q, " AND id=1", 1, 1},
+			{strings.Replace(q, "id: 1", "id: 2", 1), " AND id=2", 0, 0},
+			{strings.Replace(q, "(id: 1)", "(orderBy:{id:asc})", 1), "", 2, 1},
+		} {
+			accounts.Store(0)
+			support.Store(0)
+			want := compilerRows(t, db)("SELECT id FROM saas_accounts WHERE tenant='A'"+tc.filter+" ORDER BY id", tc.n, "id")
+			for _, item := range want {
+				item["salesforce_account"] = row{"Id": "001A", "Name": "Acme", "OwnerId": "005A"}
+				item["zendesk_tickets"] = []row{{"id": 16, "subject": "Blocked"}}
+			}
+			checkListResult(t, db, api, "account joins", tc.doc, nil, row{"accounts": want})
+			if accounts.Load() != tc.calls || support.Load() != tc.calls {
+				t.Fatal(accounts.Load(), support.Load())
+			}
+		}
+	})
+}
