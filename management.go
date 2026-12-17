@@ -58,28 +58,43 @@ func rootKinds(doc *ast.Document, op *ast.OperationDefinition, match func(string
 // Fields lists the publicly generated business coordinates for schema previews.
 func (my *Engine) Fields() []string {
 	var fields []string
-	for name, t := range my.schema.TypeMap() {
-		if len(name) > 1 && name[:2] == "__" {
-			continue
+	seen := map[gql.Named]bool{}
+	var visit func(gql.Type)
+	visit = func(t gql.Type) {
+		named := gql.GetNamed(t)
+		if seen[named] {
+			return
 		}
-		if obj, ok := t.(*gql.InputObject); ok {
-			for f := range obj.Fields() {
-				fields = append(fields, name+"."+f)
+		seen[named] = true
+		switch obj := named.(type) {
+		case *gql.InputObject:
+			for f, field := range obj.Fields() {
+				fields = append(fields, obj.Name()+"."+f)
+				visit(field.Type)
 			}
-		}
-		if obj, ok := t.(*gql.Object); ok {
-			// Only root operations are reserved. A column may have the same public name.
+		case *gql.Object:
 			root := my.managed && (obj == my.schema.QueryType() || obj == my.schema.MutationType() || obj == my.schema.SubscriptionType())
 			for f, field := range obj.Fields() {
 				if root && ManagementField(f) {
 					continue
 				}
-				coordinate := name + "." + f
+				coordinate := obj.Name() + "." + f
 				fields = append(fields, coordinate)
+				visit(field.Type)
 				for _, arg := range field.Args {
 					fields = append(fields, coordinate+"("+arg.Name()+":)")
+					visit(arg.Type)
 				}
 			}
+		case *gql.Union, *gql.Interface:
+			for _, child := range my.schema.PossibleTypes(obj.(gql.Abstract)) {
+				visit(child)
+			}
+		}
+	}
+	for _, root := range []*gql.Object{my.schema.QueryType(), my.schema.MutationType(), my.schema.SubscriptionType()} {
+		if root != nil {
+			visit(root)
 		}
 	}
 	slices.Sort(fields)

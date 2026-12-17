@@ -3,6 +3,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -116,11 +117,21 @@ func checkBusinessCoordinates(t *testing.T, source *Workspace) {
 	if _, err := db.Exec("INSERT INTO profiles VALUES(1,'local','unchanged')"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec("CREATE TABLE engine_admin_profiles(id INTEGER PRIMARY KEY,label VARCHAR(16))"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DROP TABLE engine_admin_profiles")
+	if _, err := db.Exec("INSERT INTO engine_admin_profiles VALUES(1,'business')"); err != nil {
+		t.Fatal(err)
+	}
 	local.Module = "profiles"
 	if local.File != "" {
 		local.File += ".profiles"
 	}
-	local.Base.Resources = []engine.Resource{{Table: "profiles", Fields: []string{"id", "engine_config", "label"}, Conditional: []string{"engine_config"}}}
+	local.Base.Resources = []engine.Resource{
+		{Table: "profiles", Fields: []string{"id", "engine_config", "label"}, Conditional: []string{"engine_config"}},
+		{Table: "engine_admin_profiles", Fields: []string{"id", "label"}},
+	}
 	w, err := OpenWorkspace(ctx, db, source.store.d, local)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +139,15 @@ func checkBusinessCoordinates(t *testing.T, source *Workspace) {
 	if fields := w.live.Load().fields; slices.Contains(fields, "Query.engineConfig") || slices.Contains(fields, "Mutation.publishEngineConfig") {
 		t.Fatal("management roots included in business coordinates")
 	}
-	const doc = `{exclude:["profiles.engine_config"]}`
+	active := w.live.Load()
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(active.fields, "\x00")+"\x00"))); active.coordinateHash != want {
+		t.Fatal(active.coordinateHash, want)
+	}
+	const doc = `{exclude:["profiles.engine_config","engine_admin_profiles.label"]}`
+	const prefixed = `{engineAdminProfiles(id:1){id label}}`
+	if got, _ := json.Marshal(mustQuery(t, w, prefixed)); string(got) != `{"engineAdminProfiles":[{"id":"1","label":"business"}]}` {
+		t.Fatal(string(got))
+	}
 	const read = `{profiles(id:1){engineConfig label}}`
 	const state = `{engineConfig(module:"profiles"){revision loadedRevision catalogRevision}}`
 	mustQuery(t, w, `mutation{saveEngineConfigDraft(input:{module:"profiles",expectedRevision:"0",document:`+doc+`}){revision}}`)
@@ -147,7 +166,7 @@ func checkBusinessCoordinates(t *testing.T, source *Workspace) {
 		}
 	}
 	preview := mustQuery(t, w, `{previewEngineConfig(input:{module:"profiles",document:`+doc+`}){previewId removed catalogRevision}}`)["previewEngineConfig"].(map[string]any)
-	for _, field := range []string{"Profiles.engineConfig", "Profiles.engineConfig(where:)"} {
+	for _, field := range []string{"Profiles.engineConfig", "Profiles.engineConfig(where:)", "EngineAdminProfiles.label", "EngineAdminProfilesWhere.label"} {
 		if !slices.Contains(preview["removed"].([]any), any(field)) {
 			t.Fatal(field, preview)
 		}
@@ -169,6 +188,12 @@ func checkBusinessCoordinates(t *testing.T, source *Workspace) {
 	}
 	if data, errs := query(t, w, read); data != nil || len(errs) != 1 || !strings.Contains(errs[0]["message"].(string), `Cannot query field "engineConfig"`) {
 		t.Fatal(data, errs)
+	}
+	if data, errs := query(t, w, prefixed); data != nil || len(errs) != 1 || !strings.Contains(errs[0]["message"].(string), `Cannot query field "label"`) {
+		t.Fatal(data, errs)
+	}
+	if fields := w.live.Load().fields; slices.Contains(fields, "EngineAdminState.loadedRevision") || slices.Contains(fields, "EngineAdminDocumentInput.tables") || !slices.Contains(fields, "EngineAdminProfiles.id") {
+		t.Fatal("unexpected business coordinates", fields)
 	}
 	var value, label string
 	if err := db.QueryRow("SELECT engine_config,label FROM profiles WHERE id=1").Scan(&value, &label); err != nil || value != "local" || label != "unchanged" {

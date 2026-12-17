@@ -6,6 +6,8 @@
 
 授权回调中的 `Access.Resource` 仍是宿主资源标识。`Access.PublicName` 是构建时确定的 GraphQL 集合名，包含去前缀和显式命名的结果。响应别名不能影响这两个值。[TestPublicContract](../../naming_test.go) 覆盖同一资源去前缀后名为 orderItems、配置公开名后名为 shopLines 的读写检查。
 
+启用管理模块时只在根操作保留管理字段名。业务列可以叫 `engineConfig`，业务类型可以用 `EngineAdmin` 开头。完整类型名仍须唯一。
+
 数据库保留原名。GraphQL 只公布转换后的名称，不自动转换单复数，不生成下划线别名或 `_by_id` 入口。客户端仍可使用 GraphQL 标准响应别名。
 
 | 对象 | 规则 | 示例 |

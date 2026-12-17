@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -243,10 +242,8 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 	}
 	hash := sha256.New()
 	for _, field := range fields {
-		if !strings.HasPrefix(field, "EngineAdmin") {
-			hash.Write([]byte(field))
-			hash.Write([]byte{0})
-		}
+		hash.Write([]byte(field))
+		hash.Write([]byte{0})
 	}
 	coords := fmt.Sprintf("%x", hash.Sum(nil))
 	hash.Write(data)
@@ -602,7 +599,7 @@ func documentDifference(a, b []engine.RegisteredDocument) []engine.RegisteredDoc
 func difference(a, b []string) []string {
 	var diff []string
 	for _, s := range a {
-		if _, ok := slices.BinarySearch(b, s); !ok && !strings.HasPrefix(s, "EngineAdmin") {
+		if _, ok := slices.BinarySearch(b, s); !ok {
 			diff = append(diff, s)
 		}
 	}

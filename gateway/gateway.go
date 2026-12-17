@@ -173,6 +173,7 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		return nil, errors.New("at least one service required")
 	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: c.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var managed map[string]bool
 	var sources []*graphql.RemoteSchema
 	services := map[string]*backend{}
 	roots := map[string]string{}
@@ -189,14 +190,19 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", svc.Name, err)
 		}
+		private := managementTypes(schema)
 		if schema.Subscription != nil {
 			delete(schema.Types, schema.Subscription.Name)
 			schema.Subscription = nil
 		}
-		if svc.Name != c.management {
-			for name := range schema.Types {
-				if strings.HasPrefix(name, "EngineAdmin") {
+		if svc.Name == c.management {
+			managed = private
+		} else {
+			for name, hidden := range private {
+				if hidden {
 					delete(schema.Types, name)
+					delete(schema.PossibleTypes, name)
+					delete(schema.Implements, name)
 				}
 			}
 		}
@@ -260,9 +266,9 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		return handler, nil
 	}
 	coords := map[string]bool{}
-	for _, b := range services {
+	for service, b := range services {
 		for n, t := range b.schema.Types {
-			if strings.HasPrefix(n, "__") || strings.HasPrefix(n, "EngineAdmin") {
+			if strings.HasPrefix(n, "__") || service == c.management && managed[n] {
 				continue
 			}
 			root := t == b.schema.Query || t == b.schema.Mutation
@@ -286,3 +292,56 @@ type composed struct {
 }
 
 func (my *composed) Fields() []string { return slices.Clone(my.coords) }
+
+// A type belongs exclusively to management only if no business field references it.
+func managementTypes(s *ast.Schema) map[string]bool {
+	private := map[string]bool{}
+	var visit func(string, bool)
+	field := func(f *ast.FieldDefinition, managed bool) {
+		visit(f.Type.Name(), managed)
+		for _, a := range f.Arguments {
+			visit(a.Type.Name(), managed)
+		}
+	}
+	visit = func(name string, managed bool) {
+		t := s.Types[name]
+		if t == nil || t == s.Query || t == s.Mutation || t == s.Subscription || strings.HasPrefix(name, "__") {
+			return
+		}
+		// Shared types and their dependencies stay public regardless of traversal order.
+		if prev, ok := private[name]; ok && (!prev || managed) {
+			return
+		}
+		private[name] = managed
+		for _, f := range t.Fields {
+			field(f, managed)
+		}
+		for _, child := range s.PossibleTypes[name] {
+			visit(child.Name, managed)
+		}
+		for _, iface := range t.Interfaces {
+			visit(iface, managed)
+		}
+	}
+	for _, managed := range []bool{true, false} {
+		for _, root := range []*ast.Definition{s.Query, s.Mutation, s.Subscription} {
+			if root == nil {
+				continue
+			}
+			for _, f := range root.Fields {
+				if engine.ManagementField(f.Name) == managed {
+					field(f, managed)
+				}
+			}
+		}
+		if len(private) == 0 {
+			return nil
+		}
+	}
+	for _, d := range s.Directives {
+		for _, a := range d.Arguments {
+			visit(a.Type.Name(), false)
+		}
+	}
+	return private
+}

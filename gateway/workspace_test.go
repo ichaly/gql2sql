@@ -15,6 +15,7 @@ import (
 	"gitee.com/ichaly/gql2sql/admin"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/gateway"
+	gql "github.com/gql-go/graphql"
 )
 
 func TestWorkspaceComposition(t *testing.T) {
@@ -35,7 +36,11 @@ func TestWorkspaceComposition(t *testing.T) {
 	if _, err := customers.Exec("ALTER TABLE customers ADD COLUMN order_id INTEGER; INSERT INTO customers VALUES (1,10),(2,10),(3,20); ALTER TABLE customers ADD COLUMN engine_config TEXT DEFAULT 'local'"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := customers.Exec("CREATE TABLE engine_admin_notes(id INTEGER PRIMARY KEY,label TEXT); INSERT INTO engine_admin_notes VALUES(1,'entry')"); err != nil {
+		t.Fatal(err)
+	}
 	crm := cfg
+	crm.Management = &engine.Management{Queries: gql.Fields{"schemaSnapshot": {Type: gql.NewObject(gql.ObjectConfig{Name: "RemoteSnapshot", Fields: gql.Fields{"version": {Type: gql.String}}})}}}
 	crm.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "customers", Search: engine.Search{Columns: []string{"id"}, CrossField: true}}}}
 	remote, err := engine.New(ctx, customers, sqlite.Dialect{}, crm)
 	if err != nil {
@@ -108,14 +113,25 @@ func TestWorkspaceComposition(t *testing.T) {
 	if err := json.Unmarshal([]byte(preview), &reviewed); err != nil || reviewed.Data.PreviewEngineConfig.PreviewID == "" {
 		t.Fatal(err, preview)
 	}
-	for _, coord := range []string{"Query.customers(search:)", "Orders.recipients(search:)", "Customers.engineConfig"} {
+	if strings.Contains(preview, "RemoteSnapshot.version") {
+		t.Fatal(preview)
+	}
+	for _, coord := range []string{"Query.customers(search:)", "Orders.recipients(search:)", "Customers.engineConfig", "Query.engineAdminNotes", "EngineAdminNotes.label", "EngineAdminNotesWhere.label"} {
 		if !slices.Contains(reviewed.Data.PreviewEngineConfig.Added, coord) {
 			t.Fatal(coord, preview)
 		}
 	}
 	execute(`mutation{publishEngineConfig(input:{module:"orders",expectedRevision:"1",sourceRevision:"1",previewId:"`+reviewed.Data.PreviewEngineConfig.PreviewID+`"}){revision}}`, true)
 	sources("2", "orders", "crm")
-	execute(`{customers{countRows} orders{countRows} engineConfig(module:"orders"){loadedRevision}}`, true)
+	if got := execute(`{private:__type(name:"RemoteSnapshot"){name} business:__type(name:"EngineAdminNotes"){name}}`, true); !strings.Contains(got, `"private":null`) || !strings.Contains(got, `"business":{"name":"EngineAdminNotes"}`) {
+		t.Fatal(got)
+	}
+	if got := execute(`{engineAdminNotes(id:1){id label}}`, true); !strings.Contains(got, `"engineAdminNotes":[{"id":"1","label":"entry"}]`) {
+		t.Fatal(got)
+	}
+	if got := execute(`{customers{countRows} orders{countRows} engineConfig(module:"orders"){loadedRevision}}`, true); !strings.Contains(got, `"customers":[{"countRows":"3"}]`) || !strings.Contains(got, `"orders":[{"countRows":"2"}]`) || !strings.Contains(got, `"engineConfig":{"loadedRevision":"2"}`) {
+		t.Fatal(got)
+	}
 	if got := execute(`{orders(orderBy:{id:asc}){recipients(search:"2"){id}}}`, true); !strings.Contains(got, `"recipients":[{"id":"2"}]`) || !strings.Contains(got, `"recipients":[]`) {
 		t.Fatal(got)
 	}

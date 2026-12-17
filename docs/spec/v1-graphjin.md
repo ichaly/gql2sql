@@ -349,3 +349,18 @@ coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别�
 | tests/snowflake_surface (13) 24、42、58、75、96、113、130、147、165、197、202、204、222，tests/snowflakeemu/snowflakeemu (1) 167 | Snowflake 大小写、聚簇元数据和 DuckDB 模拟器不适用。TestCompilerIdentifiers、TestCompilerQCode、TestCompilerWrites 和 documents 验证名称隔离、排序、键写入与条件投影 |
 | tests/clickhouse_harness (18) 250、267、273、276、281、284、302、319、351、398、436、467、514、564、607、655、693、713 | 排除 ClickHouse 的写入与读取驱动。三库对照 TestCompilerProductWrites、compiler_pages、nested_cursors、cursor_under_inserts、windows、aggregate_path 与 aggregate_forms，分别检查持久值、分页、窗口和嵌套聚合 |
 | tests/bigquerylive/serve_live (1) 109 | 上游依赖 BigQuery 在线服务启动及访问真实云库，超出三库矩阵，未执行云端调用 |
+
+## 服务控制面 {#surface-control}
+
+固定上游 serv/control_plane_graphql_test.go 有 92 个 other-surface 位置。以下 62 个单列位置和[原有 15 组双列位置](#control-pairs)合并计数。后者只核对一次行为。控制台是可选模块，管理操作单独授权。保留上游行号以区分服务专用断言和引擎契约。
+
+| 行号 | 上游行为 | 项目契约与证据 |
+|---|---|---|
+| 25、66、73、118 | 搜索物理表，写入片段文件，列出片段与来源 | TestCatalogSearch、TestCatalogPage、TestCatalogProjection 核对目录。documentPublication 和 TestWorkspaceComposition 核对已登记文档及已加载来源。文件布局、独立片段行、搜索评分属于上游目录 |
+| 323、370、404、447、469、498、545、561 | 工作流创建、更新、读取、执行、回查、删除与按更新时间排序 | 脚本存储、执行日志和更新时间由宿主管理。通用写入及排序沿用 compiler-writes 和 compiler-predicates 的三库证据，未实现上游工作流表 |
+| 607 | 并列读取业务和系统根 | TestWorkspaceComposition 严格核对两个来源各一个聚合行和本地配置修订。管理突变与业务写入混用必须失败，直接查库确认原行仍在 |
+| 622、917、1763–1769、1771、1781、1788、1942–1945、1947 | 禁止写目录和扫描结果，移除旧目录、配置及重载入口 | 只发布明确定义的管理根，不提供这些系统表或旧别名。businessCoordinates 检查未声明输入和已移除列在标准校验时报错。远程管理根及专属类型不进入组合业务接口 |
+| 669、740、838、1313、1358、1394、1400 | 扫描报告、身份策略详情及运行时能力提示 | 属于上游运行环境和配置检查器。项目只暴露已构建的字段、来源及修订，不能用自省代替访问授权或宣称提供扫描报告 |
+| 991、1026、1054、1073、1099、1113、1114、1116、1126、1142、1160、1179、1206、1227、1245、1290、1303 | 角色默认过滤、匿名及自定义角色的系统根可见性、运行时开关 | 角色模板与运行时报告排除。TestWorkspaceVersions 用宿主 Identify 逐请求鉴权，拒绝发布后修订不变。TestWorkspaceComposition 区分主模块与远端，未授权的管理接口不由远端补入 |
+| 1672、1686、1704、1717、1731 | 只读及执行权限矩阵、缺失脚本、拒绝改写执行记录 | 无通用脚本执行表。宿主自行定义执行权限及错误语义，不将执行请求当成普通 CRUD。项目发布权限验证不能替代脚本验收 |
+| 1800、2267、2377 | 当前配置、过期预览修订和目录修订 | TestWorkspaceVersions 的 publicationGuards、businessCoordinates 和 documentPublication 分别验证并发修订、预览与生效目录。预览绑定配置及目录，发布另校验草稿和当前版本，未采用上游补丁协议 |
