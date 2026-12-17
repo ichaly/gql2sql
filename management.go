@@ -1,27 +1,30 @@
 package gql2sql
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 
 	gql "github.com/gql-go/graphql"
 	"github.com/gql-go/graphql/language/ast"
-	"github.com/gql-go/graphql/language/parser"
+	"github.com/gql-go/graphql/language/printer"
 )
 
 // Management provides optional, independently authorized configuration operations.
-type Management struct{ Queries, Mutations gql.Fields }
+type Management struct{ Queries, Mutations, Subscriptions gql.Fields }
 
 func ManagementField(name string) bool {
 	switch name {
-	case "engineConfig", "engineCatalog", "engineConfigHistory", "previewEngineConfig", "saveEngineConfigDraft", "publishEngineConfig", "restoreEngineConfig":
+	case "schemaSnapshot", "schemaDiff", "schemaApply", "engineConfig", "engineCatalog", "engineNamespace", "engineConfigHistory", "engineConfigEvents", "previewEngineConfig", "saveEngineConfigDraft", "publishEngineConfig", "restoreEngineConfig":
 		return true
 	}
 	return false
 }
 
 // rootKinds follows fragments and uses field names rather than response aliases.
-func rootKinds(doc *ast.Document, op *ast.OperationDefinition) (admin, business int) {
+func rootKinds(doc *ast.Document, op *ast.OperationDefinition, match func(string) bool) (matched, other int) {
 	fragments := map[string]*ast.SelectionSet{}
 	for _, def := range doc.Definitions {
 		if f, ok := def.(*ast.FragmentDefinition); ok {
@@ -36,10 +39,10 @@ func rootKinds(doc *ast.Document, op *ast.OperationDefinition) (admin, business 
 		for _, s := range set.Selections {
 			switch n := s.(type) {
 			case *ast.Field:
-				if ManagementField(n.Name.Value) {
-					admin++
+				if match(n.Name.Value) {
+					matched++
 				} else {
-					business++
+					other++
 				}
 			case *ast.FragmentSpread:
 				visit(fragments[n.Name.Value])
@@ -65,9 +68,14 @@ func (my *Engine) Fields() []string {
 			}
 		}
 		if obj, ok := t.(*gql.Object); ok {
-			for f := range obj.Fields() {
-				if !ManagementField(f) {
-					fields = append(fields, name+"."+f)
+			for f, field := range obj.Fields() {
+				if ManagementField(f) {
+					continue
+				}
+				coordinate := name + "." + f
+				fields = append(fields, coordinate)
+				for _, arg := range field.Args {
+					fields = append(fields, coordinate+"("+arg.Name()+":)")
 				}
 			}
 		}
@@ -91,25 +99,82 @@ func (my *Engine) PublicResources() []PublicResource {
 	return out
 }
 
-// CheckManagementMutations also guards distributed plans before they can split a mixed operation.
-func CheckManagementMutations(query string) error {
-	if err := checkTokens(query); err != nil {
-		return err
+// RegisteredDocument describes a complete allowlisted document, without its
+// literal values. Its hash covers the exact source, including whitespace.
+type RegisteredDocument struct {
+	SourceHash string
+	Operations []RegisteredOperation
+	Fragments  []RegisteredFragment
+}
+
+type RegisteredOperation struct {
+	Name, Operation string
+	Variables       []string
+}
+
+type RegisteredFragment struct {
+	Name, TypeCondition string
+}
+
+// RegisteredDocuments is for trusted management clients. Runtime persisted
+// queries and unregistered operations are never included.
+func (my *Engine) RegisteredDocuments() ([]RegisteredDocument, error) {
+	docs := make([]RegisteredDocument, 0, len(my.documents))
+	for _, source := range slices.Sorted(maps.Keys(my.documents)) {
+		parsed, errs := my.prepare(source)
+		if len(errs) != 0 {
+			return nil, errors.New("invalid registered document")
+		}
+		doc := RegisteredDocument{SourceHash: fmt.Sprintf("%x", sha256.Sum256([]byte(source)))}
+		for _, def := range parsed.Definitions {
+			switch node := def.(type) {
+			case *ast.OperationDefinition:
+				op := RegisteredOperation{Operation: node.Operation}
+				if node.Name != nil {
+					op.Name = node.Name.Value
+				}
+				for _, v := range node.VariableDefinitions {
+					op.Variables = append(op.Variables, fmt.Sprintf("$%s: %s", v.Variable.Name.Value, printer.Print(v.Type)))
+				}
+				doc.Operations = append(doc.Operations, op)
+			case *ast.FragmentDefinition:
+				doc.Fragments = append(doc.Fragments, RegisteredFragment{node.Name.Value, node.TypeCondition.Name.Value})
+			}
+		}
+		docs = append(docs, doc)
 	}
-	doc, err := parser.Parse(parser.ParseParams{Source: query})
+	return docs, nil
+}
+
+// CheckMutationRoots checks distributed plans before they can split a mixed operation.
+func CheckMutationRoots(query string, managed bool, external map[string]bool) error {
+	doc, err := parseDocument(query)
 	if err != nil {
-		return err
-	}
-	if err = budget(doc); err != nil {
 		return err
 	}
 	for _, def := range doc.Definitions {
 		if op, ok := def.(*ast.OperationDefinition); ok && op.Operation == ast.OperationTypeMutation {
-			n, b := rootKinds(doc, op)
-			if n > 0 && (n != 1 || b != 0) {
-				return errors.New("configuration mutation must execute alone")
+			if managed {
+				n, b := rootKinds(doc, op, ManagementField)
+				if n > 0 && (n != 1 || b != 0) {
+					return errors.New("configuration mutation must execute alone")
+				}
+			}
+			if _, err := checkExternal(doc, op, external, true); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+func checkExternal(doc *ast.Document, op *ast.OperationDefinition, external map[string]bool, pooled bool) (bool, error) {
+	if len(external) == 0 || op.Operation != ast.OperationTypeMutation {
+		return false, nil
+	}
+	n, others := rootKinds(doc, op, func(name string) bool { return external[name] })
+	if n > 0 && (n != 1 || others != 0 || !pooled) {
+		return false, errors.New("external mutation must execute alone outside SQL transactions")
+	}
+	return n == 1, nil
 }

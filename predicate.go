@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"gitee.com/ichaly/gql2sql/catalog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
+	"gitee.com/ichaly/gql2sql/catalog"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -18,34 +19,51 @@ type comparison struct {
 	name, sql, description string
 }
 
-var comparisons = []comparison{
+// Shared by all schemas. Clip before a caller can append dialect operators.
+var equalityOps = []comparison{
 	{"eq", "=", "等于给定值，null 匹配 SQL NULL。"},
 	{"neq", "<>", "不等于给定值，null 匹配非空列。"},
+}
+var inequalityOps = []comparison{
 	{"gt", ">", "大于给定值。"},
 	{"gte", ">=", "大于或等于给定值。"},
 	{"lt", "<", "小于给定值。"},
 	{"lte", "<=", "小于或等于给定值。"},
+}
+var orderedOps = slices.Concat(equalityOps, inequalityOps)
+var listOps = []comparison{
 	{"in", "IN", "匹配集合中的任意值。空集合不匹配任何行。"},
 	{"notIn", "NOT IN", "排除集合中的值。空集合不排除任何行。"},
+}
+var nullOps = []comparison{
 	{"isNull", "IS NULL", "true 匹配空值，false 匹配非空值。"},
+}
+var externalOps = slices.Concat(equalityOps, nullOps)
+var booleanOps = slices.Concat(equalityOps, listOps, nullOps)
+var scalarOps = slices.Concat(orderedOps, listOps, nullOps)
+var patternOps = []comparison{
 	{"contains", "LIKE", "匹配文字子串，百分号和下划线也按字面值处理。"},
+	{"startsWith", "LIKE", "匹配字面前缀，百分号和下划线没有通配含义。"},
+	{"endsWith", "LIKE", "匹配字面后缀，百分号和下划线没有通配含义。"},
+	{"iContains", "LIKE", "两端转小写后匹配字面子串。"},
+	{"iStartsWith", "LIKE", "两端转小写后匹配字面前缀。"},
+	{"iEndsWith", "LIKE", "两端转小写后匹配字面后缀。"},
+	{"iLike", "LIKE", "转为小写后按 LIKE 模式匹配，大小写转换遵循数据库规则。"},
 	{"like", "LIKE", "使用 SQL LIKE 模式匹配，% 表示任意长度，_ 表示一个字符。"},
 }
+var textOps = slices.Concat(scalarOps, patternOps)
 
 func columnComparisons(t *gql.Scalar, text bool) []comparison {
-	ops := slices.DeleteFunc(slices.Clone(comparisons), func(op comparison) bool {
-		if t == jsonColumn {
-			return op.name != "isNull"
-		}
-		switch op.name {
-		case "like", "contains":
-			return !text
-		case "gt", "gte", "lt", "lte":
-			return t == gql.Boolean
-		}
-		return false
-	})
-	return ops
+	switch {
+	case t == jsonColumn:
+		return slices.Clip(nullOps)
+	case t == gql.Boolean:
+		return slices.Clip(booleanOps)
+	case text:
+		return slices.Clip(textOps)
+	default:
+		return slices.Clip(scalarOps)
+	}
 }
 
 func comparisonInput(name string, t *gql.Scalar, ops []comparison, fields gql.InputObjectConfigFieldMap) *gql.InputObject {
@@ -55,7 +73,7 @@ func comparisonInput(name string, t *gql.Scalar, ops []comparison, fields gql.In
 	for _, op := range ops {
 		var input gql.Input = t
 		switch op.sql {
-		case "IN", "NOT IN", "OVERLAPS":
+		case "IN", "NOT IN", "OVERLAPS", "CONTAINS":
 			input = gql.NewList(required(t))
 		case "IS NULL":
 			input = gql.Boolean
@@ -72,7 +90,30 @@ func comparisonInput(name string, t *gql.Scalar, ops []comparison, fields gql.In
 	return result
 }
 
-func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias string, input map[string]any, used map[string]bool, depth int) (string, error) {
+func (my tableRelation) filterKeys(name string, parent, target map[string]bool) {
+	parent[name] = true
+	if my.target.embedded != nil {
+		parent[my.target.embedded.column] = true
+	}
+	for _, key := range my.keys {
+		parent[key.parent] = true
+		target[key.child] = true
+	}
+}
+
+func (my *tableCompiler) filterGrant(ctx context.Context, rel tableRelation, used map[string]bool, where map[string]any, grants *cursorGrants) (Grant, error) {
+	filters := slices.Sorted(maps.Keys(used))
+	g, err := my.engine.authorize(ctx, rel.target.model, Access{Action: "list", Fields: filters, Filters: filters})
+	if err == nil && rel.walk == nil {
+		err = rel.checkPartition(g, where)
+	}
+	if err == nil {
+		grants.add(g)
+	}
+	return g, err
+}
+
+func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias string, input map[string]any, used map[string]bool, depth int, grants *cursorGrants) (string, error) {
 	if depth > 24 {
 		return "", errors.New("filter nesting exceeds 24")
 	}
@@ -80,17 +121,38 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 	for _, field := range slices.Sorted(maps.Keys(input)) {
 		value := input[field]
 		switch field {
+		case "compare":
+			term, err := my.compareColumns(ctx, t, alias, value, used, depth, grants)
+			if err != nil {
+				return "", err
+			}
+			terms = append(terms, term)
 		case "and", "or", "not":
+			if field == "or" && depth < 24 {
+				if set := my.keySet(t, alias, value, used, depth+1); set != "" {
+					terms = append(terms, set)
+					continue
+				}
+			}
 			term, err := booleanPredicate(field, value, func(child map[string]any) (string, error) {
-				return my.predicate(ctx, t, alias, child, used, depth+1)
+				return my.predicate(ctx, t, alias, child, used, depth+1, grants)
 			})
 			if err != nil {
 				return "", err
 			}
 			terms = append(terms, term)
 		default:
-			if field == "inside" && t.model.inside != nil {
-				term, err := my.inside(t, alias, value)
+			if t.model.polygon != nil && polygonInputs[field].op != "" {
+				term, err := my.polygonFilter(t, alias, polygonInputs[field], value)
+				if err != nil {
+					return "", err
+				}
+				used[t.model.Polygon] = true
+				terms = append(terms, term)
+				continue
+			}
+			if t.model.points != nil && pointInputs[field].fields != nil {
+				term, err := my.pointFilter(t, alias, field, value)
 				if err != nil {
 					return "", err
 				}
@@ -98,34 +160,70 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 				terms = append(terms, term)
 				continue
 			}
-			if rel, exists := t.relations[field]; exists {
+			rel, exists := t.relations[field]
+			u, poly := t.unions[field]
+			if exists || poly {
 				obj, _ := value.(map[string]any)
-				used[field] = true
+				var tag string
+				var walk map[string]any
+				if rel.walk != nil {
+					walk = obj
+					obj, _ = walk["where"].(map[string]any)
+					if len(obj) == 0 {
+						return "", errors.New("walk requires a non-empty where")
+					}
+				}
+				if poly {
+					if len(obj) != 1 {
+						return "", fmt.Errorf("%s requires exactly one target", field)
+					}
+					if err := my.countBranches(1); err != nil {
+						return "", err
+					}
+					for name, condition := range obj {
+						rel, tag = u.filterBranch(name, used)
+						obj, _ = condition.(map[string]any)
+					}
+					if tag == "" || len(obj) == 0 {
+						return "", fmt.Errorf("invalid target filter on %s", field)
+					}
+				}
 				targetUsed := map[string]bool{}
-				for _, key := range rel.keys {
-					used[key.parent] = true
-					targetUsed[key.child] = true
-				}
+				rel.filterKeys(field, used, targetUsed)
 				child := fmt.Sprintf("_f%d", depth)
-				link, err := my.join(ctx, rel, alias, child)
+				condition, err := my.predicate(ctx, rel.target, child, obj, targetUsed, depth+1, grants)
 				if err != nil {
 					return "", err
 				}
-
-				condition, err := my.predicate(ctx, rel.target, child, obj, targetUsed, depth+1)
+				grant, err := my.filterGrant(ctx, rel, targetUsed, obj, grants)
 				if err != nil {
 					return "", err
 				}
-				filters := slices.Sorted(maps.Keys(targetUsed))
-				grant, err := my.engine.authorize(ctx, rel.target.model, Access{Action: "list", Fields: filters, Filters: filters})
+				if rel.walk != nil {
+					path, err := my.walk(t, walk, alias, child, condition, grant)
+					if err != nil {
+						return "", err
+					}
+					terms = append(terms, path)
+					continue
+				}
+				link, err := my.join(ctx, rel, alias, child, grants)
 				if err != nil {
 					return "", err
 				}
-				if err := rel.checkPartition(grant, obj); err != nil {
-					return "", err
+				if poly {
+					// Keep the discriminator inside EXISTS so NOT also matches null references.
+					link += " AND " + my.discriminator(alias, u.kind) + "=" + my.bind(tag)
 				}
-				conditions := append([]string{link, condition}, my.scope(child, grant)...)
-				terms = append(terms, "EXISTS (SELECT 1 FROM "+catalog.TableSQL(my.dialect, rel.target.model.Table)+" "+child+" WHERE "+strings.Join(conditions, " AND ")+")")
+				conditions := append([]string{condition, link}, my.scope(child, grant)...)
+				query := "SELECT 1 FROM " + rel.target.source(my.dialect, alias) + " " + child + " WHERE " + strings.Join(conditions, " AND ")
+				// MySQL 8.4 can decorrelate JSON_TABLE under EXISTS and drop
+				// matches. Keep the array expansion local to this parent.
+				if rel.target.embedded != nil {
+					terms = append(terms, "("+query+" LIMIT 1) IS NOT NULL")
+				} else {
+					terms = append(terms, "EXISTS ("+query+")")
+				}
 				continue
 			}
 			field = t.column(field)
@@ -161,6 +259,179 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 		return "", errors.New("where requires at least one condition")
 	}
 	return "(" + strings.Join(terms, " AND ") + ")", nil
+}
+
+// Collapse a batch of exact key + snapshot comparisons into a row IN list.
+// Keep the original predicate for NULL (IS NULL), mixed shapes and custom
+// operators. Do not publish arguments or permission fields until all rows fit.
+func (my *tableCompiler) keySet(t *tableSchema, alias string, value any, used map[string]bool, depth int) string {
+	rows, _ := value.([]any)
+	if len(rows) < 2 || len(rows) > 200 || t.model.key == "" {
+		return ""
+	}
+	first, _ := rows[0].(map[string]any)
+	key := t.names[t.model.key]
+	if first[key] == nil {
+		return ""
+	}
+	names := slices.Sorted(maps.Keys(first))
+	i, _ := slices.BinarySearch(names, key)
+	names[0], names[i] = names[i], names[0]
+	columns := make([]string, 0, len(names))
+	// A JSON column adds one comparison per member. Match the exact member
+	// set on every row, including its size, so no extra condition is lost.
+	var members [][]string
+	for i, name := range names {
+		col := t.physical[name]
+		if obj, ok := t.objects[col]; ok {
+			fields, _ := first[name].(map[string]any)
+			if len(fields) == 0 || depth >= 24 {
+				return ""
+			}
+			if members == nil {
+				members = make([][]string, len(names))
+			}
+			members[i] = slices.Sorted(maps.Keys(fields))
+			for _, member := range members[i] {
+				if obj.keys[member] == "" {
+					return ""
+				}
+				columns = append(columns, t.value(my.dialect, alias, t.physical[member]))
+			}
+			continue
+		}
+		if col == "" || t.model.TextInputs[col].Key != nil || t.model.Arrays[col].Type != nil || !slices.ContainsFunc(t.comparisons[col], func(op comparison) bool { return op.name == "eq" && op.sql == "=" }) {
+			return ""
+		}
+		columns = append(columns, t.value(my.dialect, alias, col))
+	}
+	width := len(columns)
+	if members != nil {
+		if d, ok := my.dialect.(interface{ NeedsJSONKeyRange() bool }); ok && d.NeedsJSONKeyRange() {
+			width++ // Reserve the extra key list without copying the bound tuples.
+		}
+	}
+	args := slices.Grow(my.args, width*len(rows))
+	for _, item := range rows {
+		row, _ := item.(map[string]any)
+		if len(row) != len(names) {
+			return ""
+		}
+		for i, name := range names {
+			if members != nil && members[i] != nil {
+				keys := members[i]
+				fields, _ := row[name].(map[string]any)
+				if len(fields) != len(keys) {
+					return ""
+				}
+				for _, key := range keys {
+					v := equalValue(fields[key])
+					if v == nil {
+						return ""
+					}
+					args = append(args, v)
+				}
+			} else {
+				v := equalValue(row[name])
+				if v == nil {
+					return ""
+				}
+				args = append(args, v)
+			}
+		}
+	}
+	for _, name := range names {
+		used[t.physical[name]] = true
+	}
+	for _, keys := range members {
+		for _, key := range keys {
+			used[t.physical[key]] = true
+		}
+	}
+	offset := len(my.args)
+	my.args = args
+	if len(names) == 1 {
+		return columns[0] + " IN " + catalog.BindRows(my.dialect, 1, len(rows), offset)
+	}
+	if sameSnapshot(args[offset:], len(columns)) {
+		// Rotate the first key past the shared values, then compact keys in place.
+		first := args[offset]
+		copy(args[offset:], args[offset+1:offset+len(columns)])
+		start := offset + len(columns) - 1
+		my.args = append(args[:start], first)
+		for i := offset + len(columns); i < len(args); i += len(columns) {
+			my.args = append(my.args, args[i])
+		}
+		keys := catalog.BindRows(my.dialect, 1, len(rows), start)
+		var sql strings.Builder
+		size := len(keys) + 8
+		for _, col := range columns {
+			size += len(col) + 12
+		}
+		sql.Grow(size)
+		sql.WriteByte('(')
+		for i, col := range columns[1:] {
+			sql.WriteString(col)
+			sql.WriteByte('=')
+			sql.WriteString(my.dialect.Bind(offset + i + 1))
+			sql.WriteString(" AND ")
+		}
+		sql.WriteString(columns[0])
+		sql.WriteString(" IN ")
+		sql.WriteString(keys)
+		sql.WriteByte(')')
+		return sql.String()
+	}
+	set := "(" + strings.Join(columns, ",") + ") IN (" + catalog.BindRows(my.dialect, len(rows), len(columns), offset) + ")"
+	if width > len(columns) {
+		start := len(my.args)
+		for i := offset; i < start; i += len(columns) {
+			my.args = append(my.args, my.args[i])
+		}
+		set = "(" + set + " AND " + columns[0] + " IN " + catalog.BindRows(my.dialect, 1, len(rows), start) + ")"
+	}
+	return set
+}
+
+// Rows are key first, followed by non-null equality arguments in field order.
+func sameSnapshot(args []any, width int) bool {
+	for row := range slices.Chunk(args[width:], width) {
+		if !slices.EqualFunc(args[1:width], row[1:], reflect.DeepEqual) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalValue(value any) any {
+	test, _ := value.(map[string]any)
+	if len(test) != 1 {
+		return nil
+	}
+	return test["eq"]
+}
+
+var escapeLike = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
+func (my *statement) textMatch(column, op, value string) string {
+	escape := ""
+	if op != "like" && op != "iLike" {
+		value = escapeLike.Replace(value)
+		escape = " ESCAPE '!'"
+		switch op {
+		case "startsWith", "iStartsWith":
+			value += "%"
+		case "endsWith", "iEndsWith":
+			value = "%" + value
+		default:
+			value = "%" + value + "%"
+		}
+	}
+	arg := my.bind(value)
+	if strings.HasPrefix(op, "i") {
+		return "LOWER(" + column + ") LIKE LOWER(" + arg + ")" + escape
+	}
+	return column + " LIKE " + arg + escape
 }
 
 func (my *tableCompiler) columnPredicate(column string, ops []comparison, filters map[string]any, depth int, member func(string, any, int) (string, error)) (string, error) {
@@ -202,12 +473,18 @@ func (my *tableCompiler) columnPredicate(column string, ops []comparison, filter
 		if i == -1 || filters[key] == nil {
 			return "", fmt.Errorf("invalid comparison %s.%s", column, key)
 		}
+		if ops[i].sql == "LIKE" {
+			terms = append(terms, my.textMatch(column, key, filters[key].(string)))
+			continue
+		}
 		expr := column
 		switch key {
+		case "regex", "iRegex":
+			expr = my.dialect.(catalog.Regexp).Regexp(column, my.bind(filters[key]), key == "iRegex")
+		case "containsAll", "containedIn":
+			expr = my.dialect.(catalog.Arrays).ArrayContains(column, my.bindArray(filters[key]), key == "containedIn")
 		case "overlaps":
 			expr = my.dialect.(catalog.Arrays).ArrayOverlap(column, my.bindArray(filters[key]))
-		case "contains":
-			expr += " LIKE " + my.bind("%"+strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(filters[key].(string))+"%") + " ESCAPE '!'"
 		case "isNull":
 			if filters[key] == true {
 				expr += " IS NULL"
@@ -225,11 +502,7 @@ func (my *tableCompiler) columnPredicate(column string, ops []comparison, filter
 					expr = "1=1"
 				}
 			} else {
-				params := make([]string, len(items))
-				for j, item := range items {
-					params[j] = my.bind(item)
-				}
-				expr += " " + ops[i].sql + " (" + strings.Join(params, ",") + ")"
+				expr += " " + ops[i].sql + " " + bindList(&my.statement, items)
 			}
 		default:
 			expr += " " + ops[i].sql + " " + my.bind(filters[key])

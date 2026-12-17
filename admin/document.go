@@ -26,18 +26,20 @@ type LocalJoin struct {
 	Table  string `json:"table"`
 }
 type Resource struct {
-	Table      string        `json:"table"`
-	Name       string        `json:"name,omitempty"`
-	Tenant     string        `json:"tenant,omitempty"`
-	Fields     []string      `json:"fields"`
-	Writable   []string      `json:"writable"`
-	Operations []string      `json:"operations"`
-	Groups     []string      `json:"groups"`
-	Sums       []string      `json:"sums"`
-	Joins      []LocalJoin   `json:"joins,omitempty"`
-	Relations  []NamedColumn `json:"relations,omitempty"`
-	References []NamedColumn `json:"references,omitempty"`
-	Loaders    []string      `json:"loaders,omitempty"`
+	Table       string        `json:"table"`
+	Name        string        `json:"name,omitempty"`
+	Tenant      string        `json:"tenant,omitempty"`
+	Fields      []string      `json:"fields"`
+	Conditional []string      `json:"conditional"`
+	Search      []string      `json:"search"`
+	Writable    []string      `json:"writable"`
+	Operations  []string      `json:"operations"`
+	Groups      []string      `json:"groups"`
+	Sums        []string      `json:"sums"`
+	Joins       []LocalJoin   `json:"joins,omitempty"`
+	Relations   []NamedColumn `json:"relations,omitempty"`
+	References  []NamedColumn `json:"references,omitempty"`
+	Loaders     []string      `json:"loaders,omitempty"`
 }
 type Link struct {
 	From string `json:"from"`
@@ -48,6 +50,7 @@ type Gateway struct {
 	Relations []Link   `json:"relations,omitempty"`
 }
 type Document struct {
+	ReadOnly  bool          `json:"readOnly,omitempty"`
 	Tables    []string      `json:"tables"`
 	ErrorSink string        `json:"errorSink,omitempty"`
 	Gateway   *Gateway      `json:"gateway,omitempty"`
@@ -83,6 +86,7 @@ func restrict(base, override []string) ([]string, error) {
 }
 func (my Document) apply(base engine.Config, registry Registry) (engine.Config, error) {
 	cfg := base
+	cfg.ReadOnly = base.ReadOnly || my.ReadOnly
 	if my.ErrorSink != "" {
 		sink := registry.Errors[my.ErrorSink]
 		if sink == nil {
@@ -116,6 +120,14 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			if more.Tenant == "" {
 				more.Tenant = host.Tenant
 			}
+			if host.MatchAny != nil {
+				if more.MatchAny != nil && !reflect.DeepEqual(host.MatchAny, more.MatchAny) {
+					return engine.Grant{}, errors.New("conflicting scope alternatives")
+				}
+				more.MatchAny = host.MatchAny
+			}
+			more.Inherit = more.Inherit || host.Inherit
+			more.AllowUnboundedRead = host.AllowUnboundedRead && more.AllowUnboundedRead
 			more.Match = maps.Clone(more.Match)
 			if more.Match == nil {
 				more.Match = map[string]any{}
@@ -154,7 +166,7 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 	}
 	for _, key := range my.Actions {
 		a, ok := registry.Actions[key]
-		if !ok || cfg.Actions[key].Run != nil {
+		if _, exists := cfg.Actions[key]; !ok || exists {
 			return cfg, fmt.Errorf("unavailable action %s", key)
 		}
 		cfg.Actions[key] = a
@@ -199,7 +211,7 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 		for _, pair := range []struct {
 			dst *[]string
 			src []string
-		}{{&v.Fields, r.Fields}, {&v.Writable, r.Writable}, {&v.Operations, r.Operations}, {&v.Groups, r.Groups}, {&v.Sums, r.Sums}} {
+		}{{&v.Fields, r.Fields}, {&v.Conditional, r.Conditional}, {&v.Writable, r.Writable}, {&v.Operations, r.Operations}, {&v.Groups, r.Groups}, {&v.Sums, r.Sums}} {
 			original := *pair.dst
 			if explicit && original == nil && pair.dst != &v.Operations {
 				original = []string{}
@@ -209,6 +221,23 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 				return cfg, err
 			}
 			*pair.dst = value
+		}
+		if r.Search != nil {
+			if !v.Search.CrossField && (v.Search.Columns != nil || v.Search.Config != "") {
+				return cfg, errors.New("host owns indexed search")
+			}
+			allowed := v.Search.Columns
+			if explicit && allowed == nil {
+				allowed = []string{}
+			}
+			columns, err := restrict(allowed, r.Search)
+			if err != nil {
+				return cfg, err
+			}
+			v.Search = engine.Search{}
+			if len(columns) > 0 {
+				v.Search = engine.Search{CrossField: true, Columns: columns}
+			}
 		}
 		if len(r.Joins) > 0 {
 			v.Joins = maps.Clone(v.Joins)
@@ -278,7 +307,7 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			if !slices.Contains(v.Fields, col) {
 				return cfg, fmt.Errorf("unknown exclusion %s", path)
 			}
-			for _, dst := range []*[]string{&v.Fields, &v.Writable, &v.Groups, &v.Sums} {
+			for _, dst := range []*[]string{&v.Fields, &v.Conditional, &v.Writable, &v.Groups, &v.Sums} {
 				*dst = slices.DeleteFunc(slices.Clone(*dst), func(f string) bool { return f == col })
 			}
 		}
@@ -287,8 +316,10 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 		rows = slices.DeleteFunc(rows, func(r engine.Resource) bool { return r.View == nil && slices.Contains(disc.Exclude, r.Table) })
 		for i := range rows {
 			r := &rows[i]
-			for _, items := range []*[]string{&r.Fields, &r.Writable, &r.Groups, &r.Sums} {
-				*items = slices.DeleteFunc(slices.Clone(*items), func(f string) bool { return slices.Contains(disc.Exclude, r.Table+"."+f) })
+			for _, items := range []*[]string{&r.Fields, &r.Conditional, &r.Writable, &r.Groups, &r.Sums} {
+				*items = slices.DeleteFunc(slices.Clone(*items), func(f string) bool {
+					return slices.Contains(disc.Exclude, r.Table+"."+f) || slices.Contains(disc.Exclude, "*."+f)
+				})
 			}
 		}
 		disc.Overrides = rows

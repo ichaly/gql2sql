@@ -10,6 +10,9 @@ import (
 // Missing candidates are configuration errors to avoid silently allowing unbounded reads.
 const TemporalPartition = "$time"
 
+// NoPartition disables temporal partition inference for a reporting dimension.
+const NoPartition = "$none"
+
 func temporalColumn(kind string) bool {
 	switch kind {
 	case "date", "timestamp", "datetime", "timestamptz":
@@ -37,7 +40,7 @@ const (
 	bounded = lowerBound | upperBound
 )
 
-func partitionBounds(field string, input map[string]any) int {
+func partitionBounds(field string, input map[string]any, analytics bool) int {
 	result := 0
 	for op, v := range input {
 		if v == nil {
@@ -55,7 +58,7 @@ func partitionBounds(field string, input map[string]any) int {
 			}
 			for _, child := range list {
 				obj, _ := child.(map[string]any)
-				b := partitionBounds(field, obj)
+				b := partitionBounds(field, obj, analytics)
 				if op == "or" {
 					bounds &= b
 				} else {
@@ -66,7 +69,7 @@ func partitionBounds(field string, input map[string]any) int {
 		case field != "":
 			if op == field {
 				obj, _ := v.(map[string]any)
-				result |= partitionBounds("", obj)
+				result |= partitionBounds("", obj, analytics)
 			}
 		case op == "eq":
 			return bounded
@@ -79,20 +82,36 @@ func partitionBounds(field string, input map[string]any) int {
 		case op == "lte" || op == "lt":
 			result |= upperBound
 		}
-		if result == bounded {
+		if result == bounded || analytics && result != 0 {
 			return bounded
 		}
 	}
 	return result
 }
 
+func (my Grant) coversPartition(key string) bool {
+	// A role interval can span the entire table. It cannot exempt a partition filter.
+	if key == "" || my.AllowUnboundedRead {
+		return true
+	}
+	switch my.Match[key].(type) {
+	case nil, ReadRanges, ReadComparison, memberScope:
+		return false
+	default:
+		return true
+	}
+}
+
 func (my *tableSchema) requirePartition(g Grant, where map[string]any, constrained bool) error {
 	key := my.model.PartitionKey
-	if key == "" || g.AllowUnboundedRead || g.Match[key] != nil || constrained {
+	if constrained || g.coversPartition(key) {
 		return nil
 	}
 	name := my.names[key]
-	if partitionBounds(name, where) != bounded {
+	if partitionBounds(name, where, my.model.analytics) != bounded {
+		if my.model.analytics {
+			return fmt.Errorf("%s requires a partition filter on %s (%s)", my.model.PublicName, name, key)
+		}
 		return fmt.Errorf("%s requires equality, nonempty in or both bounds on %s", my.model.PublicName, name)
 	}
 	return nil

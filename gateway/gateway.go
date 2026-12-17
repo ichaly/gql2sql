@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/internal/querylimit"
 	lru "github.com/hashicorp/golang-lru/v2"
 	federation "github.com/nautilus/gateway"
 	"github.com/nautilus/graphql"
@@ -69,6 +71,7 @@ func (my local) Query(ctx context.Context, input *graphql.QueryInput, out any) e
 
 // The gateway supplies its own @deprecated definition. Drop the upstream
 // copy before Nautilus decodes directive locations from newer spec editions.
+// The composer merges data, not per-service result extensions.
 type discovery struct{ graphql.Queryer }
 
 func (my discovery) Query(ctx context.Context, in *graphql.QueryInput, out any) error {
@@ -77,7 +80,7 @@ func (my discovery) Query(ctx context.Context, in *graphql.QueryInput, out any) 
 	}
 	schema := out.(*graphql.IntrospectionQueryResult).Schema
 	if schema != nil {
-		schema.Directives = slices.DeleteFunc(schema.Directives, func(d graphql.IntrospectionQueryDirective) bool { return d.Name == "deprecated" })
+		schema.Directives = slices.DeleteFunc(schema.Directives, func(d graphql.IntrospectionQueryDirective) bool { return d.Name == "deprecated" || d.Name == "columns" })
 	}
 	return nil
 }
@@ -101,25 +104,61 @@ func (my Service) queryer(c Config, client *http.Client, schema bool) (graphql.Q
 			return nil
 		}})
 	}
-	return q, nil
+	if schema {
+		return q, nil
+	}
+	return remote{q}, nil
+}
+
+type remote struct{ graphql.Queryer }
+
+// Only a transport failure may be recovered at a nullable join. A GraphQL
+// error from the target itself must retain the target's normal semantics.
+type unavailable struct{ cause *graphql.Error }
+
+func (my unavailable) Error() string { return my.cause.Message }
+func (my unavailable) Unwrap() error { return graphql.ErrorList{my.cause} }
+func (my unavailable) at(path []any) *graphql.Error {
+	e := *my.cause
+	e.Path = slices.Clone(path)
+	return &e
+}
+
+func (my remote) Query(ctx context.Context, in *graphql.QueryInput, out any) error {
+	err := my.Queryer.Query(ctx, in, out)
+	if err == nil {
+		return nil
+	}
+	if list, ok := errors.AsType[graphql.ErrorList](err); ok {
+		return list
+	}
+	// HTTP and decoder errors can contain internal addresses and response details.
+	if ctx.Err() != nil {
+		return graphql.ErrorList{graphql.NewError("REQUEST_CANCELED", ctx.Err().Error())}
+	}
+	if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
+		return unavailable{graphql.NewError("SERVICE_TIMEOUT", "downstream service timed out")}
+	}
+	return unavailable{graphql.NewError("SERVICE_UNAVAILABLE", "downstream service unavailable")}
 }
 
 // Plans contain schema and route information only. Tokens, grants, variables
 // and returned rows are evaluated separately for each request.
 type plans struct {
-	managed bool
+	managed  bool
+	external map[string]bool
 	*lru.Cache[string, federation.QueryPlanList]
 }
 
 func (my plans) Retrieve(ctx *federation.PlanningContext, _ *string, planner federation.QueryPlanner) (federation.QueryPlanList, error) {
-	if len(ctx.Query) > 32768 {
+	if len(ctx.Query) > querylimit.Bytes {
 		return nil, errors.New("document too large")
 	}
 	if plan, ok := my.Get(ctx.Query); ok {
 		return plan, nil
 	}
-	if my.managed {
-		if err := engine.CheckManagementMutations(ctx.Query); err != nil {
+	if my.managed || len(my.external) > 0 {
+		if err := engine.CheckMutationRoots(ctx.Query, my.managed, my.external); err != nil {
 			return nil, err
 		}
 	}
@@ -136,7 +175,8 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 	client := &http.Client{Timeout: 10 * time.Second, Transport: c.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var sources []*graphql.RemoteSchema
 	services := map[string]*backend{}
-	roots := map[string]bool{}
+	roots := map[string]string{}
+	external := map[string]bool{}
 	for _, svc := range c.Services {
 		if svc.Name == "" || services[svc.Name] != nil {
 			return nil, fmt.Errorf("invalid or duplicate service %q", svc.Name)
@@ -172,10 +212,13 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 				if f.Name == "__schema" || f.Name == "__type" {
 					continue
 				}
-				if roots[key] {
+				if roots[key] != "" {
 					return nil, fmt.Errorf("duplicate root %s", key)
 				}
-				roots[key] = true
+				if root == schema.Mutation && f.Type.Name() == engine.ExternalMutationType(f.Name) {
+					external[f.Name] = true
+				}
+				roots[key] = svc.Name
 			}
 		}
 		q, _ := svc.queryer(c, client, false)
@@ -186,17 +229,18 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		return nil, err
 	}
 	var factory federation.QueryerFactory = func(plan *federation.PlanningContext, endpoint string) graphql.Queryer {
-		b := services[strings.TrimPrefix(endpoint, "service:")]
+		name := strings.TrimPrefix(endpoint, "service:")
+		b := services[name]
 		if b == nil {
 			return nil
 		}
-		if len(b.links) == 0 {
+		if _, localSource := b.raw.(local); localSource && len(b.links) == 0 && b.schema.Mutation == nil {
 			return b.raw
 		}
-		return joined{b, plan.Schema}
+		return joined{b, plan.Schema, name}
 	}
 	cache, _ := lru.New[string, federation.QueryPlanList](256)
-	g, err := federation.New(sources, federation.WithQueryerFactory(&factory), federation.WithQueryPlanCache(plans{managed: c.management != "", Cache: cache}))
+	g, err := federation.New(sources, federation.WithExecutor(&execution{owners: roots}), federation.WithQueryerFactory(&factory), federation.WithQueryPlanCache(plans{managed: c.management != "", external: external, Cache: cache}))
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +265,11 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 			}
 			for _, f := range t.Fields {
 				if !engine.ManagementField(f.Name) && !strings.HasPrefix(f.Name, "__") {
-					coords[n+"."+f.Name] = true
+					coordinate := n + "." + f.Name
+					coords[coordinate] = true
+					for _, arg := range f.Arguments {
+						coords[coordinate+"("+arg.Name+":)"] = true
+					}
 				}
 			}
 		}

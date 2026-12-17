@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,26 +19,52 @@ func (my Dialect) Quote(s string) string {
 	const quote = "\""
 	return quote + strings.ReplaceAll(s, quote, quote+quote) + quote
 }
+
+// SQLite gives aggregates no affinity. Bind the boundary using its storage
+// class, leaving mixed ISO text and Unix timestamps in native sort order.
+func (my Dialect) AggregateCursor(value string) any {
+	if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return n
+	}
+	if n, err := strconv.ParseFloat(value, 64); err == nil {
+		return n
+	}
+	return value
+}
 func (my Dialect) Bind(int) string { return "?" }
 func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
-	return catalog.Read(ctx, db, `SELECT name,CASE WHEN lower(type) IN ('integer','int') THEN 'bigint' ELSE type END,"notnull" OR pk>0,dflt_value IS NOT NULL OR (pk>0 AND lower(type)='integer'),pk>0,hidden<>0,(SELECT type='view' FROM main.sqlite_schema WHERE name=?1 AND type IN ('table','view')) FROM pragma_table_xinfo(?1, 'main') ORDER BY cid`, table)
+	return catalog.Read(ctx, db, `SELECT name,CASE WHEN lower(type) IN ('integer','int') THEN 'bigint' ELSE type END,"notnull" OR pk>0,dflt_value IS NOT NULL OR (pk>0 AND lower(type)='integer' AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?1,'main') WHERE origin='pk')),pk>0,hidden<>0,(SELECT type='view' FROM main.sqlite_schema WHERE name=?1 AND type IN ('table','view')) FROM pragma_table_xinfo(?1, 'main') ORDER BY cid`, table)
 }
 
-func (my Dialect) Triggers(table, clock, tenant string) []string {
-	return journal.Rows(my.Quote, table, clock, tenant, "ON CONFLICT(slot) DO UPDATE SET version=version+1")
+func (my Dialect) Triggers(table, clock, tenant, prefix string) []string {
+	return journal.Rows(my.Quote, table, clock, tenant, prefix, "ON CONFLICT(slot) DO UPDATE SET version=version+1")
 }
 
-func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, error) {
-	return catalog.ReadRelations(ctx, db, `SELECT "from","table",coalesce("to",'') FROM pragma_foreign_key_list(?, 'main') GROUP BY id HAVING count(*)=1`, table)
+func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, [][]catalog.Relation, error) {
+	return catalog.ReadRelations(ctx, db, nil, `SELECT f.id,f."from",f."table",coalesce(f."to",(SELECT name FROM pragma_table_info(f."table",'main') WHERE pk=f.seq+1),''),''
+ FROM pragma_foreign_key_list(?, 'main') f
+ ORDER BY f.id,f.seq`, table)
 }
 
 func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
 	return catalog.ReadTables(ctx, db, `SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name`)
 }
 
-func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][]string, error) {
-	return catalog.ReadKeys(ctx, db, `SELECT i.name,coalesce(c.name,'') FROM pragma_index_list(?, 'main') i JOIN pragma_index_xinfo(i.name,'main') c
- WHERE i."unique"=1 AND i.partial=0 AND c."key"=1 ORDER BY i.name,c.seqno`, table)
+func (my Dialect) RowEstimates(ctx context.Context, db *sql.DB) (map[string]int64, error) {
+	// sqlite_stat1 only exists after ANALYZE. Partial indexes describe a subset.
+	var available bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='sqlite_stat1')`).Scan(&available); err != nil || !available {
+		return nil, err
+	}
+	return catalog.ReadEstimates(ctx, db, `SELECT s.tbl,MAX(CAST(s.stat AS INTEGER)) FROM main.sqlite_stat1 s
+ WHERE s.idx IS NULL OR s.idx=s.tbl OR EXISTS (SELECT 1 FROM pragma_index_list(s.tbl,'main') i WHERE i.name=s.idx AND i.partial=0)
+ GROUP BY s.tbl`)
+}
+
+func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, tables []string) (catalog.KeySets, error) {
+	return catalog.ReadKeys(ctx, db, `SELECT t.value,i.name,coalesce(c.name,'') FROM json_each(?) t
+ CROSS JOIN pragma_index_list(t.value,'main') i CROSS JOIN pragma_index_xinfo(i.name,'main') c
+ WHERE i."unique"=1 AND i.partial=0 AND c."key"=1 ORDER BY t.key,i.name,c.seqno`, tables)
 }
 
 // LockRows supplies the suffix for a transactional membership read.
@@ -55,6 +82,10 @@ func (my Dialect) JSONRow(values []string) string {
 	return "json_array(" + strings.Join(values, ",") + ")"
 }
 func (my Dialect) JSONValue(expr string) string { return "json(" + expr + ")" }
+
+// OFFSET requires LIMIT even when the caller requests all remaining rows.
+func (my Dialect) OffsetOnlyLimit() string { return " LIMIT -1" }
+
 func (my Dialect) JSONList(page string) string {
 	return "(SELECT json_group_array(json(_value) ORDER BY _key) FROM (" + page + ") _page)"
 }
@@ -101,21 +132,30 @@ func (my Dialect) DecodeDate(kind string, v, probe any) any {
 
 func (my Dialect) ReturningKey(key string) string { return " RETURNING " + my.Quote(key) }
 
-func (my Dialect) ConflictGet(_, key string) (string, func(error) bool) {
-	return " ON CONFLICT (" + my.Quote(key) + ") DO NOTHING", nil
+func (my Dialect) ConflictGet(_ string, key catalog.UniqueKey) (string, func(error) bool) {
+	return catalog.IgnoreConflict(my, key.Columns), nil
 }
 
 func (my Dialect) JSONHas(column, key string) string {
 	return "json_type(" + column + ",'$." + key + "') IS NOT NULL"
 }
-func (my Dialect) JSONMember(column, key string, integer bool) string {
+func (my Dialect) JSONMember(column, key, kind string) string {
 	args := column + ",'$." + key + "')"
 	v := "json_extract(" + args
-	if !integer {
+	if kind == "boolean" {
+		return "CAST(CASE WHEN json_type(" + args + " IN ('true','false') THEN " + v + " END AS INTEGER)"
+	}
+	if kind == "double" {
+		return "CAST(CASE WHEN json_type(" + args + " IN ('integer','real') THEN " + v + " END AS REAL)"
+	}
+	if kind == "text" {
 		return "CASE WHEN json_type(" + args + "='text' THEN " + v + " END"
 	}
 	// CAST gives the expression numeric affinity for signed cursor values.
 	return "CAST(CASE WHEN json_type(" + args + " IN ('integer','real') AND " + v + " BETWEEN -2147483648 AND 2147483647 AND " + v + "=CAST(" + v + " AS INTEGER) THEN " + v + " END AS INTEGER)"
+}
+func (my Dialect) JSONRemove(def catalog.Column, column string, keys []string) string {
+	return "JSON_REMOVE(" + column + ",'$." + strings.Join(keys, "','$.") + "')"
 }
 func (my Dialect) JSONMerge(def catalog.Column, column string, keys, values []string) string {
 	for i, k := range keys {
@@ -128,6 +168,39 @@ func (my Dialect) ArrayStorage(kind string) bool { return kind == "json" }
 func (my Dialect) ArrayOverlap(column, param string) string {
 	return "CASE WHEN " + column + " IS NOT NULL THEN EXISTS(SELECT 1 FROM json_each(" + column + ") a JOIN json_each(" + param + ") b ON a.type=b.type AND a.value=b.value) END"
 }
+func (my Dialect) ArrayContains(column, param string, inverse bool) string {
+	// EXCEPT deduplicates values and preserves the distinction between numbers and strings.
+	left, right := param, column
+	if inverse {
+		left, right = right, left
+	}
+	return "CASE WHEN " + column + " IS NOT NULL THEN NOT EXISTS(SELECT type,value FROM json_each(" + left + ") EXCEPT SELECT type,value FROM json_each(" + right + ")) END"
+}
 func (my Dialect) ArrayMember(column, key string) string {
 	return key + " IN (SELECT value FROM json_each(" + column + "))"
 }
+
+func (my Dialect) TimeBucket(column catalog.Column, expr string, unit catalog.CalendarUnit, offset string) string {
+	if offset != "" {
+		expr += ",(" + offset + ") || ' seconds'"
+	}
+	switch unit {
+	case catalog.Week:
+		expr += ",'-6 days','weekday 1'"
+	case catalog.Quarter:
+		return "(strftime('%Y-Q'," + expr + ") || ((strftime('%m'," + expr + ")-1)/3+1))"
+	}
+	return "strftime('" + unit.Pattern() + "'," + expr + ")"
+}
+
+func (my Dialect) JSONRows(column string, text bool) (string, string) {
+	array := "CASE WHEN json_type(" + column + ")='array' THEN " + column + " END"
+	if text {
+		array = "CASE WHEN json_valid(" + column + ") THEN " + array + " END"
+	}
+	return "(SELECT value AS _item,key AS _position FROM json_each(" + array + ") WHERE type='object') AS _entries", "1=1"
+}
+
+func (my Dialect) CatalogID() string { return "sqlite" }
+
+func (my Dialect) CursorDate(expr string) string { return "CAST(" + expr + " AS TEXT)" }

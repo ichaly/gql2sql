@@ -15,7 +15,16 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const ownerActive = "(owner_id='admin' OR owner_id IN (SELECT id FROM app_accounts WHERE status='active' AND role='publisher'))"
+// A guest receives the whole item. Suspend the link while its publisher
+// cannot access even one of the target fields, including for live tokens.
+const ownerActive = `(owner_id='admin' OR EXISTS (
+ WITH RECURSIVE actor AS (SELECT id,tenant_id,role FROM app_accounts WHERE id=owner_id AND status='active')` + lineage + effectivePolicies + `
+ SELECT 1 FROM effective WHERE access_level='publisher'
+ AND NOT EXISTS (SELECT 1 FROM app_restrictions p JOIN lineage l ON p.tenant_id=l.tenant_id AND p.role=l.name WHERE
+ (p.operation='access' OR (p.operation='scope' AND NOT EXISTS (
+ SELECT 1 FROM app_products q WHERE q.id=product_id AND q.tenant_id=p.tenant_id AND q.category_id=p.category_id)))
+ AND p.collection=CASE WHEN article_id IS NOT NULL THEN 'articles'
+ WHEN product_id IS NOT NULL THEN 'products' ELSE 'assets' END)))`
 const shareDDL = `
 CREATE TABLE app_shares(id VARCHAR(32) PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,owner_id VARCHAR(32) NOT NULL,name VARCHAR(100) NOT NULL,password_hash VARCHAR(80),starts BIGINT NOT NULL,ends BIGINT NOT NULL,uses INTEGER NOT NULL DEFAULT 0,use_limit INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 0,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
  article_id INTEGER,product_id INTEGER,asset_id INTEGER,
@@ -46,7 +55,14 @@ func registerShares(cfg *engine.Config, collections map[string]cms.Collection, d
 	cfg.Actions["saveShare"] = engine.Action{Resource: "AppShare", Type: gql.ID, Args: gql.FieldConfigArgument{
 		"id": {Type: gql.ID}, "collection": text, "item": id, "name": text, "password": {Type: gql.String}, "starts": number, "ends": number, "limit": number,
 	}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
-		target, ok := shareTargets[a["collection"].(string)]
+		collection := a["collection"].(string)
+		who := ctx.Value(identity{}).(session)
+		for rule := range who.denied {
+			if rule.collection == collection && rule.operation == "access" {
+				return nil, unavailable
+			}
+		}
+		target, ok := shareTargets[collection]
 		name := strings.TrimSpace(a["name"].(string))
 		start, end, limit := a["starts"].(int), a["ends"].(int), a["limit"].(int)
 		if !ok || name == "" || utf8.RuneCountInString(name) > 100 || start < 0 || end < 0 || end != 0 && end <= start || limit < 0 {
@@ -64,11 +80,12 @@ func registerShares(cfg *engine.Config, collections map[string]cms.Collection, d
 			}
 			hash = string(encoded)
 		}
-		owner := ctx.Value(identity{}).(session).id
+		owner := who.id
 		key, _ := a["id"].(string)
 		var query string
 		args := []any{name, start, end, limit}
-		if key == "" {
+		creating := key == ""
+		if creating {
 			key = rand.Text()
 			args = append(args, owner, key, hash, g.Tenant, a["item"])
 			query = "INSERT INTO app_shares(name,starts,ends,use_limit,tenant_id," + target.column + ",owner_id,id,password_hash) SELECT " + b(1) + "," + b(2) + "," + b(3) + "," + b(4) + ",tenant_id,id," + b(5) + "," + b(6) + "," + b(7) + " FROM " + target.table + " WHERE tenant_id=" + b(8) + " AND id=" + b(9)
@@ -82,6 +99,14 @@ func registerShares(cfg *engine.Config, collections map[string]cms.Collection, d
 			query += " WHERE tenant_id=" + b(n+1) + " AND " + target.column + "=" + b(n+2) + " AND owner_id=" + b(n+3) + " AND id=" + b(n+4)
 			args = append(args, g.Tenant, a["item"], owner, key)
 		}
+		if collection == "products" && who.productScope != nil {
+			args = append(args, who.productScope["category_id"])
+			if creating {
+				query += " AND category_id=" + b(len(args))
+			} else {
+				query += " AND product_id IN (SELECT id FROM app_products WHERE category_id=" + b(len(args)) + ")"
+			}
+		}
 		res, err := r.ExecContext(ctx, query, args...)
 		if err != nil {
 			return nil, err
@@ -89,7 +114,7 @@ func registerShares(cfg *engine.Config, collections map[string]cms.Collection, d
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return nil, unavailable
 		}
-		if a["id"] != nil {
+		if !creating {
 			_, err = r.ExecContext(ctx, "DELETE FROM app_share_sessions WHERE share_id="+b(1), key)
 		}
 		return key, err

@@ -72,3 +72,7 @@ func jsonLiteral(node ast.Value) (any, bool) {
 	}
 	return nil, false
 }
+
+// JSONScalar returns the shared JSON type for custom GraphQL actions.
+// Resolvers receive and return JSON-encoded strings.
+func JSONScalar() *gql.Scalar { return jsonColumn }

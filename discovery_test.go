@@ -51,7 +51,7 @@ func TestDiscovery(t *testing.T) {
 			if len(data["products"].([]any)) != 1 || data["summary"].([]any)[0].(map[string]any)["sumPrice"] != "3" {
 				t.Fatal(data)
 			}
-			cfg.Discovery = &engine.Discovery{Exclude: []string{"private_notes", "products.secret"}, Overrides: []engine.Resource{{Table: "products", Joins: map[string]engine.Join{"reviewer": {Column: "reviewer_id", Table: "categories"}}}}}
+			cfg.Discovery = &engine.Discovery{Exclude: []string{"private_notes", "*.secret"}, Overrides: []engine.Resource{{Table: "products", Joins: map[string]engine.Join{"reviewer": {Column: "reviewer_id", Table: "categories"}}}}}
 			e := setup(t, db, d.dialect, &cfg)
 			data = success(t, e.Execute(ctx, "{products(id:1){reviewer{label} category{label}}}", "", nil))
 			if data["products"].([]any)[0].(map[string]any)["reviewer"].(map[string]any)["label"] != "visible" {
@@ -73,9 +73,15 @@ func TestDiscovery(t *testing.T) {
 				t.Fatal("created row outside tenant")
 			}
 			success(t, e.Execute(ctx, "mutation{products(delete:true,where:{id:{eq:3}}){__typename}}", "", nil))
-			table("purchase_orders", "id INTEGER PRIMARY KEY,title VARCHAR(20)")
+			table("purchase_orders", "id INTEGER PRIMARY KEY,title VARCHAR(20),secret VARCHAR(40)")
 			rebuilt := setup(t, db, d.dialect, &cfg)
 			success(t, rebuilt.Execute(ctx, "{totals:purchaseOrders{countRows}}", "", nil))
+			counter := &counting{Runner: db}
+			for _, q := range []string{`{purchaseOrders{alias:secret}}`, `{purchaseOrders(orderBy:{secret:asc}){id}}`, `mutation{purchaseOrders(id:1,update:{secret:"x"}){id}}`} {
+				if r := rebuilt.ExecuteOn(ctx, counter, q, "", nil); len(r.Errors) == 0 || counter.queries.Load() != 0 {
+					t.Fatal(q, r.Errors)
+				}
+			}
 			intro := success(t, rebuilt.Execute(ctx, `{__type(name:"Products"){fields{name}}}`, "", nil))
 			b, _ := json.Marshal(intro)
 			if strings.Contains(string(b), "secret") || !strings.Contains(string(b), "reviewer") {
@@ -100,8 +106,10 @@ func TestDiscoveryExclusions(t *testing.T) {
 			t.Fatal(doc)
 		}
 	}
-	cfg.Discovery.Exclude = []string{"notes.typo"}
-	if _, err := engine.New(ctx, db, sqlite.Dialect{}, cfg); err == nil {
-		t.Fatal("accepted misspelled exclusion")
+	for _, path := range []string{"*", "*.", "*.*", "*.a.b", "notes.typo"} {
+		cfg.Discovery.Exclude = []string{path}
+		if _, err := engine.New(ctx, db, sqlite.Dialect{}, cfg); err == nil {
+			t.Fatal("accepted misspelled exclusion", path)
+		}
 	}
 }

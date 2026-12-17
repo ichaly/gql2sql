@@ -2,10 +2,13 @@ package gql2sql_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"slices"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	gql "github.com/gql-go/graphql"
 )
@@ -20,7 +23,9 @@ func TestSchemaExtensions(t *testing.T) {
 	base := setup(t, db, d, &cfg)
 	ctx := context.WithValue(t.Context(), identity{}, "A")
 	fail := true
+	var table *engine.Table
 	claim := func(s *engine.Schema) error {
+		table = s.Table("jobs")
 		return s.CompareAndSwap("jobs", "claim", "state", "ready", "taken", func(ctx context.Context, r engine.Runner, _ engine.Grant, id any) error {
 			if _, err := r.ExecContext(ctx, "UPDATE jobs SET name='claimed' WHERE id=?", id); err != nil {
 				return err
@@ -59,6 +64,14 @@ func TestSchemaExtensions(t *testing.T) {
 			t.Fatal("unexpected extension", doc)
 		}
 	}
+	preview := func(want ...string) {
+		t.Helper()
+		rights, err := table.ItemAccess(ctx, db, 1, engine.ItemSelection{Transitions: []string{"missing", "claim"}})
+		if err != nil || rights == nil || !slices.Equal(rights.Transitions, want) || len(rights.Update) > 0 || rights.Delete {
+			t.Fatal(rights, err)
+		}
+	}
+	preview("claim")
 	const doc = `mutation{claim(id:1)}`
 	if result := jobs.Execute(ctx, doc, "", nil); len(result.Errors) != 1 || result.Errors[0].Message != "operation failed" {
 		t.Fatal(result.Errors)
@@ -71,6 +84,7 @@ func TestSchemaExtensions(t *testing.T) {
 		}
 	}
 	check(1, "ready", "a")
+	preview("claim")
 	fail = false
 	success(t, jobs.Execute(ctx, doc, "", nil))
 	for _, query := range []string{doc, `mutation{claim(id:2)}`} {
@@ -79,6 +93,7 @@ func TestSchemaExtensions(t *testing.T) {
 		}
 	}
 	check(1, "taken", "claimed")
+	preview()
 	check(2, "ready", "b")
 	for _, bad := range []engine.Extension{nil, claim, func(s *engine.Schema) error { return s.CompareAndSwap("jobs", "rename", "name", "a", "b", nil) }, func(s *engine.Schema) error {
 		return s.Query("jobs", gql.Field{Type: gql.String}, func(gql.ResolveParams, engine.Runner) (any, error) { return "shadow", nil })
@@ -88,4 +103,36 @@ func TestSchemaExtensions(t *testing.T) {
 			t.Fatal("invalid extension accepted")
 		}
 	}
+}
+
+func TestFixedInputAccess(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE jobs(id INTEGER PRIMARY KEY,owner TEXT,name TEXT)")
+		defer exec(t, db, "DROP TABLE jobs")
+		exec(t, db, "INSERT INTO jobs VALUES(1,'A','first')")
+		var jobs *engine.Table
+		cfg := engine.Config{Discovery: &engine.Discovery{}, Policy: func(context.Context, engine.Access) (engine.Grant, error) {
+			return engine.Grant{Match: map[string]any{"owner": "A"}}, nil
+		}, Extensions: []engine.Extension{func(s *engine.Schema) error { jobs = s.Table("jobs"); return nil }}}
+		api := setup(t, db, d, &cfg)
+		ctx := t.Context()
+		for _, action := range []string{"create", "update"} {
+			if jobs.Allowed(ctx, engine.Access{Action: action, Inputs: []string{"name", "owner"}}) || !jobs.Allowed(ctx, engine.Access{Action: action, Inputs: []string{"name"}}) {
+				t.Fatal(action)
+			}
+		}
+		if !jobs.Readable(ctx, "owner") {
+			t.Fatal("scoped column must still be readable")
+		}
+		for _, doc := range []string{`mutation{jobs(insert:{id:2,name:"test",owner:"B"}){id}}`, `mutation{jobs(id:1,update:{owner:"B"}){id}}`} {
+			if res := api.Execute(ctx, doc, "", nil); len(res.Errors) != 1 || res.Errors[0].Message != "cannot assign scoped field owner" {
+				t.Fatal(res)
+			}
+		}
+		success(t, api.Execute(ctx, `mutation{jobs(insert:{id:2,name:"test"}){id}}`, "", nil))
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM jobs WHERE owner='A'").Scan(&count); err != nil || count != 2 {
+			t.Fatal(count, err)
+		}
+	})
 }

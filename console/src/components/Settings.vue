@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import RemoveAction from './RemoveAction.vue'
-import type { Config, Bindings, Resource } from '../api'
-const props = defineProps<{ doc: Config; bindings: Bindings; tables: string[] }>()
+import DocumentSignatures from './DocumentSignatures.vue'
+import type { Config, Bindings, Resource, State } from '../api'
+const props = defineProps<{
+  doc: Config
+  hostReadOnly: boolean
+  bindings: Bindings
+  loadedSources: string[]
+  loadedDocuments: State['loadedDocuments']
+  tables: string[]
+}>()
 const emit = defineEmits<{ patch: [value: Partial<Config>]; replace: [value: Config] }>()
 const gateway = computed(() => props.doc.gateway ?? { services: [], relations: [] })
 const from = ref(''),
@@ -67,6 +75,14 @@ function link() {
       <UIcon name="i-lucide-sliders-horizontal" />
       模块配置
     </h2>
+    <UCheckbox
+      label="数据源只读"
+      :description="
+        hostReadOnly ? '宿主已锁定只读。' : '停用本数据源的业务写入，保留读取、订阅和配置管理。'
+      "
+      :model-value="hostReadOnly || !!doc.readOnly"
+      :disabled="hostReadOnly"
+      @update:model-value="emit('patch', { readOnly: $event === true || undefined })" />
     <div class="form-grid module-grid">
       <label>
         表发现模式
@@ -141,6 +157,10 @@ function link() {
       <UIcon name="i-lucide-file-code-2" />
       GraphQL 文档
     </h2>
+    <details v-if="loadedDocuments.length" class="mb-4">
+      <summary class="cursor-pointer">当前生效的文档 · {{ loadedDocuments.length }}</summary>
+      <DocumentSignatures :documents="loadedDocuments" />
+    </details>
     <div class="entry removable" v-for="(d, i) in doc.documents">
       <code>{{ d }}</code>
       <RemoveAction
@@ -172,6 +192,8 @@ function link() {
       <UIcon name="i-lucide-network" />
       网关组合
     </h2>
+    <p v-if="loadedSources.length">已加载的数据源 · {{ loadedSources.join('、') }}</p>
+    <p v-else>当前仅配置接口可用，请检查已发布版本。</p>
     <p v-if="!bindings.services?.length">宿主尚未注册下游服务。</p>
     <div v-else class="form-grid">
       <label class="wide">
@@ -199,14 +221,17 @@ function link() {
           })
         " />
     </div>
+    <p v-if="bindings.services?.length">
+      单条关联填写目标主键。集合关联在目标外键后加 []，例如 orders.Orders.customerId[]。
+    </p>
     <form v-if="bindings.services?.length" class="form-grid" @submit.prevent="link">
       <label>
         来源字段
-        <UInput required placeholder="orders.Order.customer" v-model="from" />
+        <UInput required placeholder="orders.Orders.customer" v-model="from" />
       </label>
       <label>
-        目标主键
-        <UInput required placeholder="crm.Customer.id" v-model="to" />
+        目标字段
+        <UInput required placeholder="crm.Customers.id" v-model="to" />
       </label>
       <div class="action-bar wide">
         <UButton

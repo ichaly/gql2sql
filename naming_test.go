@@ -12,7 +12,16 @@ import (
 func TestPublicContract(t *testing.T) {
 	db := sqliteDB(t)
 	exec(t, db, "CREATE TABLE biz_shop_order_items(id INTEGER PRIMARY KEY, user_id SMALLINT, tenant_id TEXT); INSERT INTO biz_shop_order_items VALUES(1,3,'A'),(2,4,'B')")
-	c := engine.Config{StripTablePrefixes: []string{"biz_", "biz_shop_"}, Refresh: time.Second, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{Tenant: "A"}, nil }}
+	public := "orderItems"
+	c := engine.Config{StripTablePrefixes: []string{"biz_", "biz_shop_"}, Refresh: time.Second, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+		if a.PublicField("user_id") != "userId" || a.PublicField("unknown") != "" {
+			t.Error("missing policy column mapping")
+		}
+		if a.Resource != "BizShopOrderItem" || a.PublicName != public {
+			t.Errorf("policy names: %q %q", a.Resource, a.PublicName)
+		}
+		return engine.Grant{Tenant: "A"}, nil
+	}}
 	e := setup(t, db, sqlite.Dialect{}, &c)
 	ctx := t.Context()
 	counter := &counting{Runner: db}
@@ -39,8 +48,9 @@ func TestPublicContract(t *testing.T) {
 	if _, err := engine.New(ctx, db, sqlite.Dialect{}, c); err == nil {
 		t.Fatal("missing prefix collision")
 	}
-	c.Discovery.Overrides[0].PublicName = "shopLines"
-	success(t, setup(t, db, sqlite.Dialect{}, &c).Execute(ctx, "{shopLines(id:1){id}}", "", nil))
+	public = "shopLines"
+	c.Discovery.Overrides[0].PublicName = public
+	success(t, setup(t, db, sqlite.Dialect{}, &c).Execute(ctx, "{other:shopLines(id:1){id}}", "", nil))
 }
 
 func TestVariableDefaultIsolation(t *testing.T) {

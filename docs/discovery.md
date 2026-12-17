@@ -15,13 +15,13 @@ mux.Handle("/graphql", authenticate(engine))
 
 ## 配置发现例外
 
-只在需要例外时填写 `Discovery`。以下示例屏蔽整张表及一个字段，并给没有物理外键的历史列补充多对一关联：
+只在需要例外时填写 `Discovery`。以下示例屏蔽整张表、指定表的字段及各表同名字段，并给没有物理外键的历史列补充多对一关联：
 
 ```go
 cfg := gql2sql.Config{
     Policy: authorize,
     Discovery: &gql2sql.Discovery{
-        Exclude: []string{"audit_logs", "users.password_hash"},
+        Exclude: []string{"audit_logs", "users.private_note", "*.password_hash"},
         Overrides: []gql2sql.Resource{
             {Table: "products", Tenant: "merchant_id", Joins: map[string]gql2sql.Join{
                 "reviewer": {Column: "reviewer_id", Table: "users"},
@@ -36,6 +36,8 @@ cfg := gql2sql.Config{
 - 默认将 `tenant_id` 作为租户列并从公开字段中移除。其他租户键需要像示例一样声明。默认发现两张公开资源之间指向单列主键的物理外键。`category_id` 生成 `category`；没有 `_id` 后缀时使用列名加 `Ref`。被引用的对象也会生成按来源表名命名的反向集合，例如 `Categories.products`。指向可见单列主键的关联列在 GraphQL 中使用 ID。屏蔽关联列会同时移除两个方向的自动关系。
 - 已有应用可继续使用 `Config.Resources` 逐表声明白名单。设置该切片会沿用显式模式；自动发现时使用 `Discovery.Overrides` 只填写例外。
 
+`*.password_hash` 按物理列名精确匹配，作用于自动发现的表和已登记视图。允许当前没有匹配列，后续重建时新增表也受约束。普通 `users.private_note` 仍检查列是否存在。排除规则在推导关联、筛选、排序和写入输入前生效。与显式公开列或独立表函数结果列冲突时构建失败。规则不解析正则表达式，不会识别改名后的敏感数据或自定义业务动作返回的内容。
+
 ### 覆盖规则
 
 `Discovery.Overrides` 用物理表名匹配。对自动推断的 `Fields`、`Writable`、`Groups` 和 `Sums`，省略切片表示继承，显式给出切片表示指定范围。例如只开放商品读取和统计，可以保留字段推断，仅设置操作：
@@ -46,8 +48,33 @@ Discovery: &gql2sql.Discovery{Overrides: []gql2sql.Resource{{
 }}},
 ```
 
-启用 `Discovery.CompositeReads` 后，有复合主键的表也可生成集合查询、聚合与快照订阅，默认排序会补齐全部主键列。按单个 ID 定位、游标翻页和通用写入要求单列主键。PostgreSQL 还会发现整组列都公开的复合外键。启用 `TableRelationNames` 可按目标表名公开无歧义的单列关联。配置和示例见 [PostgreSQL 多 schema 发现](postgres.md) 和 [AdventureWorks](adventureworks.md)。
+启用 `Discovery.CompositeReads` 后，有复合主键的表也可生成集合查询、聚合与快照订阅，默认排序会补齐全部主键列。全部主键列公开且为受支持的标量时，`id` 接受[完整复合主键](operations.md#复合主键查询)。游标翻页和通用写入仍要求单列主键。SQLite、MySQL 和 PostgreSQL 每张表一次读取外键约束，按约束及列序区分单列和复合外键。复合外键仅当整组列都公开时生成正反向关联。两端均有单列主键且允许读取和更新时，可沿[复合外键](transactions.md#复合外键)更新关联记录。SQLite 省略目标列时按目标表主键顺序配对。启用 `TableRelationNames` 可按目标表名公开无歧义的单列关联。配置和示例见 [PostgreSQL 多 schema 发现](postgres.md) 和 [AdventureWorks](adventureworks.md)。
 
 建表后先完成迁移，再调用 `New`。实例不会监听 DDL，滚动发布时要让所有实例重新生成同一份 schema。发布前用自省检查新增列、写入输入和根操作。拼错排除表名、重复覆盖同一张表或同时使用显式资源和发现配置，会导致构建失败。
 
 [返回模块目录](../README.md)
+
+## 恢复物理目录 {#catalog}
+
+迁移完成后，在结构稳定的数据库上采集一次。宿主指定数据源标识和迁移版本，标识应区分数据库及搜索路径，避免包含连接凭证。以下例子额外采集一个视图。没有视图时省略最后一个参数。
+
+```go
+version := catalog.Version{Source: "shop-public", Revision: "42"}
+raw, err := version.Capture(ctx, pool, dialect, "active_products")
+if err != nil { return err }
+```
+
+把返回的二进制文件作为受信任的部署产物保存。它包含物理表名、列、注释和约束，即使字段未对外公开也可能在文件中。不要公开分发。校验和只能发现损坏，来源可信性由部署流程保证。
+
+启动时从宿主配置取得预期版本，读取文件并恢复到当前连接池。视图仍需在资源配置中声明字段与主键。
+
+```go
+cfg.Catalog, err = version.Restore(pool, dialect, raw)
+if err != nil { return err }
+api, err := gql2sql.New(ctx, pool, dialect, cfg)
+if err != nil { return err }
+```
+
+恢复时不查询数据库，无法检测宿主漏报的结构变更。每次迁移或切换数据源都要更新版本或标识并重新采集。方言、版本或已绑定的连接池不匹配、文件损坏、缺少所需表时返回错误。PostgreSQL 多 schema 的绑定由 `WithSchemas` 在恢复前读取并核对。函数、全文和空间能力仍有独立的实时检查。
+
+引擎根据当前配置重新生成 GraphQL schema，继续按请求授权并实时读取行。公开接口另见[导出自省文件](operations.md#导出自省文件)。

@@ -58,6 +58,18 @@ done
 docker exec -i "$pg" psql -U postgres -v ON_ERROR_STOP=1 -q < "$fixtures/postgres.sql"
 docker exec "$pg" createdb -U postgres graphjin_seed
 docker exec -i "$pg" psql -U postgres -d graphjin_seed -v ON_ERROR_STOP=1 -q < "$fixtures/postgres.sql"
+# 仅在独立副本中为七个已审阅的只读函数声明稳定性。上游断言仍用原库。
+docker exec "$pg" createdb -U postgres -T graphjin_seed graphjin_functions
+docker exec -i "$pg" psql -U postgres -d graphjin_functions -v ON_ERROR_STOP=1 -q <<'SQL'
+ALTER FUNCTION get_oldest_users(integer,text) STABLE;
+ALTER FUNCTION get_oldest5_products() STABLE;
+ALTER FUNCTION get_product(bigint) STABLE;
+ALTER FUNCTION get_users_up_to(bigint) STABLE;
+ALTER FUNCTION get_products_up_to(bigint) STABLE;
+ALTER FUNCTION get_user_row(bigint) STABLE;
+ALTER FUNCTION process_user_data(bigint,jsonb) STABLE;
+SQL
+export GRAPHJIN_TEST_FUNCTIONS="postgres://postgres@$(docker port "$pg" 5432/tcp)/graphjin_functions?sslmode=disable"
 docker exec -i "$mysql" mysql -uroot db < "$fixtures/mysql.sql"
 sqlite3 -bail "$work/seed.sqlite" < "$fixtures/sqlite.sql"
 export GRAPHJIN_TEST_POSTGRES="postgres://postgres@$(docker port "$pg" 5432/tcp)/postgres?sslmode=disable"

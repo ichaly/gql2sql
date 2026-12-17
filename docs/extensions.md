@@ -19,9 +19,92 @@ func enableCollections(cfg *engine.Config) {
 ```
 
 - `extensions/cms` 根据编译后的字段、关系和权限生成展示元数据。宿主提供标签、控件、状态和默认视图。文章发布、审核角色及后续流程在[示例宿主](../examples/cms/main.go)中定义。
+- `cms.fields.searchKind` 是可空枚举，按字段类型和当前调用者的读取、筛选权限生成。扩展从 `FieldInfo.StorageType` 读取目录类型，区分同为 ID 或 String 的不同存储类型。文件内容、缩略图、文件版本、密码控件、外部存储和数组不参与快速搜索。`cms.Label{NoSearch: true}` 仅关闭快速搜索提示，显式筛选仍由引擎授权。见[独立测试](../cms_test.go)。
+- `cms.Collection{Singleton: true}` 用于租户单例。表需要独立可读主键，配置租户列并为租户列单独建立唯一约束。资源需要 `list`，按需开放 `get`、`create` 和 `update`。允许首次保存时，主键须能自动生成。构建时 `Schema.RequireTenantKeys` 批量核对唯一键，普通复合唯一键不足以保证单例。禁止标准删除和自定义删除动作。无法读取主键的身份看不到单例入口。空列表且有新增权限时才打开空白表单。单例提示随 `cms { name singleton }` 提供，读写仍执行当前身份策略。见[单例验证](spec/21-cms.md#租户单例)。
+- `cms.Collection.Actions` 显式列出该集合的业务突变。选取 `cms.actions` 时使用各动作声明的参数名检查当前身份，只返回允许的名称。执行时会按实际输入再次授权。
+- 未开放标准删除的集合可以用 `cms.Collection.DeleteAction` 指定宿主批量动作。构建时 `Schema.ActionSignature` 核对资源归属和签名 `(ids: [ID!]!): Boolean!`。只有允许读取且通过动作授权时，`cms` 才返回动作名和 `canDelete: true`。只读实例忽略该配置。执行时仍要授权并在宿主事务内验证每个主键。见[独立测试](../cms_test.go)与[示例](../examples/cms/policies.go)。
 - `extensions/files` 处理[按版本读取](operations.md#按版本分段读取文件)的分段协议与编码。对象存储由宿主接入，可单独使用这个扩展。
 - 自定义扩展通过 `Schema.Table` 取得已编译表。静态字段信息不能证明当前用户有权读取。通过 `Readable` 检查依赖，通过 `Allowed` 检查具体操作。注册 `Schema.Query` 的宿主负责各数据源授权，使用回调传入的 Runner。调用 `Table.Lookup` 时投影必须是宿主提供的可信 SQL，声明所有读取列，用户值一律绑定参数。引擎检查字段、分区和行范围。
-- `Schema.CompareAndSwap` 在一次更新中匹配主键、旧值和授权行条件。目标文本列不得开放通用写入。成功更新一行才运行事务回调。见[独立任务领取用例](../extension_test.go)。
+- `Schema.CompareAndSwap` 在一次更新中匹配主键、旧值、主键与状态列的读取范围和动作授权条件。目标文本列不得开放通用写入。成功更新一行才运行事务回调。见[独立任务领取用例](../extension_test.go)。
+
+## 事件订阅依赖
+
+宿主在启用订阅或载入持久化配置前，可通过 [watch.Validate](../extensions/watch/watch.go) 检查同一作用域内完整的启用列表。下例约定 `watchEvents.watchId` 表示事件的来源，来源编号按字符串精确比较。
+
+```go
+const doc = `subscription Listen($source: String!) {
+  watchEvents(where: {watchId: {eq: $source}}) { id }
+}`
+active := map[string]watch.Definition{
+    "summary": {Document: doc, Variables: map[string]any{"source": "orders"}},
+}
+sources, err := watch.Validate(ctx, api, "watchEvents", "watchId", active)
+```
+
+成功时 `sources["summary"]` 为 `["orders"]`。每个订阅都必须以配置的集合为根，用非空 `eq` 或 `in` 限定来源，允许嵌套 `and`。其他字段仍可组合 `or`、`not`，来源条件不能放在这两种分支内。同一来源去重后排序。禁止自引用和间接环。未启用或外部产生的来源可作为末端节点。
+
+`Engine.PrepareSubscription` 复用订阅的文档白名单、变量捕获、默认值和 GraphQL 输入转换，返回真实根字段名和参数。它只检查文档，不读业务数据，也不代替执行时授权。命名文档可以只填写 `Operation`。保存成功时，应将返回的有序来源列表与对应定义一同持久化。恢复时调用 `Definition.Resume`。它用同一份输入快照核对当前文档的来源并启动订阅。原始参数只捕获一次。缺少已批准来源或来源发生变化，返回 `watch.ErrChanged`。定义不符合规则时返回具体的校验错误。宿主应停止交付并记录状态，重新检查后再启用。
+
+```go
+stream, err := active["summary"].Resume(ctx, api, "summary", "watchEvents", "watchId", savedSources)
+```
+
+普通订阅直接调用 `Engine.Subscribe`。需要额外核对根参数的宿主使用 `PrepareSubscription` 返回的只读 `Field` 和 `Args`，检查后调用同一对象的 `Start(ctx)`。准备与启动之间如实例已停用，启动会失败。
+
+[事务示例](../watch_test.go)通过 `Schema.ValidateRows` 一次读取当前租户的全部启用配置，校验最终状态，失败时整个突变回滚。并发写入时宿主还需对同一作用域串行化变更。宿主应确保来源编号和数据库比较规则一致，不能用区分大小写的编号图检查忽略大小写的匹配。
+
+## 持久化订阅事件
+
+可选包 `extensions/watch` 的 `NewInbox(db, dialect, rules, events, limit)` 使用宿主管理的两张物理表。按[三库建表样例](../watch_inbox_test.go)迁移。标识符按字节精确比较，MySQL 使用区分大小写的二进制排序规则。投递排期 retry_at 使用 Unix 秒，其余时间使用 Unix 毫秒。规则 ID 不复用，变更定义、重新启用或转移执行权时必须换用全新的 `fence`，更新 `updated_at`。事件内容不可变，投递状态和已读状态另行更新。建议为规则建立 `(owner_ref,state,id)` 和事件建立 `(owner_ref,id)` 索引，保留事件的 `(owner_ref,watch_id,revision)` 唯一约束。
+
+宿主先校验身份和当前租约。用 `box.Load(ctx, owner, id, fence)` 取得位置，把 `pos.Cursor()` 用于恢复。收到成功帧后调用 `next, inserted, err := pos.Record(ctx, frame, cursor)`。追加订阅传末行游标，普通快照传空字符串。只在成功后替换位置。连续相同的摘要和游标不访问数据库，也不证明租约仍然有效。新帧用一次条件更新和一次插入提交，遇到 `ErrStale` 停止旧任务。存储上限为 64 至 65535 字节，超出后保存带有 `truncated` 和 UTF-8 文本 `prefix` 的 JSON，摘要始终覆盖完整数据。
+
+`box.Preview(ctx, owner, cutoff)` 分三组返回候选，每组按 ID 最多 200 条。宿主持有预览，五分钟内用同一身份调用 `preview.Apply(ctx, owner, selection)`。普通清理只从 `preview.Candidates()` 选取到期的 `Expire` 和超过保留期的孤立事件 `DeleteEvents`。只有用户明确勾选的长期暂停规则才可写入 `DeletePaused`。每组一次批量写入，选中项不再满足预览条件时整批回滚。重新预览才能清理刚失去关联的旧事件。
+
+### 工作流批准与变更
+
+规则表增加 `action_hash VARCHAR(64) NOT NULL DEFAULT ''` 和 `approved_hash VARCHAR(64)`，事件表增加相同的 action_hash。普通收件箱使用空摘要。外部动作按以下顺序执行。
+
+1. 宿主先解析登记的查询正文，将固定的变量、操作名与原文保存在 `watch.Definition` 中。调用 `def.ActionHash(script, settings)` 计算摘要，settings 包括目标和影响执行的所有选项。游标检查点与凭据不写入配置。保存配置时采用新 fence。
+2. 只有审核通过时才将对应摘要写入 approved_hash。未获批准的事件仍写入收件箱，状态为 approval_required，排期为空。批准新配置不会自动投递旧事件。
+3. 领取时由 `resolve(ctx, owner, watchID)` 读取实时配置，返回本次实际将执行的工作流摘要。必须执行同一份已核对的脚本快照。收件箱没有动作时传 nil。事件、当前配置、已批准摘要或实际脚本不一致时只记录 approval_required，不返回载荷。读取配置的临时错误保留重试机会。
+4. 成功回执再次复核规则表。用户在执行期间撤回批准时，本地动作必须把 Complete 的错误原样交给引擎回滚。已发出的外部请求无法通过本地事务撤销。
+
+宿主负责审核权限和配置版本管理。摘要仅用于比较配置，不能代替执行者身份或权限。完整示例见[工作流测试](../internal/graphjintest/workflow_test.go)。
+
+### 投递租约与回执
+
+[投递队列](../extensions/outbox/outbox.go)供可信后台任务领取工作。数据库使用不复用的单列主键和 `(retry_at, 主键)` 索引。未到期和空队列只读一次。到期后按主键和原时间条件更新，竞争失败重新读取。主键与领取时返回的截止秒组成此次凭据。不要将已发放的截止时间改回早期值或重复使用旧主键。
+
+`item, retry, err := box.Take(ctx, 30*time.Second, resolve)` 在所有归属范围中领取一条。遇到 `sql.ErrNoRows` 等待新事件，retry 非零时等到该秒或由新事件唤醒。成功领取后用 `item.Owner` 复核当前权限，用 `item.ID` 标识同一事件，外部操作应在 `item.Deadline()` 前结束。快照被截断时不能把它当作完整请求重放。
+
+`item.Complete(ctx, runner, true, 1, receipt)` 保存成功状态、所报尝试次数、回执和完成时间，清空排期。本地流程在 GraphQL 动作中传入同库的动作执行器，保证业务写入和回执一起提交。独立外部投递完成时传入队列所在数据库。永久失败传 false。可重试的错误不调用 Complete，到期后自动可取。回执只写允许保留的元数据。旧租约被替换或事件已经完成时返回 `ErrStale`。发送成功与写回回执之间发生中断仍可能重投，接收端应按事件编号去重。投递完成不改变收件人的已读状态。
+
+事件表需含 `retry_at BIGINT DEFAULT 0`、`delivery_status VARCHAR(20) NOT NULL DEFAULT 'pending'`、`delivery_attempts INT4 NOT NULL DEFAULT 0`、`receipt_json TEXT` 和 `completed_at BIGINT`。已有终态记录迁移时把 retry_at 置空，避免重新投递。规则删除时需要同步删除事件的宿主应为事件表登记同归属的级联外键，并在启用结果缓存时登记[规则表依赖](change.md#依赖其他表的修订)。已存在的孤立记录应先清理。
+
+## 服务状态
+
+在宿主中导入 `gitee.com/ichaly/gql2sql/extensions/health`，将检查注册到查询根。未提供 Details 时只公开总体状态。每个检查接收请求执行器，须响应上下文取消，不返回底层错误文本给客户端。
+
+```go
+source := health.Source{
+    Timeout: 3 * time.Second,
+    Checks: []health.Check{
+        {Name: "database", Component: "datastore", WarnAfter: time.Second, Run: health.Database},
+    },
+}
+cfg.Extensions = append(cfg.Extensions, source.Register)
+```
+
+```graphql
+query {
+  ping
+  serverInfo { version readOnly queryLimit { default max } }
+  serverHealth { status checks { name status responseTimeMs thresholdMs } }
+}
+```
+
+ping 和 serverInfo 都不触发依赖检查。Info 按请求控制实例信息，默认返回 null。Schema.PageLimits() 提供实际默认值和上限。分析模式下省略 limit 不限条数，GraphQL 的 default 返回 null。显式 limit 接受 0 到 200，按实例 max 截断。Details 单独控制依赖诊断。未授权时 checks、serviceId、releaseId 均为 null。授权示例见 [CMS 宿主](../examples/cms/health.go)。
 
 ## 字段与动作
 
@@ -32,25 +115,362 @@ func enableCollections(cfg *engine.Config) {
 ```
 
 - `Resource.Computed` 在数据查询内投影受控标量，支持带参数的计算和单值关联列。见[只读计算字段](operations.md#只读计算字段)。
-- `Resource.Loaders` 将计算字段关联到父记录的键。一次调用接收当前 Runner 和一批去重后的键；返回值按键分配，缺项为 null。默认输出 String，可声明 GraphQL 对象类型。加载器应在数据库查询或外部请求中执行相同的身份约束。
+- `Resource.Loaders` 将计算字段关联到父记录的键。一次调用接收当前 Runner 和一批去重后的键；返回值按键分配，缺项为 null。默认输出 String，可声明 GraphQL 对象类型。加载器应在数据库查询或外部请求中执行相同的身份约束。键可指向未公开的物理列，禁止使用租户列。引擎只在选择加载字段时读取键，策略的 `Access.Reads` 同时包含加载字段和键。私有键不会成为可直接选择、过滤或写入的 GraphQL 字段。宿主回调能读取原值，必须按当前身份筛选返回内容。见[独立测试](../loader_test.go)和[活动详情](cms.md#跨集合活动记录)。
 - `cms.Register` 的第二个参数 `cms.Defaults` 接收有权浏览的集合公开名，批量返回当前身份的默认视图配置。仅在选取 `cms.defaultView` 时调用，使用同一 Runner。宿主负责检查租户和角色，客户端仍需校验保存的字段及操作符。
 - `Config.Authenticate` 在每次操作和每轮订阅前调用一次。使用传入的 Runner 查询身份，写入时复用当前事务。返回派生的 context。返回空 context 且无错误表示会话失效，返回错误表示身份服务失败。授权仍由 Policy 逐操作执行。
 - `Resource.Presets` 声明创建时必须由 `Grant.Match` 提供的列。预设列不能被客户端赋值。宿主必须同时约束更新和删除时的行范围。
 - `Resource.TextInputs` 为可写的非关联字符串列声明输入说明和解析函数。说明出现在新增和更新的输入自省中。先检查操作授权，再使用当前事务的 Runner 解析非空输入，随后计算派生列。解析函数只接收调用上下文、事务和该列的值，必须校验引用归属。解析失败中止事务，错误详情不回传。例如[分片上传](cms.md#用-graphql-续传)将当前账号的摘要解析为原图。
+- 有限选项可将 `TextInput.Type` 设成 `*gql.Enum`，每个枚举值必须映射到字符串。客户端使用自省公布的枚举名，数据库保存对应的字符串。普通枚举不需要 `Resolve`，配置外部存储时仍需提供。参见[注册角色](cms.md#自助注册)和[独立三库测试](../text_input_test.go)。
+- 对需要结构校验的文本列，设置 `TextInput.Type` 指定可自省的 GraphQL 输入对象。新增、更新及批量写入共用该类型。通过类型校验和授权后，`Resolve` 接收对象序列化的 JSON 文本并执行语义校验。读取和等值条件仍使用字符串，可直接用上次读出的值进行并发检查。
 - 外部文本存储需在 `TextInput` 同时配置 `Key` 和 `Load`。`Resolve` 完成外部写入并返回逻辑值。派生列计算后，纯函数 `Key` 把逻辑值转换为数据库引用。等值条件使用同一函数。查询或突变返回该字段时，`Load` 接收通过授权的去重引用和当前 Runner，缺少引用即失败。外部列排除全文检索、数组、排序和分组，比较输入只公开 `eq`、`neq` 和 `isNull`。宿主负责存储隔离及失败清理。参见 [S3 原件存储](cms.md#s3-原件存储)。
 - `Resource.Derived` 按物理源列名登记一组只读输出。通过 `Columns` 列出所有输出的物理列名，`Compute` 一次返回这些列的值，缺项、额外列或覆盖策略固定值会被拒绝。无默认值的非空输出会使源字段在新增时成为必填项。媒体示例将一次图片处理得到的缩略图、类型、大小和宽高与原图一起保存。写入源列时同步计算，普通更新、批量异值更新、嵌套新增和 upsert 共用规则。宿主计算函数必须纯粹，不单独执行 SQL。计算失败会中止事务。
+- 自定义操作的动态结构可使用 `gql2sql.JSONScalar()`，与数据列共享同一个 JSON 类型。客户端传原生 JSON，回调收到并返回编码后的 JSON 字符串。具体字段由宿主校验，见[独立用例](../json_scalar_test.go)。
 - `Config.Queries` 登记具名只读操作。启用刷新后同一字段也能订阅，执行前经过资源授权。宿主必须确保回调只读，使用传入的租户及行范围。查询和变更的自定义操作名不能重复。
 - `Config.Actions` 登记带类型、参数和所属资源的业务 mutation。回调接收本次事务和已经计算的 Grant，业务代码负责状态机、行条件及第三方副作用。需要可靠投递的外部操作应使用应用事务 outbox。
 
 | 接口 | 挂载位置 | 适用场景 |
 |---|---|---|
 | `Loader{Key, Type, Load}` | `Resource.Loaders["label"]`，对象字段 | 商品展示名、根据本页 ID 批量取附加信息 |
+| `Action{Resource, Args, Rows}` | `Config.Actions["revise"]`，Mutation 根字段 | 业务操作后由引擎回读记录及关联 |
 | `Action{Resource, Type, Args, Run}` | `Config.Actions["retire"]`，Mutation 根字段 | 下架操作，需要校验状态和业务权限 |
 
 加载器按字符串键回填，多个父对象具有相同键时共享返回值。实现需在一次回调中收集数据，逐键查询会重新引入 N+1。自定义类型使用 `github.com/gql-go/graphql` 的输出类型。只有注册的字段、参数和返回类型会进入 schema。业务动作使用回调收到的 Runner 执行 SQL，在条件里应用 Grant 的租户和行范围，并绑定参数。若状态只能通过业务动作修改，应通过 Writable 或 Operations 同步收紧普通 CRUD。
+
+### 绑定批量更新值
+
+[目录包](../catalog/catalog.go)提供 `catalog.BindAssignment(d, key, column, n, &args, pair)`。用于宿主已确定完整目标集合的批量更新。传入受信任的物理主键和列名，`pair(i)` 返回第 i 行的键和值。回调应可重复调用。该列所有值相同时只绑定一次，不同值按键生成 CASE。占位符从已有参数之后开始，返回的赋值表达式用于 SET。
+
+调用方必须把 WHERE 严格限制到这 n 个不同的键，并核对租户、授权范围、版本和影响行数。若只给部分行赋值，使用 `catalog.CaseAssignment` 保留未命中行的原值。参见[视图](../examples/cms/bookmarks.go)和[访问规则](../examples/cms/access_rules.go)两个独立调用方。
+
+### 按主键检查动作目标
+
+业务突变需要核对所有目标的读取权限时，声明 `Action.ReadKeys`。例如 `ReadKeys: []string{"body", "date"}` 表示动作读取正文和日期。只检查主键时用空切片。引擎在自省和动作元数据中生成必填参数 `keys: [ID!]!`，宿主无需重复注册。仅适用于允许列表读取的单主键物理表，不能与 `ByQuery` 混用。
+
+调用时先检查动作、列表和单条读取的权限、分区与行范围，用一条查询按主键顺序锁定所选记录（后端支持行锁时）。默认 1 至 200 个主键须互异且全部匹配，回调仍按调用方输入顺序取得主键。不要靠数据库隐式类型转换传入带前导零的数字键。行不可见和主键不存在均拒绝整批。仅配置了 `ReadKeys` 的动作可显式设置 `AllowEmptyKeys`。此时 `keys: []` 仍需通过动作、读取、字段和分区检查，跳过目标行查询，表示没有选中任何记录。回调需按业务规则决定是否允许空选择，不得扩大为全部记录。写入授权、状态检查和业务副作用仍由动作负责。示例见[手动执行流程](cms.md#手动执行流程)。
+
+### 按条件选择动作目标
+
+批量突变注册时设置 `Action.ByQuery: true`。资源须允许列表读取并公开单列主键。引擎从列表生成选择参数，支持 `where`、排序、分页和可选的 `expectedCount: Int`。已开启[跨字段搜索](operations.md#跨字段搜索)或全文索引检索的资源还可使用 `search`，可单独传入或与 `where` 取交集。按主键与按条件互斥。宿主只需要处理一种输入，动作权限和 `Schema.ActionSignature` 使用原回调参数。
+
+| 宿主注册的批次参数 | 查询选择时的参数 | 回调收到的数据 |
+|---|---|---|
+| `ids: [ID!]!`，Run 返回 `Boolean!` | `where` 或 `search` | 按选择顺序排列的字符串 ID |
+| `changes: [Change!]!`，使用 Rows | 选择条件和 `patch` | 按选择顺序排列的 `{id, patch}` 列表 |
+| `items: [Item!]!`，Run 返回 `Boolean!`，设置 TargetFields | 选择条件和宿主声明的其他参数 | 一次交付完整的主键与原值列表，保留额外参数 |
+
+第三种适合不能拆开处理的目标，例如同时删除父子节点。登记 `Action.TargetFields: map[string]string{"previous": "parent_id"}`，键是输入字段，值是公开列的物理名。输入必须有 `id: ID!`，其余字段须与映射一一对应，支持 ID 和 String 及其非空形式。只能映射实体表的直接列。额外动作参数如 `parent` 由宿主声明，不得与选择参数重名。引擎在构建时检查映射，执行时把原值列加入列表读取授权，在同一条选键 SQL 中读取并锁定。没有匹配项时不调用处理器。
+
+对第三种动作，宿主可设置 `Action.UpdateTargets = true`。引擎复用资源的更新输入类型，在该动作的自省中增加可选 `patch`。使用它时必须提供查询条件和正数 `expectedCount`，不能使用显式 `items`。先选定目标并保存原值，再按主键每 200 行核对普通更新权限和行数并写入。即使修改了筛选列，也只更新最初选定的目标。最后调用一次动作，仍传入原值。任何一批不可写或动作拒绝都会让引擎托管的事务回滚。示例见[目录移动](cms.md#按条件管理文件夹)。
+
+第二种输入对象须包含 `id: ID!` 和非空的修改对象 `patch`。其余字段只能是可选项。引擎从输入对象取得 patch 类型，宿主无需重复登记。客户端以实际自省为准，示例见[访问规则](cms.md#访问策略)。
+
+未指定排序时按主键升序。可用 `orderBy` 指定本表列或单值关联列。隐藏关联按空值排序，父记录保留。仅全文索引模式传入非空 `search` 才能用 `orderBy: {searchRank: desc}` 按相关度排序。分组指标不参与选键。未指定主键时自动追加主键作为同值时的次序。排序列和筛选列一起授权。指定 `limit` 后只处理这一页，页长为正整数，`offset` 必须非负且同时指定页长。预期数量针对选出的这一页。普通列表的默认页长不会截断写入目标。
+
+每次按条件调用先检查动作权限，再检查列表读取、筛选字段、关系和分区。引擎取列表与动作行范围的交集，在当前事务内执行一次主键查询。指定 `expectedCount` 时必须为正整数。预期数量不符或选集内视图键重复时，不调用回调。没有 `limit` 和 `expectedCount` 时最多匹配 200 行，超过时整批拒绝。未要求数量且匹配为空时，Rows 返回空列表，布尔动作返回 true。显式主键或逐条更改仍限 1 至 200 项。
+
+前两种按批执行。例如 `expectedCount: 401` 且未指定页长时，选键至多取 402 行。恰好匹配 401 行才按原顺序调用三次回调，分别传入 200、200、1 项。引擎不会在修改后重新套用原筛选条件。布尔回调每批必须返回 true。Rows 回调全部成功后才分批回读，全局按回调交回的主键顺序排列。跨批重复键、回调失败或回读失败都会让引擎托管的整个事务回滚。
+
+引擎在内存中保存全部目标键。前两种每次只构造当前批的修改参数，第三种还会保存所有目标的原值。处理器应按数据库绑定参数限制分批写入。待返回的键和数据也会占用内存。不需要数据时用 `returnRows: false`。只处理部分结果时指定 `limit` 和稳定排序。
+
+普通表在方言支持时锁定目标行。联合视图按选择时的匹配结果确定主键，宿主必须锁定并校验物理记录，继续应用租户和动作范围。数量相同的成员替换无法通过数量检查发现。依赖精确成员及原值的操作应提交逐行 `changes` 和 `expected`。见[通用测试](../action_rows_test.go)和[跨表宿主](../examples/cms/access_rules.go)。
+
+### 业务动作返回资源记录
+
+动作应返回所属资源的记录时，使用 `Action.Rows`。回调签名为 `func(context.Context, Runner, Grant, map[string]any) ([]any, error)`。回调在当前事务执行写入，检查租户和动作的行条件，每次按结果顺序交回最多 200 个互不重复的主键。整数键使用整数或规范十进制文本，文本键使用数据库中的原值。空切片返回空列表。
+
+资源必须公开单列主键和列表读取。视图还须登记唯一键。构建时引擎生成与资源相同的非空列表类型和 `returnRows: Boolean = true`，不能再配置 `Type`、`Run` 或同名参数。只读查询不能注册 Rows。扩展的 `ActionSignature` 返回业务参数及编译后的输出类型。引擎控制的 `returnRows` 不进入业务回调或动作权限的输入字段。
+
+回读在同一事务内按选集执行，叠加动作行范围和正常读取权限。字段、关系或键过滤被拒绝，或结果与主键不能一一对应时，引擎托管的事务回滚。`ExecuteOn` 的外部事务由调用者处理错误和回滚。只需写入时指定 `returnRows: false`，仍需合法选集，成功返回空列表。参见[独立测试](../action_rows_test.go)与[访问规则示例](cms.md#访问策略)。
+
+扩展解析器用 `projects := gql2sql.Projection(p.Info)` 一次展开片段和指令，再按 `projects("transitions")` 等字段名决定是否计算对应权限。
 
 状态流转登记在 `cms.Collection.Transitions`。CMS 扩展通过条件更新注册以 `id: ID!` 为参数、返回 `Boolean!` 的突变，不能在 `Config.Actions` 重复登记。策略须按动作名授权。仅一行符合主键、原状态和行权限时才执行 `AfterTransition`。回调使用传入的 Runner 写入，失败返回错误。使用 `ExecuteOn` 时事务和回滚由调用方负责。
 
 [加载器代码示例](../engine_test.go) · [业务动作代码示例](../transport_test.go)
 
 [返回模块目录](../README.md)
+
+## 文本组合条件
+
+`extensions/textfilter` 适合校验尚未入库的字符串。每个 schema 创建一次 `textfilter.Input()` 作为 `TextInput.Type`。保存时用 `textfilter.Compile(raw)` 检查全部分支。匹配函数可并发复用，宿主可按规则原文缓存。参见[注册设置](cms.md#自助注册)。
+
+```go
+match, err := textfilter.Compile(`{"and":[{"startsWith":"article/"},{"not":{"contains":"draft"}}]}`)
+if err != nil {
+    return err
+}
+published := match("article/42")
+```
+
+根对象 `{}` 表示不限。每个非空节点只选一个操作。叶节点支持 `eq`、`contains`、`startsWith`、`endsWith` 和 `regex`，参数必须为非空字符串。默认区分大小写，正则按 Go 语法匹配完整字符串。`iContains`、`iStartsWith`、`iEndsWith` 将两端转为小写后比较。`in` 接受非空字符串列表，按原文精确匹配任一值。列表在编译时生成哈希表，排除列表用 `{"not":{"in":["draft","hidden"]}}`。分组用非空数组 `and` 或 `or`，取反用 `not`。最多 8 层、64 个节点、4096 字节 JSON，每条正则最多 512 字节。空组、重复 JSON 键和任何非法分支都会被拒绝。
+
+## 按唯一键批量读取
+
+宿主扩展在构建时调用 `Schema.KeyReaders`，按物理表名配置匹配列，空串选择单列主键。显式指定的其他列必须是公开的字符串或 ID 列，并由目录证实有独立唯一约束。全部候选表共用一次唯一键发现。使用 `KeyField()` 和 `Object()` 获取公开匹配字段与输出类型。
+
+执行时调用 `ReadKeys(p, runner, ids)`，按当前 GraphQL 选集编译，同一表的一批键只查一次。列表权限和已启用的详情权限同时生效。缺失或被过滤的行保留空位，重复键保留重复位置，标签和额外参数不会替代数据库内容。适合[子图实体](gateway.md#apollo-子图)等需要按引用位置合并的协议。普通表查询仍使用列表返回。
+
+## OpenAPI 查询
+
+可选模块 `gitee.com/ichaly/gql2sql/extensions/openapi` 将宿主选定的 GET 操作注册为可自省的 GraphQL 根字段。构建时读取并校验本地 OpenAPI 文档。下面假设 `document` 是文档字节，`authorize` 是宿主提供的授权函数。
+
+```go
+source := openapi.Source{
+    Document: document,
+    BaseURL: "https://audit.example.com/v1",
+    Queries: map[string]openapi.Query{
+        "listAuditLogs": {Name: "auditLogs", Envelope: "data"},
+    },
+    Authorize: authorize,
+}
+cfg.Extensions = append(cfg.Extensions, source.Register)
+```
+
+`listAuditLogs` 是文档中的 operationId，`data` 指定要取出的 JSON 属性。若响应直接返回列表，省略 Envelope。客户端可用别名多次选择同一字段。
+
+```graphql
+query {
+  auditLogs(actorId: "u-7") { entry: id id what: action }
+}
+```
+
+返回数组时，自省还会列出 where、orderBy、offset 和 limit。例如下列查询选出严重告警，按警告次数倒序，跳过第一条后取一条。
+
+```graphql
+query FilterAlerts($severity: String!, $minimum: Int!) {
+  alerts(
+    where: {severity: {eq: $severity}, warningCount: {gt: $minimum}}
+    orderBy: {warningCount: desc}
+    offset: 1
+    limit: 1
+  ) { id severity warningCount }
+}
+```
+
+- 本地参数只处理本次收到的数组，不自动翻页。若 OpenAPI 已声明同名参数，该参数只传给下游。授权函数收到全部参数，宿主应在下游访问前检查权限。
+- 对完整返回的对象数组，宿主可在根查询配置 `CursorKey: "id"`，使用公开的非空唯一 String 或 Int 字段，并由 `Source.Revision` 返回可信、非空的可见范围。此时自省公开 `cursor` 和 `after`、`before`。排序未含该键时追加升序唯一键。两个方向互斥，不能与 offset 混用。缺键、重复键会拒绝整次响应。参数或字段冲突会使构建失败。
+- 游标只定位本次 GET 结果中的位置。数据版本更新会刷新缓存，同一可见范围仍能从原边界继续。切换操作、调用者范围、请求头、远端参数、筛选或排序后须重新开始。
+- 条件同时生效。支持 eq、neq、isNull，字符串和数值还支持 gt、gte、lt、lte。缺失字段按空值处理。
+- orderBy 每项指定一个字段和 asc 或 desc，多项按列表顺序生效。空值排最后，未配置游标时同值保留下游顺序。offset 和 limit 必须非负，省略 limit 时保留剩余全部记录。
+
+宿主必须实现 `func(context.Context, string, map[string]any) (http.Header, error)`，按调用者、operationId 和参数授权并返回下游请求头。请求使用固定 HTTPS 地址，忽略文档中的服务器地址，禁止重定向。默认超时 10 秒，响应上限 4 MiB。若下游先超时，失败根字段返回 null，错误携带字段路径与 `operation timed out`，其他成功字段仍可读取。
+
+宿主可用 `Query.Fixed` 固定根查询的标量 query 参数。例如 `Fixed: map[string]any{"sandbox": true}`。键使用转换后的参数名。构建时按 OpenAPI 定义校验并复制配置，未知参数、空值、错误类型、路径参数或 Join 均拒绝。固定参数从自省中移除，授权函数收到合并后的值，宿主查询也不能覆盖。
+
+宿主动作需要复用同一 GET 时，可通过 `Query.Bind` 在注册成功后接收 `openapi.Lookup`。仅限未配置 Revision 的根查询，不支持 Join。调用时传入当前请求上下文和公开参数名。查询复用参数校验、Authorize 和响应校验，返回解包后的原始数据，保留上游键名。此结果没有经过 GraphQL 字段投影，只供可信宿主内部使用，不能直接暴露给客户端。
+
+HTTP 200 的 JSON 响应支持标量、对象及对应数组。嵌套对象和列表按声明的层级选择，字段逐层转为小驼峰，跳过 writeOnly。响应仍按完整 OpenAPI 文档校验。嵌套投影不增加 HTTP 请求。只把直接标量列用于本地筛选、排序和游标，纯嵌套的列表不发布空的 where 与 orderBy。示例见[扩展市场](cms.md#扩展管理)。
+
+路径和查询参数限标量。文本响应（text/plain、text/html）通过 value 字段读取。暂不支持请求体、递归对象、多维数组和 int64 整数。可在 extensions/openapi 目录运行 `go test -race ./...` 验证。
+
+### 外部列表计数
+
+宿主确认来源返回完整数组时，可在 openapi.Query 设置 Counts 为 true。普通字段、行数和非空列计数都在同一个根字段下公开。确认上游已经按当前身份限定可见行后再启用。示例假设根名称为 gjManagedItem，元素有 id、rank 和可空的 title。
+
+```graphql
+query Totals {
+  gjManagedItem(where: { title: { isNull: false } }) {
+    countRows
+    countId
+    countTitle
+  }
+}
+```
+
+只对这次响应计数。先过滤，空字符串计入非空值，空集返回一行零值，计数是十进制字符串。支持别名、片段和条件指令。计数不能和明细字段、局部排序、分页或 follow 同时使用。开启后，远端参数不得占用本地列表保留名。上游已经截断的数据无法由本地计数恢复。
+
+### 外部列表订阅
+
+宿主设置正的 Config.Refresh 后，配置了 CursorKey 的 OpenAPI 根列表会同时出现在 Subscription 上。普通查询没有 follow 参数。订阅默认发送最新快照，变更时再次发送。按稳定顺序追加的数据可使用以下方式续读。
+
+```graphql
+subscription Tail($last: String) {
+  gjManagedItem(limit: 1, orderBy: { rank: asc }, after: $last, follow: true) {
+    id
+    rank
+    cursor
+  }
+}
+```
+
+示例以返回 id、rank 的完整数组为数据源。要求正页长，不能同时指定 before 或 offset。未选择 cursor 仍会推进，断线续读需保留最后一行的 cursor。排序或可见范围变化后旧位置失效。每轮重新授权，缓存未命中时获取整个响应后再分页。轮询间隔应考虑来源容量与数组大小，不适合无界列表。
+
+其他扩展用 Schema.CursorQuery 注册有序列表。解析器按 after 和 limit 提供一页并校验可见范围，回调返回末行游标。引擎统一负责单根校验、轮询、取消和位置推进。[三库对照](spec/16-subscription.md#系统订阅与身份隔离)覆盖外部来源和 SQL。
+
+### 将 GET 操作挂到父记录
+
+在同一份 `Source.Queries` 中给操作指定 `Join`，字段只出现在父记录上。下例将 users 表的 id 绑定到 getProject 的 id 参数。假设该 GET 返回包含 id 和 warningCount 的对象。
+
+```go
+source.Queries["getProject"] = openapi.Query{
+    Name: "live",
+    Join: &openapi.Join{Table: "users", Column: "id", Param: "id"},
+}
+```
+
+```graphql
+query {
+  users(limit: 1, orderBy: {id: asc}) {
+    id
+    live(where: {warningCount: {gt: 999}}) { id warningCount }
+  }
+}
+```
+
+- Table 按 `Schema.Table` 查找，Column 使用物理列名，Param 使用转换为小驼峰的参数名。操作须只有一个字符串或 Int 参数。父键不允许客户端传入，授权回调按当前身份、操作和实际绑定值判断访问权限。
+- 引擎策略同时检查关联字段与键列。每次加载只访问去重后的非空父键。单键接口每个键发出一次 HTTPS 请求，每批最多并发 4 个请求，共享超时期限。任一请求失败会取消同批剩余请求。
+- 单个对象不满足 where 时返回 null，保留父记录。数组还支持 orderBy、offset、limit。相同父键和不同别名共享原始响应，各自筛选和排序。
+- 通用扩展使用 `Table.Loader` 登记批量字段。`Loader.Args` 描述可自省参数，`Loader.Project` 按别名读取已加载的值，不能原地修改共享数据。见[关联测试](../extensions/openapi/source_test.go)。
+
+### 远端结果缓存
+
+默认每次查询都读取远端。仅在宿主能可靠提供版本时配置 `Source.Revision(ctx, operation, args)`。只读参数与 Authorize 相同，包含关联查询绑定的键。需要按记录失效时，按操作和记录键查询当前版本，更新时仅推进受影响记录的版本。返回值依次为可见范围和远端数据版本，任一为空就跳过缓存。范围应区分租户与调用方的可见数据，权限变化时同步更新。远端数据变化后必须换版本，避免复用旧值。每次读取仍先调用 Authorize。
+
+同一来源最多缓存 128 项。操作、范围、版本、完整 URL 与请求头共同计算键。仅缓存已校验且响应体不超过 64 KiB 的成功结果。请求或响应带 Cache-Control、Pragma、Expires、Vary 或 Set-Cookie 时跳过。别名分别执行筛选与排序。此机制只复用远端响应，数据库和文件仍按本次请求读取。
+
+## OpenAPI 写入
+
+宿主按 operationId 选择要发布的操作，值为 GraphQL 突变名。以下示例使用 GraphJin 的 generic_mutations.yaml。
+
+```go
+source := openapi.Source{
+    Document: document, BaseURL: "https://api.example.org", Authorize: authorize,
+    Mutations: map[string]string{
+        "createWidget": "createWidget", "replaceWidget": "replaceWidget",
+        "patchWidget": "patchWidget", "deleteWidget": "deleteWidget",
+    },
+}
+```
+
+将 `source.Register` 加入 `Config.Extensions`。四个操作分别执行，每次只允许一个写入根字段。
+
+```graphql
+mutation CreateWidget($body: ExternalMutationCreateWidgetInput!) {
+  createWidget(body: $body, dryRun: false) {
+    requestId operationId statusCode data { id name enabled }
+  }
+}
+mutation ReplaceWidget {
+  replaceWidget(id: "w-1", body: {name: "新名称"}) { statusCode data { id name } }
+}
+mutation PatchWidget {
+  patchWidget(id: "w-1", body: {name: "新名称", enabled: false}) { statusCode data { id enabled } }
+}
+mutation DeleteWidget {
+  deleteWidget(id: "w-1") { requestId statusCode }
+}
+```
+
+- 路径和查询参数直接使用小驼峰参数名。body 支持 application/json 和 application/merge-patch+json。只读属性不接受输入，只写属性不可选。省略与显式 null 含义不同，仍须符合来源约束。
+- 操作须声明唯一的具体 2xx 成功状态。JSON 结果按 data 的类型选择，204 没有 data。写入不读写 GET 缓存。宿主负责在来源变化时推进读取版本。
+- 只读引擎不发布写入。不同角色需要不同自省时，宿主应按可见操作集合分别构建引擎，撤销时替换实例。共享实例上的 Authorize 仅控制执行。[按实例发布](spec/20-introspection.md#按实例发布)时，重载回调应读取当前不可变配置快照，避免捕获旧配置或并发修改注册表。请求头由宿主控制。
+- 可选 OnComplete 接收请求标识、操作、方法、状态、成功标记及已读取内容的长度和 SHA-256。未读取的错误响应体按空内容记录。超时或响应校验失败时远端可能已经写入，先核实结果再决定是否重试。
+
+### 外部突变的事务边界
+
+自定义扩展通过 `Schema.ExternalMutation` 注册，必须自行授权。引擎继续执行身份验证和文档限制。外部操作不占用 SQL 事务，不调用事务内的 MutationScope，也不接受 ExecuteOn。网关借助自省中的 `ExternalMutation` 加字段大驼峰名识别这类返回类型。引擎和网关在执行前拒绝与其他写入混用，包括跨服务、别名与片段里的第二个根字段。
+
+## 按键读取文件
+
+`extensions/files.Source` 为小文件注册独立的只读查询。根字段说明提供带 `$key: String!` 的读取示例。配置索引后才提供按前缀列出元数据的示例，页长取 10 和配置上限的较小值。宿主传入唯一公开名、正的字节上限和打开函数，在打开前按请求身份及文件键授权。示例中的 `root` 是宿主持有的 `*os.Root`，存放专门对外提供的文档。宿主负责关闭根目录，扩展负责关闭每次查询打开的文件。
+
+```go
+source := files.Source{
+    Name: "policies", MaxBytes: 256 << 10,
+    Open: func(ctx context.Context, key string) (fs.File, string, error) {
+        if !canReadPolicy(ctx, key) {
+            return nil, "", fs.ErrPermission
+        }
+        f, err := root.Open(key)
+        return f, "", err
+    },
+}
+cfg.Extensions = append(cfg.Extensions, source.Register)
+```
+
+```graphql
+query {
+  policies(key: "support/sla-policy.md") {
+    key size contentType modifiedAt url etag body: text data
+  }
+}
+```
+
+文件键须为相对路径。命中返回单元素列表，缺失返回空列表，拒绝、超限或非普通文件返回错误。一个文件只打开一次。仅查询元数据时不读正文。选择 text、data 或 etag 时共用同一份有长度上限的内容，分别返回 UTF-8 文本、标准 Base64 或 SHA-256 十六进制摘要。无效 UTF-8 的 text 为 null。类型按扩展名推断，未知时为 application/octet-stream。未提供公开地址时 url 为 null。数据库和文件根可在同一请求中读取，两者没有跨来源事务快照保证。大文件使用版本固定的分段读取。
+
+### 文件列表和续读
+
+需要列表时，在登记同一 `Source` 前提供 `Index`。宿主按请求身份选择一份只包含可见普通文件的索引。用 `files.NewIndex(scope, entries)` 构造不可变快照，条目包含 `Key`、`Size` 和 `ModifiedAt`。索引构造时复制和排序，拒绝重复键、非法路径与负大小。建议在文件变化后重建并替换快照，避免在每次请求中扫描目录。
+
+```go
+source.MaxLimit = 100
+source.Index = func(ctx context.Context) (*files.Index, error) {
+    return visiblePolicyIndex(ctx)
+}
+```
+
+`scope` 为非空字符串，须区分来源、租户和权限范围。权限变化时同步更换范围标识和可见条目。只改变数据时可保留相同范围，删除上一页最后一个文件后仍可从原位置继续。索引本身会公开文件名和元数据，不能放入不可见文件。按键访问和读取正文时 `Open` 仍须独立授权。
+
+```graphql
+query PolicyPage($prefix: String!, $after: String) {
+  policies(prefix: $prefix, orderBy: {key: asc}, limit: 20, after: $after) {
+    key size modifiedAt cursor
+  }
+}
+```
+
+传入 `prefix` 值 `support/`，首请求省略 `after`，后续传入末行的 `cursor`。前缀按字面字符匹配，百分号不是通配符。只支持键排序，默认升序。向前读取时用首行游标作为 `before`，保持当前排序。两个游标不能同时使用。每页上限默认 200，可设为 1 至 200，默认页长取 50 和上限中的较小值。零条返回空列表。
+
+列表只读元数据时不打开文件。请求 url 时调用宿主生成地址，选择正文、Base64 或摘要时整页原始内容共用 `MaxBytes` 限额。索引中的文件消失导致正文读取失败时整页报错，避免悄悄漏项。精确 `key` 不与列表参数组合，行游标为空。缺失变量或显式 null 不能把指定键或前缀的请求扩大为全量列表。未登记 `Index` 时，`key` 必填，列表参数和行游标不进入自省。
+
+## 租户单例转换
+
+通过[结构迁移](#结构迁移)增删单列唯一索引，CMS 扩展只负责检查和展示。转换期间暂停该集合写入，避免旧配置接收新请求。先为目标版本生成预览，核对语句和授权再应用。应用后重建宿主的集合配置和 schema，核对自省、租户隔离和行数后恢复写入。
+
+- 普通集合转单例前，用 `SELECT tenant_id, COUNT(*) FROM preferences GROUP BY tenant_id HAVING COUNT(*) > 1` 检查重复。出现结果时由数据所有者裁定如何合并，迁移不挑选或删除记录。成功建立租户唯一索引后启用 Singleton，移除删除动作。
+- 单例转普通集合前，先检查行策略、默认视图和调用方是否依赖每租户最多一行。移除专用唯一索引后关闭 Singleton。不要移除外键依赖的约束。
+
+[三库专项](../extensions/migrate/migrate_test.go)使用独立唯一索引。表内声明的唯一约束可能需要另外的迁移语句，需以实际预览为准。
+
+## 结构迁移
+
+`extensions/migrate` 是独立 Go 模块，使用 Atlas v1.4.0 检查 PostgreSQL、MySQL 和 SQLite 的实际表结构。根引擎不会自动安装迁移依赖或注册接口。建议单独构建运维入口，由宿主配置管理连接、物理表白名单、审核后的完整目标版本与逐操作授权。只读配置隐藏 schemaApply。
+
+```go
+import "gitee.com/ichaly/gql2sql/extensions/migrate"
+
+// approved 是宿主审核的 Atlas HCL，覆盖 Tables 中要保留的全部表。
+ops, err := (migrate.Sources{
+    "store": {
+        DB: db, Dialect: "postgres", Schema: "public",
+        Tables: []string{"authors", "books"},
+        Versions: map[string]migrate.Version{"v2": {Document: approved}},
+        Authorize: authorizeSchema, // func(context.Context, string, string) error
+    },
+}).Management()
+if err != nil {
+    return err
+}
+cfg.Management = ops
+```
+
+`Authorize` 收到请求上下文、操作名和版本。读取快照时版本为空。必须分别检查读取、预览和执行权限。管理操作不使用业务行权限。可用 Report 在服务端记录错误，避免将数据库错误发送到浏览器。SQLite 使用 sqlite 与 main，MySQL 使用 mysql 与当前库名。每个数据源单独登记其范围、版本与授权。所有公开源名由 SchemaSource 枚举列出。只登记可公开的名称，避免使用连接串。
+
+```graphql
+query Snapshot {
+  schemaSnapshot(source: store) { source vendor document hash }
+}
+query Preview {
+  schemaDiff(source: store, version: "v2") { hash statements transactional dropsData }
+}
+mutation Apply($hash: String!) {
+  schemaApply(source: store, version: "v2", hash: $hash) { hash statements transactional dropsData }
+}
+```
+
+1. 用快照导出当前管理范围的表结构。快照摘要用于对照，不能作为执行凭据。目标版本由宿主审核并登记，客户端不能上传 SQL。默认拒绝删表或删列。只有在目标版本设置 `AllowDrop: true` 后，才允许按完整版本移除未列出的受管表或列。预览的 dropsData 只标识这两类删除，不覆盖类型转换等其他风险。
+2. 预览会检查当前数据库模式的全部表，返回仅针对白名单的有序语句和摘要。即使只改动其他表，先前的执行摘要也会失效。审核语句并备份数据，再将预览的 hash 传入独立突变。源名称、版本名称、管理范围、结构或语句改变后重新预览。多个来源可用查询别名同时预览。每次只对一个来源执行，不提供跨库事务。
+3. 执行时重新授权、检查和规划。PostgreSQL 和 MySQL 使用数据库锁串行化协作迁移。SQLite 在单个管理实例内串行，部署时使用单一迁移写入者。其他工具执行的并发 DDL 不受这些约束。PostgreSQL 和 SQLite 的事务计划失败会回滚。MySQL 的 transactional 为 false，中途出错时可能已有部分变更生效，需重新检查实际结构。
+4. 再次预览，确认 statements 为空。重建使用该结构的业务引擎及目录快照并刷新客户端自省。该模块不自动替换运行中的业务 schema。目录快照只用于加速建模，无法还原迁移所需的默认表达式与全部索引。
+
+当前范围是同一方言的物理表，未覆盖 Directus 的系统字段、界面元数据、跨库同步、视图和触发器迁移。对涉及触发器、跨范围引用或特殊索引的表应单独审查重建行为。详见[验收记录](spec/22-compatibility.md#物理结构迁移)。

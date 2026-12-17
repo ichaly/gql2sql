@@ -67,6 +67,16 @@ func (my *objects) bind(db *sql.DB, d catalog.Dialect) error {
 
 func (my *objects) prefix(tenant string) string { return my.namespace + digest(tenant) + "/" }
 
+const packageDir = "extensions/"
+
+func (my *objects) publishPackage(ctx context.Context, tenant, hash string, raw []byte) error {
+	prefix := my.prefix(tenant) + packageDir + hash + "/"
+	return walkPackage(raw, func(name string, size int64, body io.Reader) error {
+		_, err := my.client.PutObject(ctx, my.bucket, prefix+name, body, size, minio.PutObjectOptions{ContentType: "application/octet-stream", DisableMultipart: true})
+		return err
+	})
+}
+
 // Object keys are immutable content addresses. No bucket or path goes to the client.
 func (my *objects) put(ctx context.Context, r engine.Runner, value string) error {
 	tenant := ctx.Value(identity{}).(session).tenant
@@ -143,21 +153,51 @@ func (my *objects) load(ctx context.Context, _ engine.Runner, keys []string) (ma
 	return result, group.Wait()
 }
 
+func excludeReferenced[T any](ctx context.Context, tx *sql.Tx, query, tenant string, keys map[string]T) error {
+	rows, err := tx.QueryContext(ctx, query, tenant)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return err
+		}
+		delete(keys, key)
+	}
+	return rows.Err()
+}
+
 // Only sweep this tenant's namespace. Listing happens outside the lock. The
 // transaction rechecks references after concurrent writers finish.
 func (my *objects) sweep(ctx context.Context, db *sql.DB, d catalog.Dialect, tenant string) error {
 	p := my.prefix(tenant)
 	candidates := map[string]bool{}
+	var packages map[string][]string
 	for obj := range my.client.ListObjectsIter(ctx, my.bucket, minio.ListObjectsOptions{Prefix: p, Recursive: true}) {
 		if obj.Err != nil {
 			return obj.Err
 		}
 		key, ok := strings.CutPrefix(obj.Key, p)
-		if ok && validKey(key) {
+		if !ok {
+			continue
+		}
+		if validKey(key) {
 			candidates[key] = true
+			continue
+		}
+		if suffix, ok := strings.CutPrefix(key, packageDir); ok {
+			hash, file, ok := strings.Cut(suffix, "/")
+			if ok && file != "" && validKey(hash) {
+				if packages == nil {
+					packages = map[string][]string{}
+				}
+				packages[hash] = append(packages[hash], key)
+			}
 		}
 	}
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && len(packages) == 0 {
 		return ctx.Err()
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -168,20 +208,20 @@ func (my *objects) sweep(ctx context.Context, db *sql.DB, d catalog.Dialect, ten
 	if _, err = tx.ExecContext(ctx, my.lock, tenant); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT file_data FROM app_assets WHERE tenant_id="+d.Bind(1), tenant)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		if err = rows.Scan(&key); err != nil {
+	if len(packages) > 0 {
+		if err := excludeReferenced(ctx, tx, "SELECT archive_hash FROM app_extension_packages WHERE tenant_id="+d.Bind(1), tenant, packages); err != nil {
 			return err
 		}
-		delete(candidates, key)
 	}
-	if err = rows.Err(); err != nil {
-		return err
+	if len(candidates) > 0 {
+		if err := excludeReferenced(ctx, tx, "SELECT file_data FROM app_assets WHERE tenant_id="+d.Bind(1), tenant, candidates); err != nil {
+			return err
+		}
+	}
+	for _, files := range packages {
+		for _, key := range files {
+			candidates[key] = true
+		}
 	}
 	for key := range candidates {
 		if err = my.client.RemoveObject(ctx, my.bucket, p+key, minio.RemoveObjectOptions{}); err != nil {

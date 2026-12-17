@@ -14,7 +14,7 @@ import (
 )
 
 // Discovery applies exceptions to resources inferred from the live database.
-// Exclude accepts physical table names and table.column paths. Overrides use
+// Exclude accepts physical table names, table.column and *.column paths. Overrides use
 // physical table names; nil slices inherit the discovered defaults.
 type Discovery struct {
 	// CompositeReads publishes read-only collections for composite primary keys.
@@ -48,7 +48,11 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 	hidden := map[string]map[string]bool{}
 	for _, path := range options.Exclude {
 		table, field, hasField := strings.Cut(path, ".")
-		if !slices.Contains(names, table) || hasField && field == "" {
+		valid := identifier.MatchString(field)
+		if table != "*" {
+			valid = slices.Contains(names, table) && (!hasField || field != "")
+		}
+		if !valid {
 			return nil, nil, fmt.Errorf("unknown exclusion %q", path)
 		}
 		if hidden[table] == nil {
@@ -79,6 +83,31 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		return nil, nil, errors.New("no discoverable tables")
 	}
 	return resources, hidden, nil
+}
+
+// Expand wildcard exclusions on the same catalog pass as inference, including
+// junctions without public roots. Exact table.column rules still reject typos.
+func excludeColumns(hidden map[string]map[string]bool, r Resource, cols []catalog.Column) error {
+	global := hidden["*"]
+	if len(global) == 0 {
+		return nil
+	}
+	for _, c := range cols {
+		if global[c.Name] {
+			if hidden[r.Table] == nil {
+				hidden[r.Table] = map[string]bool{}
+			}
+			hidden[r.Table][c.Name] = true
+		}
+	}
+	for _, fn := range r.Functions {
+		for _, field := range fn.Fields {
+			if global[field] {
+				return fmt.Errorf("excluded function column %s.%s", fn.Name, field)
+			}
+		}
+	}
+	return nil
 }
 
 func (my *Resource) checkView(cols []catalog.Column) error {
@@ -145,14 +174,15 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 		if hidden[c.Name] || c.Name == r.Tenant || r.Fields != nil && !slices.Contains(r.Fields, c.Name) {
 			continue
 		}
-		if !identifier.MatchString(c.Name) || scalar(c.Type) == nil && !c.Primary {
+		typ := scalar(r.fieldKind(c))
+		if !identifier.MatchString(c.Name) || typ == nil && !c.Primary {
 			continue
 		}
 		fields = append(fields, c.Name)
-		if scalar(c.Type) != jsonColumn && r.TextInputs[c.Name].Key == nil {
+		if typ != jsonColumn && r.Arrays[c.Name].Table == "" && r.TextInputs[c.Name].Key == nil {
 			groups = append(groups, c.Name)
 		}
-		if r.derivedSource(c.Name) == "" && !c.Primary && !c.Generated && !slices.Contains(r.Presets, c.Name) {
+		if _, embedded := r.JSONRows[c.Name]; !embedded && r.derivedSource(c.Name) == "" && !c.Primary && !c.Generated && !slices.Contains(r.Presets, c.Name) {
 			writes = append(writes, c.Name)
 		}
 		if !c.Primary && numeric(c) {
@@ -195,7 +225,11 @@ func resourceName(table string) string {
 // CatalogTables lists physical tables and only the views registered by the host.
 // The engine and configuration console use the same set of eligible sources.
 func (my Config) CatalogTables(ctx context.Context, db *sql.DB, d catalog.Dialect) ([]string, error) {
-	reader, ok := d.(catalog.Tables)
+	metadata, err := my.Catalog.Reader(db, d)
+	if err != nil {
+		return nil, err
+	}
+	reader, ok := metadata.(catalog.Tables)
 	if !ok {
 		return nil, errors.New("dialect cannot list tables")
 	}

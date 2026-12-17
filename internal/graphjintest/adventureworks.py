@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import subprocess
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import urlencode
@@ -44,24 +45,33 @@ def pipe(docker, source, target):
             raise RuntimeError("could not export the upstream schema or sample rows")
 
 
-def prepare(docker, upstream, work):
-    archive = work / "adventure.gz"
-    subprocess.run(
-        [
-            "curl",
-            "-fsSL",
-            "--retry",
-            "2",
-            "--max-time",
-            "120",
-            "-o",
-            str(archive),
-            ARCHIVE,
-        ],
-        check=True,
-    )
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != DIGEST:
-        raise ValueError("unexpected AdventureWorks archive digest")
+def sample_archive(directory):
+    def verified(path):
+        digest = hashlib.sha256()
+        with path.open("rb") as src:
+            while chunk := src.read(256 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest() == DIGEST
+
+    # Never publish partial downloads, even when several suites start together.
+    archive = directory / f"adventureworks-{DIGEST}.gz"
+    if archive.is_file() and verified(archive):
+        return archive
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        data = Path(tmp) / archive.name
+        subprocess.run(
+            ["curl", "-fsSL", "--retry", "2", "--max-time", "600", "-o", str(data), ARCHIVE],
+            check=True,
+        )
+        if not verified(data):
+            raise ValueError("unexpected AdventureWorks archive digest")
+        data.replace(archive)
+    return archive
+
+
+def prepare(docker, upstream):
+    archive = sample_archive(Path(__file__).resolve().parents[2] / "out" / "fixtures")
     for name in ("aw", "aw_source", "aw_rebuilt"):
         subprocess.run(docker + ["createdb", "-U", "postgres", name], check=True)
     with archive.open("rb") as data:
@@ -195,7 +205,12 @@ def observe(container, upstream, work, report, binary, case=None):
     export_documents(report)
     for lane, passed in counts.items():
         print(f"AdventureWorks {lane}: {passed}/{len(cases)}")
-    return counts["explicit"] == len(cases)
+    passed = counts["explicit"] == len(cases)
+    if passed and not case:
+        sample = Path(__file__).parent / "testdata/adventureworks/queries.graphql"
+        if sample.read_bytes() != (report / "adventureworks.graphql").read_bytes():
+            raise ValueError(f"refresh {sample} from {report / 'adventureworks.graphql'}")
+    return passed
 
 
 if __name__ == "__main__":
@@ -206,7 +221,7 @@ if __name__ == "__main__":
     parser.add_argument("--case", help="TestAdventureWorks 后的用例名，例如 CompositeFKJoin")
     parser.add_argument("--require-all", action="store_true")
     args = parser.parse_args()
-    prepare(["docker", "exec", "-i", args.container], args.upstream, args.work)
+    prepare(["docker", "exec", "-i", args.container], args.upstream)
     passed = observe(args.container, args.upstream, args.work, args.report, args.work / "original/suite", args.case)
     if args.require_all and not passed:
         raise SystemExit(1)

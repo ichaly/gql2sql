@@ -1,7 +1,7 @@
-@import 'tailwindcss';
-@import '@nuxt/ui';
+@import "tailwindcss";
+@import "@nuxt/ui";
 :root {
-  font-family: Inter, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --ui-primary: #5146dc;
   --ui-radius: 0.375rem;
   --line: #e4e7ee;
@@ -16,8 +16,8 @@ body {
 }
 button:not(:disabled),
 select,
-input[type='checkbox'],
-input[type='file'],
+input[type="checkbox"],
+input[type="file"],
 a {
   cursor: pointer;
 }
@@ -234,7 +234,7 @@ td:last-child {
   color: #a2acc0;
 }
 td {
-  height: 54px;
+  height: var(--row-height, 54px);
   max-width: 330px;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -269,7 +269,7 @@ tr.chosen,
   border-radius: 8px;
   margin-bottom: 12px;
 }
-input[type='checkbox'] {
+input[type="checkbox"] {
   accent-color: var(--ui-primary);
   width: 15px;
   height: 15px;
@@ -325,19 +325,52 @@ footer select {
   min-height: 100dvh;
   background: #f5f6fb;
 }
+.login-page {
+  color-scheme: light;
+  --ink: light-dark(#202339, #edf0fa);
+  --ui-text-muted: light-dark(#687289, #b4bfd4);
+  --ui-primary: light-dark(var(--light-primary, #5146dc), var(--dark-primary, #b9b3ff));
+  background: light-dark(var(--light-background, #f5f6fb), var(--dark-background, #101421));
+}
+.login-page[data-appearance="auto"] {
+  color-scheme: light dark;
+}
+.login-page[data-appearance="dark"] {
+  color-scheme: dark;
+}
+.login-art {
+  display: none;
+}
+@media (min-width: 450px) {
+  .login-split {
+    grid-template-columns: clamp(420px, 42%, 680px) 1fr;
+    gap: 0;
+    align-items: center;
+  }
+  .login-art {
+    display: grid;
+    position: relative;
+    place-items: center;
+    width: 100%;
+    min-height: 100dvh;
+    align-self: stretch;
+    overflow: hidden;
+    background: light-dark(#e4e9f6, #171d2d);
+  }
+}
 .login {
   display: grid;
   gap: 16px;
   color: var(--ink);
   width: min(94vw, 390px);
-  background: white;
+  background: light-dark(white, #202739);
   padding: 36px;
   border-radius: 18px;
   box-shadow: 0 14px 70px #31345310;
 }
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-width, 235px)), 1fr));
   gap: 16px;
   margin-top: 20px;
 }
@@ -392,6 +425,16 @@ body:has(dialog[open]) {
   max-height: 100%;
   border-radius: 0;
 }
+.singleton-page .panel {
+  margin: 0 auto;
+  width: min(100%, 840px);
+  height: auto;
+  max-height: none;
+  box-shadow: none;
+}
+.panel.editor:has(.translations-open .translation-editor) {
+  width: min(100%, 1120px);
+}
 .panel form {
   display: flex;
   flex-direction: column;
@@ -429,7 +472,7 @@ body:has(dialog[open]) {
 .control small {
   color: #cf483d;
 }
-.panel input:not([type='checkbox']),
+.panel input:not([type="checkbox"]),
 .panel select,
 textarea,
 .login input {
@@ -440,10 +483,25 @@ textarea,
   border-radius: 8px;
   background: #fff;
 }
+.login-page .login input {
+  border-color: light-dark(#d2d8e2, #53617b);
+  background: light-dark(#fff, #151b29);
+}
+.filter-group {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  border-left: 2px solid var(--ui-primary);
+  padding-left: 10px;
+}
+.filter-group legend {
+  color: var(--ui-text-muted);
+  font-size: 13px;
+}
 .rule {
   display: grid;
   align-items: center;
-  grid-template-columns: 1fr 85px 1fr 30px;
+  grid-template-columns: minmax(0, 1fr) 100px minmax(0, 1fr) 30px;
   gap: 5px;
 }
 .preview {
@@ -494,6 +552,20 @@ textarea,
   }
 }
 @media (max-width: 580px) {
+  .rule {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 30px;
+  }
+  .rule > :nth-child(3) {
+    grid-column: 1 / 3;
+  }
+  .rule > :last-child {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .filter-group {
+    padding-left: 5px;
+  }
+
   .search {
     width: 100%;
   }

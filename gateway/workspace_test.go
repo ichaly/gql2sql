@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,15 +31,25 @@ func TestWorkspaceComposition(t *testing.T) {
 		return db
 	}
 	cfg := engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }}
-	remote, err := engine.New(ctx, pool("customers"), sqlite.Dialect{}, cfg)
+	customers := pool("customers")
+	if _, err := customers.Exec("ALTER TABLE customers ADD COLUMN order_id INTEGER; INSERT INTO customers VALUES (1,10),(2,10),(3,20)"); err != nil {
+		t.Fatal(err)
+	}
+	crm := cfg
+	crm.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "customers", Search: engine.Search{Columns: []string{"id"}, CrossField: true}}}}
+	remote, err := engine.New(ctx, customers, sqlite.Dialect{}, crm)
 	if err != nil {
 		t.Fatal(err)
 	}
 	opts := admin.Options{Module: "orders", Base: cfg, Identify: func(context.Context) (string, error) { return "editor", nil }}
-	if err = gateway.Register(&opts.Registry, gateway.Config{Services: []gateway.Service{{Name: "crm", Local: remote}}}); err != nil {
+	if err = gateway.Register(&opts.Registry, gateway.Config{Services: []gateway.Service{{Name: "crm", Local: remote}, {Name: "unused", Local: remote}}}); err != nil {
 		t.Fatal(err)
 	}
-	w, err := admin.OpenWorkspace(ctx, pool("orders"), sqlite.Dialect{}, opts)
+	orders := pool("orders")
+	if _, err := orders.Exec("INSERT INTO orders VALUES (10),(30)"); err != nil {
+		t.Fatal(err)
+	}
+	w, err := admin.OpenWorkspace(ctx, orders, sqlite.Dialect{}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,10 +69,64 @@ func TestWorkspaceComposition(t *testing.T) {
 		}
 		return out.Body.String()
 	}
-	execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"0",document:{gateway:{services:["crm"]}}}){revision}}`, true)
-	execute(`mutation{publishEngineConfig(input:{module:"orders",expectedRevision:"1",sourceRevision:"1"}){revision}}`, true)
+	sources := func(revision string, want ...string) {
+		t.Helper()
+		data := execute(`{engineConfig(module:"orders"){loadedRevision loadedSources bindings{services}}}`, true)
+		var response struct {
+			Data struct {
+				EngineConfig struct {
+					LoadedRevision string
+					LoadedSources  []string
+					Bindings       struct{ Services []string }
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(data), &response); err != nil {
+			t.Fatal(err)
+		}
+		state := response.Data.EngineConfig
+		if state.LoadedRevision != revision || !slices.Equal(state.LoadedSources, want) || !slices.Equal(state.Bindings.Services, []string{"crm", "unused"}) {
+			t.Fatal(data)
+		}
+	}
+	sources("0", "orders")
+	const document = `{
+        resources:[{table:"orders",references:[{name:"recipients",column:"id"}]}],
+        gateway:{services:["crm"],relations:[{from:"orders.Orders.recipients",to:"crm.Customers.orderId[]"}]}
+    }`
+	preview := execute(`{previewEngineConfig(input:{module:"orders",document:`+document+`}){previewId added}}`, true)
+	for _, coord := range []string{"Query.customers(search:)", "Orders.recipients(search:)"} {
+		if !strings.Contains(preview, coord) {
+			t.Fatal(coord, preview)
+		}
+	}
+	execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"0",document:`+document+`}){revision}}`, true)
+	sources("0", "orders")
+	var reviewed struct {
+		Data struct{ PreviewEngineConfig struct{ PreviewID string } }
+	}
+	if err := json.Unmarshal([]byte(preview), &reviewed); err != nil || reviewed.Data.PreviewEngineConfig.PreviewID == "" {
+		t.Fatal(err, preview)
+	}
+	execute(`mutation{publishEngineConfig(input:{module:"orders",expectedRevision:"1",sourceRevision:"1",previewId:"`+reviewed.Data.PreviewEngineConfig.PreviewID+`"}){revision}}`, true)
+	sources("2", "orders", "crm")
 	execute(`{customers{countRows} orders{countRows} engineConfig(module:"orders"){loadedRevision}}`, true)
-	execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"2",document:{}}){revision} customers(delete:true,where:{id:{eq:1}}){__typename}}`, false)
+	if got := execute(`{orders(orderBy:{id:asc}){recipients(search:"2"){id}}}`, true); !strings.Contains(got, `"recipients":[{"id":"2"}]`) || !strings.Contains(got, `"recipients":[]`) {
+		t.Fatal(got)
+	}
+	if got := execute(`{orders(orderBy:{id:asc}){recipients(orderBy:{id:desc}){id}}}`, true); !strings.Contains(got, `"recipients":[{"id":"2"},{"id":"1"}]`) || !strings.Contains(got, `"recipients":[]`) {
+		t.Fatal(got)
+	}
+	if got := execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"2",document:{}}){revision} customers(delete:true,where:{id:{eq:1}}){__typename}}`, false); !strings.Contains(got, "configuration mutation must execute alone") {
+		t.Fatal(got)
+	}
+	var count int
+	if err := customers.QueryRow("SELECT COUNT(*) FROM customers WHERE id=1").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if got := execute(`{engineConfig(module:"orders"){revision}}`, true); !strings.Contains(got, `"revision":"2"`) {
+		t.Fatal(got)
+	}
 	if got := execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"0",document:{}}){revision}}`, false); !strings.Contains(got, "CONFIG_CONFLICT") {
 		t.Fatal(got)
 	}

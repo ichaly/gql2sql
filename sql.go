@@ -14,6 +14,7 @@ import (
 )
 
 type statement struct {
+	related    bool
 	dialect    catalog.Dialect
 	args       []any
 	conditions []string
@@ -33,15 +34,21 @@ func (my *statement) match(col, op string, value any) {
 	my.conditions = append(my.conditions, expr)
 }
 func matchIDs[T any](stmt *statement, column string, ids []T) {
+	stmt.conditions = append(stmt.conditions, inList(stmt, stmt.dialect.Quote(column), ids))
+}
+func inList[T any](stmt *statement, expr string, ids []T) string {
 	if len(ids) == 0 {
-		stmt.conditions = append(stmt.conditions, "1=0")
-		return
+		return "1=0"
 	}
-	params := make([]string, len(ids))
-	for i, id := range ids {
-		params[i] = stmt.bind(id)
+	return expr + " IN " + bindList(stmt, ids)
+}
+func bindList[T any](stmt *statement, ids []T) string {
+	offset := len(stmt.args)
+	stmt.args = slices.Grow(stmt.args, len(ids))
+	for _, id := range ids {
+		stmt.args = append(stmt.args, id)
 	}
-	stmt.conditions = append(stmt.conditions, stmt.dialect.Quote(column)+" IN ("+strings.Join(params, ",")+")")
+	return catalog.BindRows(stmt.dialect, 1, len(ids), offset)
 }
 func (my *statement) where() string {
 	if len(my.conditions) == 0 {
@@ -53,7 +60,17 @@ func (my *Engine) failed(ctx context.Context, err error) error {
 	if my.report != nil {
 		my.report(ctx, err)
 	}
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("operation timed out")
+	}
 	return errors.New("operation failed")
+}
+
+func loaderKey(v any) string {
+	if key, ok := v.(string); ok {
+		return key
+	}
+	return fmt.Sprint(v)
 }
 
 func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, records []map[string]any, selected map[string][]*ast.Field) error {
@@ -68,7 +85,7 @@ func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, recor
 		keys := map[string]bool{}
 		for _, row := range records {
 			if v := row[loader.Key]; v != nil {
-				keys[fmt.Sprint(v)] = true
+				keys[loaderKey(v)] = true
 			}
 		}
 		values, err := loader.Load(ctx, runner, slices.Sorted(maps.Keys(keys)))
@@ -77,7 +94,7 @@ func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, recor
 		}
 		for _, row := range records {
 			if v := row[loader.Key]; v != nil {
-				if value, ok := values[fmt.Sprint(v)]; ok {
+				if value, ok := values[loaderKey(v)]; ok {
 					row[f] = value
 				} else if loader.Key == f {
 					return fmt.Errorf("missing external text for %s", f)

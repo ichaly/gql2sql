@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -194,18 +196,27 @@ func TestHTTPSubscription(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", srv.URL, strings.NewReader(`{"query":"subscription{products{name}}"}`))
-	if err != nil {
-		t.Fatal(err)
+	const doc = "subscription{products{name}}"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(doc)))
+	connect := func(query string) *bufio.Reader {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, "POST", srv.URL, strings.NewReader(persistedBody(query, hash, 1, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Content-Type", "application/json")
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		if res.Header.Get("Content-Type") != "text/event-stream" {
+			t.Fatal(res.Status, res.Header)
+		}
+		return bufio.NewReader(res.Body)
 	}
-	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("Content-Type", "application/json")
-	res, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	reader := bufio.NewReader(res.Body)
+	reader := connect(doc)
 	read := func() string {
 		t.Helper()
 		var frame strings.Builder
@@ -220,6 +231,10 @@ func TestHTTPSubscription(t *testing.T) {
 			frame.WriteString(line)
 		}
 	}
+	if got := read(); !strings.Contains(got, `"products":[]`) {
+		t.Fatal(got)
+	}
+	reader = connect("")
 	if got := read(); !strings.Contains(got, `"products":[]`) {
 		t.Fatal(got)
 	}
@@ -307,6 +322,25 @@ func TestRegisteredDocumentsAndIntrospection(t *testing.T) {
 	if len(e.Execute(t.Context(), "{products{id}}", "", nil).Errors) == 0 {
 		t.Fatal("unregistered document")
 	}
+	if data, err := e.Introspect(t.Context()); err == nil || data != nil {
+		t.Fatal("export bypassed document registration")
+	}
+	c.Documents = []string{engine.IntrospectionQuery}
+	c.Authenticate = func(ctx context.Context, _ engine.Runner) (context.Context, error) {
+		if ctx.Value(identity{}) == nil {
+			return nil, errors.New("denied")
+		}
+		return ctx, nil
+	}
+	e = setup(t, db, sqlite.Dialect{}, c)
+	if data, err := e.Introspect(t.Context()); err == nil || data != nil {
+		t.Fatal("export bypassed authentication")
+	}
+	data, err := e.Introspect(context.WithValue(t.Context(), identity{}, "A"))
+	if err != nil || !bytes.Contains(data, []byte(`"mutationType":null`)) || bytes.Contains(data, []byte(`"tenant"`)) {
+		t.Fatalf("unexpected export: %v", err)
+	}
+	c.Authenticate = nil
 	c.Documents = nil
 	e = setup(t, db, sqlite.Dialect{}, c)
 	if len(e.Execute(t.Context(), "{totals:products{countRows}}", "", nil).Errors) == 0 {

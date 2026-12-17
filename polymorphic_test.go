@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
@@ -30,6 +32,7 @@ func unionFixture(t testing.TB, n int) (*sql.DB, engine.Config) {
 
 func TestUnionContract(t *testing.T) {
 	db, cfg := unionFixture(t, 2)
+	cfg.Refresh = 20 * time.Millisecond
 	ctx := context.WithValue(t.Context(), identity{}, "A")
 	type deny struct{}
 	cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
@@ -39,6 +42,8 @@ func TestUnionContract(t *testing.T) {
 		return policy(ctx, a)
 	}
 	d := sqlite.Dialect{}
+	var timeline *engine.Table
+	cfg.Extensions = []engine.Extension{func(s *engine.Schema) error { timeline = s.Table("timeline"); return nil }}
 	e := setup(t, db, d, &cfg)
 	rule := &cfg.Discovery.Overrides[0]
 	clear(rule.Polymorphic["item"].Targets)
@@ -51,6 +56,36 @@ func TestUnionContract(t *testing.T) {
 			t.Fatalf("access to %q not checked before SQL", field)
 		}
 	}
+	const filtered = `{timeline(where:{item:{source1:{label:{eq:"sample"}}}},limit:1){id}}`
+	if !timeline.CanFilter(ctx, "item.source1") || timeline.CanFilter(ctx, "item.missing") || timeline.CanFilter(ctx, "item") || len(timeline.FilterLinks()) != 2 {
+		t.Fatal(timeline.FilterLinks())
+	}
+	for _, field := range []string{"item", "kind", "item_id", "label"} {
+		denied := context.WithValue(ctx, deny{}, field)
+		c := &counting{Runner: db}
+		if r := e.ExecuteOn(denied, c, filtered, "", nil); len(r.Errors) == 0 || c.queries.Load() != 0 || field != "label" && timeline.CanFilter(denied, "item.source1") {
+			t.Fatal(field, r.Errors)
+		}
+	}
+	// Selection and filtering draw from the same expansion budget.
+	excessive := `{timeline(where:{or:[` + strings.Repeat(`{item:{source1:{id:{eq:1}}}}`, 127) + `]}){item{__typename}}}`
+	counter := &counting{Runner: db}
+	if r := e.ExecuteOn(ctx, counter, excessive, "", nil); len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Message, "too many polymorphic branches") || counter.queries.Load() != 0 {
+		t.Fatal(r.Errors)
+	}
+	const watch = `subscription Watch($filter:TimelineItemWhere!){timeline(where:{item:$filter},limit:1){id}}`
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := e.Subscribe(watchCtx, watch, "", map[string]any{"filter": map[string]any{"source1": map[string]any{"label": map[string]any{"eq": "sample"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame(t, stream, `{"timeline":[{"id":"1"}]}`)
+	exec(t, db, "UPDATE source1 SET label='changed'")
+	frame(t, stream, `{"timeline":[]}`)
+	cancel()
+	frame(t, stream, "")
+	cfg.Extensions = nil
 	for _, targets := range []map[string]string{nil, {"a": "missing"}, {"a": "source1", "b": "source1"}, {"": "source0"}} {
 		rule.Polymorphic["item"] = engine.Polymorphic{ID: "item_id", Kind: "kind", Targets: targets}
 		if _, err := engine.New(ctx, db, d, cfg); err == nil {
@@ -58,6 +93,11 @@ func TestUnionContract(t *testing.T) {
 		}
 	}
 	rule.Polymorphic["item"] = engine.Polymorphic{ID: "item_id", Kind: "kind", Targets: map[string]string{"a": "source0"}}
+	rule.Polymorphic["and"] = rule.Polymorphic["item"]
+	if _, err := engine.New(ctx, db, d, cfg); err == nil {
+		t.Fatal("accepted logical operator as a union filter name")
+	}
+	delete(rule.Polymorphic, "and")
 	rule.Writable = []string{"item_id"}
 	if _, err := engine.New(ctx, db, d, cfg); err == nil {
 		t.Fatal("writable target key accepted")
@@ -89,6 +129,31 @@ func BenchmarkPolymorphicPage(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				success(b, e.Execute(ctx, doc, "", nil))
+			}
+		})
+	}
+}
+
+func BenchmarkPolymorphicFilter(b *testing.B) {
+	for _, n := range []int{2, 8} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			db, cfg := unionFixture(b, n)
+			e := setup(b, db, sqlite.Dialect{}, &cfg)
+			ctx := context.WithValue(b.Context(), identity{}, "A")
+			const query = `{timeline(where:{item:{source1:{label:{eq:"sample"}}}},limit:50){id}}`
+			c := &counting{Runner: db}
+			rows := success(b, e.ExecuteOn(ctx, c, query, "", nil))["timeline"].([]any)
+			if len(rows) != 50 || c.queries.Load() != 1 {
+				b.Fatal(len(rows), c.queries.Load())
+			}
+			for i, row := range rows {
+				if row.(map[string]any)["id"] != fmt.Sprint(i*n+1) {
+					b.Fatal(i, row)
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				success(b, e.Execute(ctx, query, "", nil))
 			}
 		})
 	}

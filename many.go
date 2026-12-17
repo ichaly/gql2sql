@@ -11,15 +11,27 @@ import (
 	"gitee.com/ichaly/gql2sql/catalog"
 )
 
+// MembershipChange contains the authorized parent ID and the two complete
+// sets of target IDs, deduplicated and sorted lexicographically.
+type MembershipChange struct {
+	ID            string
+	Before, After []string
+}
+
+// MembershipHook runs once in the current transaction after a set changes.
+// Returning an error aborts the mutation. Use the supplied runner for writes.
+type MembershipHook func(context.Context, Runner, Grant, MembershipChange) error
+
 // Many connects the primary keys of two resources through a local table.
 // End.Column is in the junction table; End.Field is on End.Table.
 type Many struct {
 	Table  string `json:"table"`
 	Tenant string `json:"tenant,omitempty"`
 	// Set names an opt-in mutation replacing memberships from the From end.
-	Set  string `json:"set,omitempty"`
-	From End    `json:"from"`
-	To   End    `json:"to"`
+	Set      string         `json:"set,omitempty"`
+	AfterSet MembershipHook `json:"-" yaml:"-"`
+	From     End            `json:"from"`
+	To       End            `json:"to"`
 }
 type End struct {
 	Table  string `json:"table"`
@@ -30,6 +42,7 @@ type collection struct {
 	pivot, target *model
 	from, to      string
 	set           string
+	afterSet      MembershipHook
 }
 
 func pivotModel(r Resource, cols []catalog.Column) *model {
@@ -43,7 +56,7 @@ func pivotModel(r Resource, cols []catalog.Column) *model {
 	return m
 }
 
-func connectMany(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config, tables, pivots map[string]*model, hidden map[string]map[string]bool) error {
+func connectMany(ctx context.Context, db *sql.DB, dialect catalog.Dialect, d catalog.ColumnReader, c Config, tables, pivots map[string]*model, hidden map[string]map[string]bool, unique catalog.KeySets) error {
 	configured := map[string]bool{}
 	names := map[string]*model{}
 	for _, m := range tables {
@@ -66,8 +79,11 @@ func connectMany(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config, t
 			}
 			p = pivotModel(Resource{Name: resourceName(r.Table), Table: r.Table}, cols)
 		}
+		if r.Set == "" && r.AfterSet != nil {
+			return fmt.Errorf("%s: AfterSet requires Set", r.Table)
+		}
 		if r.Set != "" {
-			if err := editableMany(ctx, db, d, p, r); err != nil {
+			if err := editableMany(dialect, p, r, unique[p.Table]); err != nil {
 				return err
 			}
 		}
@@ -75,19 +91,18 @@ func connectMany(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config, t
 			return err
 		}
 	}
-	keys, hasKeys := d.(catalog.UniqueKeys)
 	reader, hasRefs := d.(catalog.Relations)
-	if c.Resources == nil && hasKeys && hasRefs {
+	if c.Resources == nil && len(unique) > 0 && hasRefs {
 		all := maps.Clone(pivots)
 		maps.Copy(all, tables)
 		for _, p := range all {
-			if configured[p.Table] {
+			if configured[p.Table] || len(unique[p.Table]) == 0 {
 				continue
 			}
 			refs := p.foreign
 			if tables[p.Table] == nil {
 				var err error
-				refs, err = reader.Relations(ctx, db, p.Table)
+				refs, _, err = reader.Relations(ctx, db, p.Table)
 				if err != nil {
 					return err
 				}
@@ -95,11 +110,7 @@ func connectMany(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config, t
 			if len(refs) < 2 {
 				continue
 			}
-			unique, err := keys.UniqueKeys(ctx, db, p.Table)
-			if err != nil {
-				return err
-			}
-			if r := inferMany(p, tables, hidden[p.Table], unique, refs); r.Table != "" {
+			if r := inferMany(p, tables, hidden[p.Table], unique[p.Table], refs); r.Table != "" {
 				if err := bindMany(p, r, tables, hidden, names); err != nil {
 					return err
 				}
@@ -125,7 +136,28 @@ func connectMany(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config, t
 
 // Only a complete unique key with one unambiguous foreign key per end
 // proves membership. Ignore self-links until the caller names both directions.
-func inferMany(p *model, tables map[string]*model, hidden map[string]bool, unique [][]string, refs []catalog.Relation) Many {
+// A key shared with the conflict resolver must stay intact.
+func endpointPair(key []string, tenant string) (string, string) {
+	var left, right string
+	for _, column := range key {
+		if column == "" {
+			return "", ""
+		}
+		if column == tenant {
+			continue
+		}
+		if left == "" {
+			left = column
+		} else if right == "" {
+			right = column
+		} else {
+			return "", ""
+		}
+	}
+	return left, right
+}
+
+func inferMany(p *model, tables map[string]*model, hidden map[string]bool, unique []catalog.UniqueKey, refs []catalog.Relation) Many {
 	ends := map[string]End{}
 	for _, ref := range refs {
 		t := tables[ref.Table]
@@ -143,24 +175,18 @@ func inferMany(p *model, tables map[string]*model, hidden map[string]bool, uniqu
 	}
 	var chosen Many
 	for _, key := range unique {
-		if p.Tenant != "" {
-			key = slices.DeleteFunc(key, func(col string) bool { return col == p.Tenant })
-		}
-		if len(key) != 2 {
-			continue
-		}
-		a, b := ends[key[0]], ends[key[1]]
+		left, right := endpointPair(key.Columns, p.Tenant)
+		a, b := ends[left], ends[right]
 		if a.Table == "" || b.Table == "" || a.Table == b.Table {
 			continue
 		}
 		if a.Column > b.Column {
 			a, b = b, a
 		}
-		r := Many{Table: p.Table, From: a, To: b}
-		if chosen.Table != "" && chosen != r {
+		if chosen.Table != "" && (chosen.From != a || chosen.To != b) {
 			return Many{}
 		}
-		chosen = r
+		chosen = Many{Table: p.Table, From: a, To: b}
 	}
 	return chosen
 }
@@ -203,7 +229,7 @@ func bindMany(p *model, r Many, tables map[string]*model, hidden map[string]map[
 		if src.many == nil {
 			src.many = map[string]collection{}
 		}
-		src.many[field] = collection{p, dst, from.Column, to.Column, set}
+		src.many[field] = collection{p, dst, from.Column, to.Column, set, r.AfterSet}
 		return nil
 	}
 	if err := attach(left, right, r.From, r.To, r.Set); err != nil {

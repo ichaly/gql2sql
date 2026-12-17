@@ -2,40 +2,58 @@ package gql2sql
 
 import (
 	"errors"
+	"math"
 
 	gql "github.com/gql-go/graphql"
 )
 
-var boundsFields = [...]string{"west", "south", "east", "north"}
-
-func boundsInput(name string) *gql.InputObjectFieldConfig {
-	fields := gql.InputObjectConfigFieldMap{}
-	for _, key := range boundsFields {
-		fields[key] = &gql.InputObjectFieldConfig{Type: required(gql.Float)}
-	}
-	return &gql.InputObjectFieldConfig{Type: gql.NewInputObject(gql.InputObjectConfig{Name: name + "Bounds", Fields: fields}), Description: "严格位于 WGS84 矩形内，不含边界。经度 -180 至 180，纬度 -90 至 90，西小于东，南小于北。"}
+type pointInput struct {
+	suffix, description string
+	fields              []string
 }
 
-func (my *tableCompiler) inside(t *tableSchema, alias string, value any) (string, error) {
+var pointInputs = map[string]pointInput{
+	"inside": {"Bounds", "严格位于 WGS84 矩形内，不含边界。西小于东，南小于北。", []string{"west", "south", "east", "north"}},
+	"near":   {"Radius", "与 WGS84 中心点的椭球距离不超过 meters 米，含边界。", []string{"longitude", "latitude", "meters"}},
+}
+
+func (my pointInput) input(name string) *gql.InputObjectFieldConfig {
+	fields := gql.InputObjectConfigFieldMap{}
+	for _, key := range my.fields {
+		fields[key] = &gql.InputObjectFieldConfig{Type: required(gql.Float)}
+	}
+	return &gql.InputObjectFieldConfig{Type: gql.NewInputObject(gql.InputObjectConfig{Name: name + my.suffix, Fields: fields}), Description: my.description + "经度 -180 至 180，纬度 -90 至 90。"}
+}
+
+func (my *tableCompiler) pointFilter(t *tableSchema, alias, field string, value any) (string, error) {
 	obj, _ := value.(map[string]any)
-	var bounds [4]float64
-	for i, key := range boundsFields {
+	var coord [4]float64
+	keys := pointInputs[field].fields
+	for i, key := range keys {
 		n, ok := obj[key].(float64)
 		limit := 180.0
 		if i%2 != 0 {
 			limit = 90
 		}
-		if !ok || !(n >= -limit && n <= limit) {
+		if key == "meters" {
+			if !ok || !(n >= 0 && n <= math.MaxFloat64) {
+				return "", errors.New("near requires a nonnegative distance")
+			}
+		} else if !ok || !(n >= -limit && n <= limit) {
 			return "", errors.New("invalid coordinate: " + key)
 		}
-		bounds[i] = n
+		coord[i] = n
 	}
-	if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
-		return "", errors.New("inside requires west < east and south < north")
+	render := t.model.points.Near
+	if field == "inside" {
+		if coord[0] >= coord[2] || coord[1] >= coord[3] {
+			return "", errors.New("inside requires west < east and south < north")
+		}
+		render = t.model.points.Inside
 	}
-	params := make([]string, len(bounds))
-	for i, v := range bounds {
-		params[i] = my.bind(v)
+	params := make([]string, len(keys))
+	for i := range keys {
+		params[i] = my.bind(coord[i])
 	}
-	return t.model.inside(t.value(my.dialect, alias, t.model.Point), params), nil
+	return render(t.value(my.dialect, alias, t.model.Point), params), nil
 }

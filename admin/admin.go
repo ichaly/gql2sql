@@ -14,7 +14,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -146,7 +147,7 @@ func (my *Server) Settings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not save configuration", 500)
 		return
 	}
-	my.current.Store(next)
+	my.current.Swap(next).engine.Retire()
 	w.Header().Set("ETag", next.tag)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -170,7 +171,12 @@ func persist(path string, data []byte) error {
 }
 
 func (my *Server) catalog(w http.ResponseWriter, r *http.Request) {
-	result, err := my.tables(r.Context())
+	names, err := my.catalogNames(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "catalog unavailable", 500)
+		return
+	}
+	result, err := my.tables(r.Context(), names, func(string) bool { return true })
 	if err != nil {
 		http.Error(w, "catalog unavailable", 500)
 		return
@@ -185,29 +191,94 @@ type tableInfo struct {
 	UniqueKeys  [][]string         `json:"uniqueKeys"`
 }
 
-func (my *Server) tables(ctx context.Context) (map[string]tableInfo, error) {
-	tables, err := my.base.CatalogTables(ctx, my.db, my.dialect)
+type catalogSearch string
+
+func searchTerm(args map[string]any) catalogSearch {
+	text, _ := args["search"].(string)
+	return catalogSearch(strings.ToLower(strings.TrimSpace(text)))
+}
+
+func (my catalogSearch) score(name string) int {
+	if my == "" {
+		return 0
+	}
+	name = strings.ToLower(name)
+	switch strings.Index(name, string(my)) {
+	case -1:
+		return 0
+	case 0:
+		if len(name) == len(my) {
+			return 3
+		}
+		return 2
+	default:
+		return 1
+	}
+}
+
+func (my *Server) catalogNames(ctx context.Context, args map[string]any) ([]string, error) {
+	offset, _ := args["offset"].(int)
+	limit, bounded := args["limit"].(int)
+	if offset < 0 || bounded && limit < 1 {
+		return nil, errors.New("invalid catalog pagination")
+	}
+	names, err := my.base.CatalogTables(ctx, my.db, my.dialect)
 	if err != nil {
 		return nil, err
 	}
-	result := map[string]tableInfo{}
-	for _, table := range tables {
-		if catalog.Internal(table) {
-			continue
+	names = slices.DeleteFunc(names, catalog.Internal)
+	if args == nil {
+		return names, nil
+	}
+	if term := searchTerm(args); term != "" {
+		// Group matches before paging. Fetch column and constraint metadata only for the page.
+		var groups [3][]string
+		for _, name := range names {
+			if score := term.score(name); score != 0 {
+				groups[3-score] = append(groups[3-score], name)
+			}
 		}
-		cols, err := my.dialect.Columns(ctx, my.db, table)
+		names = names[:0]
+		for _, group := range groups {
+			slices.Sort(group)
+			names = append(names, group...)
+		}
+	} else {
+		slices.Sort(names)
+	}
+	if offset >= len(names) {
+		return nil, nil
+	}
+	names = names[offset:]
+	if bounded {
+		names = names[:min(limit, len(names))]
+	}
+	return names, nil
+}
+
+func (my *Server) tables(ctx context.Context, tables []string, selected func(string) bool) (map[string]tableInfo, error) {
+	metadata, err := my.base.Catalog.Reader(my.db, my.dialect)
+	if err != nil {
+		return nil, err
+	}
+	var unique catalog.KeySets
+	if keys, ok := metadata.(catalog.UniqueKeys); ok && selected("uniqueKeys") {
+		unique, err = keys.UniqueKeys(ctx, my.db, tables)
 		if err != nil {
 			return nil, err
 		}
-		info := tableInfo{Columns: cols}
-		if refs, ok := my.dialect.(catalog.Relations); ok {
-			info.ForeignKeys, err = refs.Relations(ctx, my.db, table)
+	}
+	result := map[string]tableInfo{}
+	for _, table := range tables {
+		info := tableInfo{UniqueKeys: unique.Columns(table)}
+		if selected("columns") || selected("lockedFields") {
+			info.Columns, err = metadata.Columns(ctx, my.db, table)
 			if err != nil {
 				return nil, err
 			}
 		}
-		if keys, ok := my.dialect.(catalog.UniqueKeys); ok {
-			info.UniqueKeys, err = keys.UniqueKeys(ctx, my.db, table)
+		if refs, ok := metadata.(catalog.Relations); ok && selected("foreignKeys") {
+			info.ForeignKeys, _, err = refs.Relations(ctx, my.db, table)
 			if err != nil {
 				return nil, err
 			}

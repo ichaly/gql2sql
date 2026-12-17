@@ -17,7 +17,7 @@ type link struct {
 	target *model
 }
 
-func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables map[string]*model, discovery *Discovery) error {
+func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, tables map[string]*model, discovery *Discovery) error {
 	if !my.discovered && len(my.Relations) == 0 && len(my.Joins) == 0 {
 		return nil
 	}
@@ -57,7 +57,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 	if !ok {
 		return errors.New("dialect cannot read relations")
 	}
-	refs, err := reader.Relations(ctx, db, my.Table)
+	refs, groups, err := reader.Relations(ctx, db, my.Table)
 	if err != nil {
 		return err
 	}
@@ -100,11 +100,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.Dialect, tables
 			return err
 		}
 	}
-	if reader, ok := d.(catalog.CompositeRelations); ok && discovery != nil && discovery.CompositeReads {
-		groups, err := reader.CompositeRelations(ctx, db, my.Table)
-		if err != nil {
-			return err
-		}
+	if discovery != nil && discovery.CompositeReads {
 		for _, refs := range groups {
 			if len(refs) > 0 {
 				counts[refs[0].Table]++

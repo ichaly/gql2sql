@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { load, history, snapshot, preview, mutate, moduleName } from './api'
-import type { Config, Resource, Table, State, Version } from './api'
+import DocumentSignatures from './components/DocumentSignatures.vue'
+import type { Config, ConfigEvent, Diff, Resource, Table, State, Version } from './api'
 import FieldIcon from './components/FieldIcon.vue'
 import ConsoleNav from './components/ConsoleNav.vue'
 import { zh_cn } from '@nuxt/ui/locale'
@@ -37,7 +38,8 @@ const busy = ref(false),
   error = ref(''),
   notice = ref(''),
   versions = ref<Version[]>([]),
-  diff = ref<{ added: string[] | null; removed: string[] | null }>(),
+  events = ref<ConfigEvent[]>([]),
+  diff = ref<Diff>(),
   confirm = ref(false),
   restore = ref(''),
   historyEnd = ref(false)
@@ -128,9 +130,17 @@ function toggle(key: string) {
   const e = doc.value.exclude ?? []
   doc.value.exclude = hidden(key) ? e.filter((x) => x !== key) : [...e, key]
 }
+const eventLabels = {
+  previewEngineConfig: '预览',
+  saveEngineConfigDraft: '保存草稿',
+  publishEngineConfig: '发布',
+  restoreEngineConfig: '回滚',
+}
 async function listHistory(more = false) {
-  const page = (await history(more ? versions.value.at(-1)?.revision : undefined))
-    .engineConfigHistory
+  const { engineConfigHistory: page, engineConfigEvents } = await history(
+    more ? versions.value.at(-1)?.revision : undefined,
+  )
+  events.value = engineConfigEvents
   versions.value = more ? [...versions.value, ...page] : page
   historyEnd.value = page.length < 20
 }
@@ -155,12 +165,21 @@ async function review(revision = '') {
 }
 async function publish() {
   await run(async () => {
+    const review = diff.value
+    if (!review || Date.parse(review.expiresAt) <= Date.now())
+      throw new Error('预览已过期，请取消后重新预览。')
     let rev = state.value!.revision
-    if (!restore.value && (dirty.value || state.value!.kind !== 'draft'))
-      rev = (await mutate('saveEngineConfigDraft', rev, { document: doc.value }))
-        .saveEngineConfigDraft.revision
+    if (!restore.value && (dirty.value || state.value!.kind !== 'draft')) {
+      const { saveEngineConfigDraft: draft } = await mutate('saveEngineConfigDraft', rev, {
+        document: doc.value,
+      })
+      rev = draft.revision
+      Object.assign(state.value!, { revision: rev, kind: draft.kind, document: draft.document })
+      doc.value = JSON.parse(draft.document)
+    }
     await mutate(restore.value ? 'restoreEngineConfig' : 'publishEngineConfig', rev, {
       sourceRevision: restore.value || rev,
+      previewId: review.previewId,
     })
     confirm.value = false
     await reload()
@@ -230,6 +249,9 @@ onMounted(() =>
                 数据表
               </div>
               <h1>{{ section === '资源配置' ? selected || '数据表' : section }}</h1>
+              <p v-if="section === '资源配置' && current?.estimatedRows != null" class="catalog-comment">
+                约 {{ current.estimatedRows }} 行
+              </p>
               <p v-if="section === '资源配置' && current?.comment" class="catalog-comment">
                 {{ current.comment }}
               </p>
@@ -345,9 +367,30 @@ onMounted(() =>
             :doc="doc"
             :tables="tables.map((t) => t.name)"
             :bindings="state.bindings"
+            :loaded-sources="state.loadedSources"
+            :loaded-documents="state.loadedDocuments"
+            :host-read-only="state.hostReadOnly"
             @patch="Object.assign(doc, $event)"
             @replace="doc = $event" />
           <section v-if="section === '版本历史'" class="panel">
+            <div class="flex items-center justify-between">
+              <h2>版本历史</h2>
+              <UButton variant="ghost" label="刷新记录" :loading="busy" @click="run(() => listHistory())" />
+            </div>
+            <details class="mb-4">
+              <summary class="cursor-pointer">本实例最近操作 · {{ events.length }}</summary>
+              <p v-if="!events.length">暂无操作记录。</p>
+              <div v-for="(event, i) in events" :key="i" class="entry">
+                <span>
+                  <b>{{ eventLabels[event.operation] }}</b>
+                  <template v-if="event.revision"> · v{{ event.revision }}</template>
+                  <br />
+                  <small>{{ event.createdAt }}</small>
+                </span>
+                <span v-if="event.errorCount" class="text-error">失败 · {{ event.errorCount }} 个错误</span>
+                <span v-else>成功 · {{ event.changeCount }} 项配置变化</span>
+              </div>
+            </details>
             <div v-if="!versions.length && !error" class="empty" role="status">
               <UIcon name="i-lucide-history" class="size-8 text-muted" />
               <h2>{{ busy ? '正在加载版本…' : '暂无版本记录' }}</h2>
@@ -424,12 +467,21 @@ onMounted(() =>
     </UModal>
     <UModal v-model:open="confirm" :title="restore ? '预览回滚' : '预览发布'">
       <template #body>
+        <p v-if="diff" class="text-sm text-muted" :title="diff.catalogRevision">
+          目录 {{ diff.catalogRevision.slice(0, 12) }} · 预览有效至 {{ new Date(diff.expiresAt).toLocaleTimeString() }}
+        </p>
         <section v-for="k in ['added', 'removed'] as const" :key="k" class="diff-section">
-          <h3>{{ k === 'added' ? '新增字段' : '移除字段' }}</h3>
+          <h3>{{ k === 'added' ? '新增字段和参数' : '移除字段和参数' }}</h3>
           <ul v-if="diff?.[k]?.length" class="changes">
             <li v-for="field in diff[k]" :key="field">{{ field }}</li>
           </ul>
           <p v-else>无</p>
+        </section>
+        <section v-for="k in ['addedDocuments', 'removedDocuments'] as const" :key="k">
+          <template v-if="diff?.[k].length">
+            <h3>{{ k === 'addedDocuments' ? '新增注册文档' : '移除注册文档' }}</h3>
+            <DocumentSignatures :documents="diff[k]" />
+          </template>
         </section>
         <p v-if="error" role="alert" class="alert">{{ error }}</p>
       </template>

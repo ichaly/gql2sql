@@ -280,6 +280,11 @@ func TestAssetReplace(t *testing.T) {
 	exec := func(q string) { t.Helper(); _, err := db.Exec(q); check(err) }
 	exec("INSERT INTO app_storage(tenant_id) VALUES ('replace')")
 	defer exec("DELETE FROM app_storage WHERE tenant_id='replace'")
+	exec("INSERT INTO app_roles(tenant_id,name,builtin) VALUES ('replace','editor',1)")
+	defer exec("DELETE FROM app_roles WHERE tenant_id='replace'")
+	exec("INSERT INTO app_policies(tenant_id,name,access_level) VALUES ('replace','editor','editor')")
+	defer exec("DELETE FROM app_policies WHERE tenant_id='replace'")
+	exec("INSERT INTO app_role_policies(role_id,policy_id,tenant_id) SELECT r.id,p.id,r.tenant_id FROM app_roles r JOIN app_policies p ON p.tenant_id=r.tenant_id WHERE r.tenant_id='replace'")
 	exec("INSERT INTO app_accounts(id,tenant_id,name,role) VALUES ('writer','replace','writer','editor')")
 	defer exec("DELETE FROM app_accounts WHERE id='writer'")
 	defer exec("DELETE FROM app_uploads WHERE owner_id='writer'")

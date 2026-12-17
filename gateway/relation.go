@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
+	"gitee.com/ichaly/gql2sql/internal/querylimit"
 	collect "github.com/99designs/gqlgen/graphql"
 	"github.com/nautilus/graphql"
 
@@ -20,9 +22,17 @@ type backend struct {
 	raw    graphql.Queryer
 	links  map[string]edge
 }
+
+const joinBatch = 200
+
+var oversizedBatch = errors.New("joined query exceeds document budget")
+
 type edge struct {
-	field, target, key string
-	to                 *backend
+	many        bool
+	pageFloor   int
+	root        *ast.FieldDefinition
+	target, key string
+	to          *backend
 }
 
 // Coordinates use service.Type.field. The target filter exposes the physical
@@ -32,10 +42,10 @@ func coordinate(s string) (service, resource, field string, ok bool) {
 	resource, field, ok = strings.Cut(rest, ".")
 	return service, resource, field, ok && !strings.Contains(field, ".") && field != ""
 }
-func (my *backend) listRoot(entity *ast.Definition, key string) string {
+func (my *backend) listRoot(entity *ast.Definition, key string, many bool) *ast.FieldDefinition {
 	field := entity.Fields.ForName(key)
-	if field == nil || field.Type.Name() != "ID" {
-		return ""
+	if field == nil || field.Type.Elem != nil || (!many && field.Type.Name() != "ID") {
+		return nil
 	}
 	for _, root := range my.schema.Query.Fields {
 		if root.Type.String() != "["+entity.Name+"!]!" || root.Arguments.ForName("limit") == nil {
@@ -55,17 +65,22 @@ func (my *backend) listRoot(entity *ast.Definition, key string) string {
 		}
 		comparison := my.schema.Types[pk.Type.Name()]
 		if comparison != nil {
-			if in := comparison.Fields.ForName("in"); in != nil && in.Type.String() == "[ID!]" {
-				return root.Name
+			if many {
+				if eq := comparison.Fields.ForName("eq"); eq != nil && eq.Type.Elem == nil && slices.Contains([]string{"Int", "String", "ID"}, eq.Type.Name()) {
+					return root
+				}
+			} else if in := comparison.Fields.ForName("in"); in != nil && in.Type.String() == "[ID!]" {
+				return root
 			}
 		}
 	}
-	return ""
+	return nil
 }
 func connect(services map[string]*backend, relations map[string]string) error {
 	for from, to := range relations {
 		srcName, resource, field, ok := coordinate(from)
-		dstName, target, key, valid := coordinate(to)
+		coord, many := strings.CutSuffix(to, "[]")
+		dstName, target, key, valid := coordinate(coord)
 		src, dst := services[srcName], services[dstName]
 		if !ok || !valid || src == nil || dst == nil {
 			return fmt.Errorf("invalid relation %s -> %s", from, to)
@@ -83,11 +98,40 @@ func connect(services map[string]*backend, relations map[string]string) error {
 		if parent.Fields.ForName(field) != nil || ref == nil || ref.Type.String() != "ID" {
 			return fmt.Errorf("missing reference or duplicate field %s", from)
 		}
-		if dst.listRoot(entity, key) == "" {
-			return fmt.Errorf("missing primary key batch lookup for %s", to)
+		root := dst.listRoot(entity, key, many)
+		if root == nil {
+			return fmt.Errorf("missing batch lookup for %s", to)
 		}
-		parent.Fields = append(parent.Fields, &ast.FieldDefinition{Name: field, Type: ast.NamedType(target, nil)})
-		src.links[resource+"."+field] = edge{field, target, key, dst}
+		relation := &ast.FieldDefinition{Name: field, Type: ast.NamedType(target, nil)}
+		where := root.Arguments.ForName("where")
+		if and := dst.schema.Types[where.Type.Name()].Fields.ForName("and"); and != nil && and.Type.Elem != nil && and.Type.Name() == where.Type.Name() {
+			relation.Arguments = append(relation.Arguments, where)
+		}
+		for _, pair := range [][2]string{{"unrestricted", "Boolean"}, {"search", "String"}} {
+			if arg := root.Arguments.ForName(pair[0]); arg != nil && arg.Type.Elem == nil && arg.Type.Name() == pair[1] {
+				relation.Arguments = append(relation.Arguments, arg)
+			}
+		}
+		if many {
+			if relation.Arguments.ForName("where") == nil {
+				return fmt.Errorf("missing and filter for %s", to)
+			}
+			relation.Type = root.Type
+			for _, name := range []string{"limit", "offset", "after", "before", "orderBy", "distinct", "bucket", "timeZone"} {
+				if arg := root.Arguments.ForName(name); arg != nil {
+					relation.Arguments = append(relation.Arguments, arg)
+				}
+			}
+		}
+		parent.Fields = append(parent.Fields, relation)
+		// An ordinary engine advertises a default no larger than its cap.
+		// Analytics engines omit the default and always accept a full batch.
+		floor := joinBatch
+		if v := root.Arguments.ForName("limit").DefaultValue; v != nil {
+			n, _ := strconv.Atoi(v.Raw)
+			floor = min(joinBatch, max(1, n))
+		}
+		src.links[resource+"."+field] = edge{many, floor, root, target, key, dst}
 	}
 	// A delegated source resolves the full selection through its batch edges.
 	// Advertise reachable target objects to the existing same-location planner.
@@ -127,11 +171,14 @@ type join struct {
 	path      []string
 	edge      edge
 	selection ast.SelectionSet
+	args      ast.ArgumentList
 }
 type projection struct {
-	fields ast.SelectionSet
-	joins  []join
-	used   map[string]bool
+	selections int
+	filters    ast.VariableDefinitionList
+	fields     ast.SelectionSet
+	joins      []join
+	used       map[string]bool
 }
 
 func (my *backend) project(op *collect.OperationContext, parent string, set ast.SelectionSet, path []string, p *projection) (ast.SelectionSet, error) {
@@ -146,12 +193,10 @@ func (my *backend) project(op *collect.OperationContext, parent string, set ast.
 	for _, f := range collect.CollectFields(op, set, append(slices.Clone(t.Interfaces), parent, "")) {
 		field := *f.Field
 		field.Directives = nil // CollectFields evaluated skip/include.
-		for _, v := range graphql.ExtractVariables(field.Arguments) {
-			p.used[v] = true
-		}
 		child := append(slices.Clone(path), field.Alias)
 		if e, ok := my.links[parent+"."+field.Name]; ok {
-			p.joins = append(p.joins, join{child, e, f.Selections})
+			p.joins = append(p.joins, join{child, e, f.Selections, field.Arguments})
+			field.Arguments = nil
 			field.Name += "Key"
 			field.SelectionSet = nil
 		} else if len(f.Selections) > 0 {
@@ -165,6 +210,10 @@ func (my *backend) project(op *collect.OperationContext, parent string, set ast.
 				return nil, err
 			}
 		}
+		for _, v := range graphql.ExtractVariables(field.Arguments) {
+			p.used[v] = true
+		}
+		p.selections++
 		result = append(result, &field)
 	}
 	// When all selected children are skipped, preserve the object and strip the
@@ -179,6 +228,7 @@ func (my *backend) project(op *collect.OperationContext, parent string, set ast.
 type joined struct {
 	*backend
 	composed *ast.Schema
+	service  string
 }
 
 // Inspect named fragments separately, once each. A field with the same alias
@@ -209,8 +259,13 @@ func (my joined) needs(doc *ast.QueryDocument) bool {
 }
 func (my joined) Query(ctx context.Context, in *graphql.QueryInput, out any) error {
 	doc := in.QueryDocument
-	if !my.needs(doc) {
-		return my.raw.Query(ctx, in, out)
+	var failed unavailable
+	if len(my.links) == 0 || !my.needs(doc) {
+		err := my.raw.Query(ctx, in, out)
+		var ok bool
+		if failed, ok = err.(unavailable); !ok || doc == nil {
+			return err
+		}
 	}
 	operation := doc.Operations.ForName(in.OperationName)
 	if operation == nil {
@@ -221,6 +276,9 @@ func (my joined) Query(ctx context.Context, in *graphql.QueryInput, out any) err
 		return err
 	}
 	op := &collect.OperationContext{Doc: doc, Operation: operation, Variables: vars}
+	if failed.cause != nil {
+		return failed.roots(op, out)
+	}
 	root := my.schema.Query
 	if operation.Operation == ast.Mutation {
 		root = my.schema.Mutation
@@ -230,18 +288,30 @@ func (my joined) Query(ctx context.Context, in *graphql.QueryInput, out any) err
 	if err != nil {
 		return err
 	}
-	data, err := my.fetch(ctx, op, p, "", nil)
+	data, err := my.fetch(ctx, op, p, nil)
+	if failed, ok := err.(unavailable); ok {
+		return failed.roots(op, out)
+	}
 	if err != nil {
 		return err
 	}
+	var failures joinFailures
+	if err := failures.fill(ctx, op, data, p.joins); err != nil {
+		return err
+	}
 	*out.(*map[string]any) = data
+	if failures {
+		return my.report(op, data)
+	}
 	return nil
 }
-func (my *backend) fetch(ctx context.Context, op *collect.OperationContext, p projection, key string, keys []string) (map[string]any, error) {
+func (my *backend) fetch(ctx context.Context, op *collect.OperationContext, p projection, vars map[string]any) (map[string]any, error) {
 	sub := *op.Operation
 	sub.SelectionSet = p.fields
 	sub.VariableDefinitions = nil
-	vars := map[string]any{}
+	if vars == nil {
+		vars = map[string]any{}
+	}
 	for _, v := range op.Operation.VariableDefinitions {
 		if p.used[v.Variable] {
 			sub.VariableDefinitions = append(sub.VariableDefinitions, v)
@@ -250,37 +320,112 @@ func (my *backend) fetch(ctx context.Context, op *collect.OperationContext, p pr
 			}
 		}
 	}
-	if keys != nil {
-		name := "joinIDs"
-		for p.used[name] {
-			name += "_"
-		}
+	if len(p.filters) > 0 {
 		sub.Operation = ast.Query
-		sub.VariableDefinitions = append(sub.VariableDefinitions, &ast.VariableDefinition{Variable: name, Type: ast.NonNullListType(ast.NonNullNamedType("ID", nil), nil)})
-		vars[name] = keys
-		p.fields[0].(*ast.Field).Arguments = ast.ArgumentList{
-			&ast.Argument{Name: "where", Value: &ast.Value{Kind: ast.ObjectValue, Children: ast.ChildValueList{
-				&ast.ChildValue{Name: key, Value: &ast.Value{Kind: ast.ObjectValue, Children: ast.ChildValueList{
-					&ast.ChildValue{Name: "in", Value: &ast.Value{Kind: ast.Variable, Raw: name}},
-				}}},
-			}}},
-			&ast.Argument{Name: "limit", Value: &ast.Value{Kind: ast.IntValue, Raw: "200"}},
-		}
+		sub.VariableDefinitions = append(sub.VariableDefinitions, p.filters...)
 	}
 	query, err := graphql.PrintQuery(&ast.QueryDocument{Operations: ast.OperationList{&sub}})
 	if err != nil {
 		return nil, err
 	}
+	if len(p.filters) > 1 && (len(query) > querylimit.Bytes || len(query) >= querylimit.Tokens && querylimit.CheckTokens(query) != nil) {
+		return nil, oversizedBatch
+	}
 	var data map[string]any
 	if err = my.raw.Query(ctx, &graphql.QueryInput{Query: query, OperationName: sub.Name, Variables: vars}, &data); err != nil {
 		return nil, err
 	}
-	for _, j := range p.joins {
-		if err := j.fill(ctx, op, data); err != nil {
-			return nil, err
-		}
-	}
 	return data, nil
+}
+
+// Only public query roots have response paths. Batch aliases stay internal.
+func (my unavailable) roots(op *collect.OperationContext, out any) error {
+	if op.Operation.Operation != ast.Query {
+		return my
+	}
+	data := map[string]any{}
+	var errs graphql.ErrorList
+	for _, f := range collect.CollectFields(op, op.Operation.SelectionSet, nil) {
+		data[f.Alias] = nil
+		errs = append(errs, my.at([]any{f.Alias}))
+	}
+	*out.(*map[string]any) = data
+	if len(errs) == 0 {
+		return nil
+	}
+	return errs
+}
+
+type joinFailures bool
+
+// Shared objects may occur at multiple paths. Defer nulling until every
+// occurrence has been reported. A failed non-null branch bubbles up to
+// the nearest nullable field or the delegated root.
+func (my joined) report(op *collect.OperationContext, data map[string]any) graphql.ErrorList {
+	var errs graphql.ErrorList
+	var clearFields []func()
+	var walk func(any, *ast.Type, ast.SelectionSet, []any) bool
+	walk = func(value any, typ *ast.Type, set ast.SelectionSet, path []any) bool {
+		bubble := false
+		switch node := value.(type) {
+		case unavailable:
+			errs = append(errs, node.at(path))
+			return true
+		case []any:
+			for i, v := range node {
+				if walk(v, typ.Elem, set, append(path, i)) {
+					if typ.Elem.NonNull {
+						bubble = true
+					} else {
+						clearFields = append(clearFields, func() { node[i] = nil })
+					}
+				}
+			}
+		case map[string]any:
+			parent := my.composed.Types[typ.Name()]
+			for _, f := range collect.CollectFields(op, set, append(slices.Clone(parent.Interfaces), parent.Name, "")) {
+				if len(f.Selections) == 0 {
+					continue
+				}
+				field := parent.Fields.ForName(f.Name)
+				if walk(node[f.Alias], field.Type, f.Selections, append(path, f.Alias)) {
+					if len(path) > 0 && field.Type.NonNull {
+						bubble = true
+					} else {
+						clearFields = append(clearFields, func() { node[f.Alias] = nil })
+					}
+				}
+			}
+		}
+		return bubble
+	}
+	walk(data, ast.NamedType(my.composed.Query.Name, nil), op.Operation.SelectionSet, nil)
+	for _, clear := range clearFields {
+		clear()
+	}
+	return errs
+}
+
+// Adjacent projections can share a target request even when
+// their parents, arguments, variables and nested selections differ.
+func (my *joinFailures) fill(ctx context.Context, op *collect.OperationContext, data map[string]any, joins []join) error {
+	var lists []batchJoin
+	for i, j := range joins {
+		if err := j.prepare(op, data, &lists); err != nil {
+			return err
+		}
+		if len(lists) == 0 {
+			continue
+		}
+		if i+1 < len(joins) && joins[i+1].edge.to == j.edge.to {
+			continue
+		}
+		if err := my.fillBatch(ctx, op, lists); err != nil {
+			return err
+		}
+		lists = lists[:0]
+	}
+	return nil
 }
 func parents(value any, path []string, visit func(map[string]any)) {
 	switch v := value.(type) {
@@ -296,7 +441,7 @@ func parents(value any, path []string, visit func(map[string]any)) {
 		}
 	}
 }
-func (my join) fill(ctx context.Context, op *collect.OperationContext, data map[string]any) error {
+func (my join) prepare(op *collect.OperationContext, data map[string]any, lists *[]batchJoin) error {
 	field := my.path[len(my.path)-1]
 	groups := map[string][]map[string]any{}
 	parents(data, my.path[:len(my.path)-1], func(row map[string]any) {
@@ -306,6 +451,9 @@ func (my join) fill(ctx context.Context, op *collect.OperationContext, data map[
 		}
 		id, ok := row[field].(string)
 		row[field] = nil
+		if my.edge.many {
+			row[field] = []any{}
+		}
 		if ok {
 			groups[id] = append(groups[id], row)
 		}
@@ -319,24 +467,277 @@ func (my join) fill(ctx context.Context, op *collect.OperationContext, data map[
 	if err != nil {
 		return err
 	}
-	alias := "joinKey"
-	for slices.ContainsFunc(set, func(s ast.Selection) bool { return s.(*ast.Field).Alias == alias }) {
-		alias += "_"
-	}
-	set = append(set, &ast.Field{Name: e.key, Alias: alias})
-	p.fields = ast.SelectionSet{&ast.Field{Name: e.to.listRoot(e.to.schema.Types[e.target], e.key), Alias: "rows", SelectionSet: set}}
-	for keys := range slices.Chunk(slices.Sorted(maps.Keys(groups)), 200) {
-		data, err := e.to.fetch(ctx, op, p, e.key, keys)
+	var where map[string]any
+	if arg := my.args.ForName("where"); arg != nil {
+		value, err := arg.Value.Value(op.Variables)
 		if err != nil {
 			return err
 		}
-		parents(data["rows"], nil, func(record map[string]any) {
-			id, _ := record[alias].(string)
-			delete(record, alias)
-			for _, row := range groups[id] {
-				row[field] = record
+		var ok bool
+		if where, ok = value.(map[string]any); !ok && value != nil {
+			return fmt.Errorf("invalid relation filter")
+		}
+		where = e.joinFilter(where)
+	}
+	args := slices.DeleteFunc(slices.Clone(my.args), func(a *ast.Argument) bool { return a.Name == "where" })
+	for _, v := range graphql.ExtractVariables(args) {
+		p.used[v] = true
+	}
+	q := linkQuery{edge: e, set: set, args: args, where: where}
+	keys := slices.Sorted(maps.Keys(groups))
+	alias := ""
+	if !e.many {
+		alias = "joinKey"
+		for slices.ContainsFunc(set, func(s ast.Selection) bool { return s.(*ast.Field).Alias == alias }) {
+			alias += "_"
+		}
+		q.set = append(set, &ast.Field{Name: e.key, Alias: alias})
+		q.args = append(args, &ast.Argument{Name: "limit", Value: &ast.Value{Kind: ast.IntValue, Raw: strconv.Itoa(joinBatch)}})
+		p.selections++
+	}
+	*lists = append(*lists, batchJoin{q, p, keys, groups, field, alias})
+	return nil
+}
+
+type linkQuery struct {
+	edge
+	set   ast.SelectionSet
+	args  ast.ArgumentList
+	where map[string]any
+}
+
+// Keep calendar bounds at the top level. Move a competing key into AND
+// once per selection, without modifying the caller's variables.
+func (my edge) joinFilter(where map[string]any) map[string]any {
+	v, overlap := where[my.key]
+	if !overlap {
+		return where
+	}
+	out := maps.Clone(where)
+	delete(out, my.key)
+	terms := []any{map[string]any{my.key: v}}
+	switch prev := out["and"].(type) {
+	case []any:
+		terms = append(terms, prev...)
+	case nil:
+	default:
+		terms = append(terms, prev) // GraphQL accepts a single input object.
+	}
+	out["and"] = terms
+	return out
+}
+
+func (my linkQuery) filter(op string, value any) map[string]any {
+	f := map[string]any{my.key: map[string]any{op: value}}
+	maps.Copy(f, my.where)
+	return f
+}
+
+func (my linkQuery) addRoot(p *projection, alias, name string) {
+	for p.used[name] {
+		name += "_"
+	}
+	p.filters = append(p.filters, &ast.VariableDefinition{Variable: name, Type: my.root.Arguments.ForName("where").Type})
+	args := append(slices.Clip(my.args), &ast.Argument{Name: "where", Value: &ast.Value{Kind: ast.Variable, Raw: name}})
+	p.fields = append(p.fields, &ast.Field{Name: my.root.Name, Alias: alias, Arguments: args, SelectionSet: my.set})
+}
+
+type batchJoin struct {
+	linkQuery
+	projection
+	keys   []string
+	groups map[string][]map[string]any
+	field  string
+	alias  string
+}
+
+func (my *batchJoin) roots() int {
+	if my.many {
+		return len(my.keys)
+	}
+	return 1
+}
+
+// A single-value relation uses one IN filter per page. Keep unresolved
+// keys only for a potentially capped page, independently for each alias.
+func (my *batchJoin) attach(rows []any) error {
+	n := min(joinBatch, len(my.keys))
+	for _, value := range rows {
+		row, ok := value.(map[string]any)
+		if !ok {
+			return errors.New("invalid joined row")
+		}
+		id, _ := row[my.alias].(string)
+		delete(row, my.alias)
+		for _, parent := range my.groups[id] {
+			parent[my.field] = row
+		}
+	}
+	my.pageFloor = max(my.pageFloor, len(rows))
+	if len(rows) < my.pageFloor || len(rows) == n {
+		my.keys = my.keys[n:]
+		return nil
+	}
+	// Compact toward the end so later chunks stay in place.
+	start := n
+	for i := n - 1; i >= 0; i-- {
+		key := my.keys[i]
+		if my.groups[key][0][my.field] == nil {
+			start--
+			my.keys[start] = key
+		}
+	}
+	if start == 0 {
+		return errors.New("joined page made no progress")
+	}
+	my.keys = my.keys[start:]
+	return nil
+}
+
+// Plan only the pages that fit. A split must omit variables used by
+// later projections. Repeated chunks of one projection reuse its roots.
+func batchPlan(lists []batchJoin, width int) (projection, map[string]any, error) {
+	budget := querylimit.Selections
+	size, n := 0, 0
+	for i := range lists {
+		l := &lists[i]
+		count := min(width-size, l.roots(), budget/(l.selections+1))
+		if count <= 0 && i > 0 {
+			break
+		}
+		count = max(1, count)
+		size += count
+		budget -= count * (l.selections + 1)
+		n++
+		if count < l.roots() || size == width {
+			break
+		}
+	}
+	lists = lists[:n]
+	first := &lists[0]
+	p := projection{used: first.used}
+	if n == 1 {
+		p.fields, p.filters = first.fields, first.filters
+		if len(p.fields) > size {
+			p.fields, p.filters = p.fields[:size], p.filters[:size]
+		}
+	} else {
+		p.used = maps.Clone(first.used)
+		for i := 1; i < n; i++ {
+			maps.Copy(p.used, lists[i].used)
+		}
+	}
+	vars := make(map[string]any, size)
+	i := 0
+	for k := range lists {
+		l := &lists[k]
+		integer := l.many && l.to.schema.Types[l.target].Fields.ForName(l.key).Type.Name() == "Int"
+		for j := range min(l.roots(), size-i) {
+			if i == len(p.fields) {
+				name := "joinWhere" + strconv.Itoa(i)
+				alias := name
+				if !l.many && i == 0 {
+					alias = "rows"
+				}
+				l.addRoot(&p, alias, name)
 			}
-		})
+			variable := p.filters[i].Variable
+			if l.many {
+				var value any = l.keys[j]
+				if integer {
+					num, err := strconv.ParseInt(l.keys[j], 10, 32)
+					if err != nil {
+						return p, nil, errors.New("invalid integer relation key")
+					}
+					value = int(num)
+				}
+				vars[variable] = l.filter("eq", value)
+			} else {
+				vars[variable] = l.filter("in", l.keys[:min(joinBatch, len(l.keys))])
+			}
+			i++
+		}
+	}
+	if n == 1 {
+		first.fields, first.filters = p.fields, p.filters
+	}
+	return p, vars, nil
+}
+
+func (my *joinFailures) fillBatch(ctx context.Context, op *collect.OperationContext, lists []batchJoin) error {
+	width := 50
+	for len(lists) > 0 {
+		p, vars, err := batchPlan(lists, width)
+		if err != nil {
+			return err
+		}
+		data, err := lists[0].to.fetch(ctx, op, p, vars)
+		if err == oversizedBatch {
+			width = len(p.fields) / 2
+			continue
+		}
+		if failure, offline := err.(unavailable); offline && op.Operation.Operation == ast.Query && ctx.Err() == nil {
+			*my = true
+			for _, l := range lists {
+				for _, id := range l.keys {
+					rows := l.groups[id]
+					for _, parent := range rows {
+						parent[l.field] = failure
+					}
+
+				}
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		consumed := 0
+		for len(p.fields) > 0 {
+			l := &lists[consumed]
+			consumed++
+			count := min(len(p.fields), l.roots())
+			var pages []any
+			if len(l.joins) > 0 {
+				pages = make([]any, count)
+			}
+			for i := range count {
+				rows, ok := data[p.fields[i].(*ast.Field).Alias].([]any)
+				if !ok {
+					return errors.New("missing joined page")
+				}
+				if pages != nil {
+					pages[i] = rows
+				}
+				if !l.many {
+					if err := l.attach(rows); err != nil {
+						return err
+					}
+				} else {
+					for _, row := range l.groups[l.keys[i]] {
+						row[l.field] = rows
+					}
+				}
+			}
+			if pages != nil {
+				if err := my.fill(ctx, op, map[string]any{"rows": pages}, l.joins); err != nil {
+					return err
+				}
+			}
+			p.fields = p.fields[count:]
+			if l.many {
+				l.keys = l.keys[count:]
+			}
+		}
+		// Remove completed projections without copying the unvisited tail.
+		start := consumed
+		for i := consumed - 1; i >= 0; i-- {
+			if len(lists[i].keys) > 0 {
+				start--
+				lists[start] = lists[i]
+			}
+		}
+		lists = lists[start:]
 	}
 	return nil
 }

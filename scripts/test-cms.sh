@@ -4,17 +4,19 @@ set -eu
 cd "$(dirname "$0")/../cms"
 pnpm install --frozen-lockfile
 pnpm build
+node --test tests/search.mjs
 pnpm exec playwright install chromium
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 CMS_TEST_DB="$work/demo.db" CMS_TEST_DRIVER='' pnpm test
 if [ "$#" -eq 2 ]; then
+ suite='^Test(Registry.*|OperationModule.*|FlowPath|PanelLayout|FolderBatch|StorageQuota|ObjectSweep|AssetReplace|AccountLanguage|Registration|Invitation|RoleRestrictions|RoleHierarchy|Policies|RestrictionBatch|ActivityIdentity|ActivityChanges|ActivityMembership|ActivityProductCascade|ActivityTagCascade|ActivityTagRace|ActivityExternalTags)$'
  docker exec "$1" createdb -U postgres cms_e2e
  docker exec "$2" mysql -uroot -e 'CREATE DATABASE cms_e2e CHARACTER SET utf8mb4'
  dsn="postgres://postgres@$(docker port "$1" 5432/tcp)/cms_e2e?sslmode=disable"
  CMS_TEST_DRIVER=pgx CMS_CONTAINER="$1" GQL2SQL_TEST_POSTGRES="$dsn" pnpm test
- (cd ../examples/cms && CMS_QUOTA_TEST_DRIVER=pgx CMS_QUOTA_TEST_DSN="$dsn" go test -race -count=1 -run "^Test(StorageQuota|ObjectSweep|AssetReplace)$" .)
+ (cd ../examples/cms && CMS_QUOTA_TEST_DRIVER=pgx CMS_QUOTA_TEST_DSN="$dsn" go test -race -count=1 -run "$suite" .)
  dsn="root@tcp($(docker port "$2" 3306/tcp))/cms_e2e"
  CMS_TEST_DRIVER=mysql CMS_CONTAINER="$2" GQL2SQL_TEST_MYSQL="$dsn" pnpm test
- (cd ../examples/cms && CMS_QUOTA_TEST_DRIVER=mysql CMS_QUOTA_TEST_DSN="$dsn" go test -race -count=1 -run "^Test(StorageQuota|ObjectSweep|AssetReplace)$" .)
+ (cd ../examples/cms && CMS_QUOTA_TEST_DRIVER=mysql CMS_QUOTA_TEST_DSN="$dsn" go test -race -count=1 -run "$suite" .)
 fi

@@ -10,69 +10,289 @@
 
 每项核对调用者、输入、可见结果、持久化、副作用、拒绝和回滚场景。每个条目仍需逐项验证。同组存在功能不等于全部操作达标。控制台负责建模和引擎配置，CMS 负责内容和业务管理。涉及第三方服务的流程独立验证，不能把模拟返回记为在线对接完成。
 
+面板交互参照 [Directus 11.17.4 仪表盘](https://github.com/directus/directus/blob/v11.17.4/app/src/modules/insights/routes/dashboard.vue)。示例用 grid-layout-plus 管理拖动与缩放，位置和尺寸由示例表保存。复制使用[一层关联新增](14-mutation.md#一次创建父记录和子记录)。引擎处理通用关联写入、批量修改、授权和事务。
+
+文件模块对照 [Directus 11.17.4 文件导航](https://github.com/directus/directus/blob/v11.17.4/app/src/views/private/components/files-navigation.vue)、[筛选条件](https://github.com/directus/directus/blob/v11.17.4/app/src/utils/get-folder-filter.ts)与[列表操作](https://github.com/directus/directus/blob/v11.17.4/app/src/modules/files/routes/collection.vue)。根目录与全部文件分开，目录内仅列出直接文件。「我的文件」按当前账号筛选，「最近上传」按五天前的排他下界筛选。文件查询、计数和订阅共享条件。[侧栏节点菜单](https://github.com/directus/directus/blob/v11.17.4/app/src/views/private/components/files-navigation-folder.vue#L184-L214)的改名、移动、下载与删除已接入。删除对照[保留内容和递归删除](https://github.com/directus/directus/blob/v11.17.4/app/src/utils/delete-folder.ts)。上级路径随深链接展开。文件夹列表支持跨目录批量移动。[媒体库混合选择与删除](22-compatibility.md#媒体混选)已接入。上游[文件列表](https://github.com/directus/directus/blob/v11.17.4/app/src/modules/files/routes/collection.vue#L447-L580)在目录被选中时隐藏文件专用操作。
+
+[Directus 目录路径生成](https://github.com/directus/directus/blob/v11.17.4/api/src/services/folders.ts#L73-L98)在同一上级内对路径段[追加序号](https://github.com/directus/directus/blob/v11.17.4/api/src/services/assets/name-deduper.ts#L8-L32)。[目录表](https://github.com/directus/directus/blob/v11.17.4/api/src/database/seeds/06-folders.yaml)允许重名，[目录测试](https://github.com/directus/directus/blob/v11.17.4/api/src/services/folders.test.ts#L97-L126)覆盖同级重名。[示例](22-compatibility.md#同名目录与打包路径)已放开重名。与上游[文件打包](https://github.com/directus/directus/blob/v11.17.4/api/src/services/assets.ts#L76-L149)仍有差异，示例按实际输出目录统一处理文件与目录名称，忽略大小写，并按识别出的媒体类型确定扩展名。
+
 接口清单还需配合 [内容指南](https://directus.com/docs/guides/content/explore) 逐页验证布局、过滤组、预览、协同编辑、快捷键、多语言与移动端。系统翻译字符串、内容译本与界面语言分开验收。[命名版本](https://directus.com/docs/guides/content/content-versioning) 与审计快照分开验收。
 
 | 分组 | 操作数 | 当前范围及待验收项 |
 |---|---:|---|
 | AI | 3 | 待实现或逐项核验 |
-| Access | 8 | 宿主策略授权，缺规则管理 |
-| Activity | 2 | 八类内容的增改删活动流、当前记录导航及文章和译本快照。缺其余集合、操作主体、IP 和操作详情 |
-| Assets | 3 | 原件、缩略图、焦点裁剪、租户 PNG/JPEG 预设、混合文件与目录 ZIP 下载，缺变换链、格式协商和大文件流式下载 |
+| Access | 8 | [账号和角色多策略绑定](21-cms.md#账号和角色策略)、继承、并发替换和[账号与角色混选](21-cms.md#批量关联)，已支持[规则标识和排序](#访问规则的持久化差异)，支持跨主体分页、按 UUID 转移和撤销，已支持显式公开读写与无角色账号授权，已接入写后选集回读 |
+| Activity | 2 | 八类内容的增改删活动流、按历史分类筛选商品活动、按当前权限导航及文章和译本快照。记录操作者以及管理员可见的对端地址、客户端和请求来源。详情按当前权限显示前后值，含商品标签集合替换及[商品和标签双向删除快照](21-cms.md#删除标签的关联历史)。已核对[外部商品标签写入](21-cms.md#外部关联变更)。缺其余集合和其他关联 |
+| Assets | 3 | 按版本分段下载原件、缩略图、焦点裁剪、租户 PNG/JPEG 预设、混合文件与目录 ZIP 下载，缺变换链、格式协商和大文件流式下载 |
 | Authentication | 7 | 邮箱登录、动态码、注销、轮换、本机 SMTP 找回，缺自定义重置链接、独立刷新凭证和第三方登录 |
 | Collections | 5 | 表发现、显式登记只读 SQL 视图与配置控制台，缺集合建模全流程 |
-| Comments | 8 | 文章评论、本人修改和删除，缺通用集合、提及与富文本 |
-| Dashboards | 8 | 创建、重命名、删除仪表盘，缺布局管理和复制 |
+| Comments | 8 | 文章评论、[按原文范围读取和写入](22-compatibility.md#关联写入与原文范围)、本人修改和删除，缺通用集合、提及与富文本 |
+| Dashboards | 8 | 创建、重命名、删除仪表盘，支持多列乘积总和及分组排序，可复制仪表盘及可见面板布局，支持全团队、编辑团队或指定账号与角色共享与[批量新建、共享和删除](../cms.md#批量管理仪表盘)，支持按条件操作与逐项编辑，指定账号和角色可批量调整，半选项保留原值 |
 | Deployments | 15 | 待实现或逐项核验 |
-| Extensions | 7 | 待实现或逐项核验 |
+| Extensions | 7 | [已安装扩展、包状态、缺失配置和市场搜索](#扩展管理)已接入。已支持市场包安装、原版本重装和卸载。已接入不申请权限的独立沙箱操作，其他运行时待实现 |
 | Fields | 7 | 字段发现、控件、授权、JSON 顶层整数和字符串键、文本及整数数组、只读计算字段，缺字段建模全流程 |
-| Files | 12 | 按内容识别文件、分片上传、缩略图、格式与尺寸提取、编辑、标签交集筛选、商品封面、下载、逐个提交的多文件队列、租户配额和 [S3 原件存储](../cms.md#s3-原件存储)、[从网址导入](../cms.md#从网址导入)，缺超大文件流式处理 |
-| Flows | 10 | 文章审批事件触发、启停和成功日志，缺手动与定时触发、重试 |
-| Folders | 8 | 多级文件夹、移动防环与图片归档，缺目录树分页、同名规则和批量移动 |
-| Items | 10 | 通用表操作、导入导出、日历、列表、卡片、分页看板、状态流转和 PostgreSQL 全文检索，缺单例和地图 |
+| Files | 12 | 按内容识别文件、分片上传、缩略图、格式与尺寸提取、编辑、标签交集及包含筛选、商品封面、下载、逐个提交的多文件队列、租户配额和 [S3 原件存储](../cms.md#s3-原件存储)、[从网址导入](../cms.md#从网址导入)，缺超大文件流式处理 |
+| Flows | 10 | 文章审批事件、[手动触发](#文章手动触发)、启停和成功日志，已支持多集合和空选择，缺异步、定时触发与重试 |
+| Folders | 8 | 侧栏操作、深链接导航、下级双向分页、移动防环、新建文件夹并批量移入媒体、删除时保留内容或删除整棵子树，允许同名，支持逐项和[按条件跨页改名、移动和删除](../cms.md#按条件管理文件夹) |
+| Items | 10 | 通用表操作、[单值关联排序与视图恢复](22-compatibility.md#关联路径与查询文档)、导入导出、日历、列表、卡片、分页看板、状态流转和 PostgreSQL 全文检索，已支持[租户单例](#租户单例)，缺地图 |
 | MCP | 2 | 待实现或逐项核验 |
 | Metrics | 1 | 待实现或逐项核验 |
-| Notifications | 8 | 审批动作通知、接收人隔离，缺手动发送和提及 |
-| Operations | 8 | 线性条件检查和角色通知，缺分支、数据映射与外部操作 |
-| Panels | 8 | 分组和聚合指标，缺布局、时间序列和图表类型 |
-| Permissions | 10 | 操作、行列、租户、分区读取约束和属性预设，缺用户权限汇总及逐项验权接口 |
-| Policies | 8 | 宿主策略和配置控制台，缺多策略的账号授权验收 |
-| Presets | 8 | 个人、角色和团队视图、版本校验和默认值优先级，缺批量预设管理 |
-| Relations | 6 | 关联读写，缺关系建模全流程 |
-| Revisions | 2 | 历史列表和载入，缺全字段关系回退 |
-| Roles | 8 | 固定角色和账号分配，缺角色树与动态角色 |
-| Schema | 3 | 待实现或逐项核验 |
-| Server | 5 | 自省已覆盖，缺服务状态接口对照 |
-| Settings | 2 | 待实现或逐项核验 |
-| Shares | 10 | 文章、商品和文件分享，含明细、密码、时限、次数和撤销。缺动态角色、关联范围及批量创建与更新 |
-| Translations | 8 | 界面和业务译本已有覆盖，系统翻译字符串仍需独立管理 |
-| Users | 18 | 邀请激活、角色和状态管理、双因素认证，缺用户偏好和自助注册 |
-| Utilities | 8 | CSV 和历史值载入，缺其余工具链 |
+| Notifications | 8 | 审批动作通知、接收人隔离、[收件箱归档与恢复](#通知收件箱)，[手动发送](#手动通知)，[文章评论提及](#评论提及)和[来源定位](#评论定位)，[邮件偏好](#邮件通知)及[双语邮件](#邮件模板与重启恢复)，仍缺完整品牌模板等 |
+| Operations | 8 | [入口与成功、失败分支](#流程操作)、执行路径、指定角色通知，按键引用沙箱结果、文章状态触发数据和账号投影，缺其他触发器及外部服务操作 |
+| Panels | 8 | 复制面板、跨仪表盘移动、条件筛选、[分组排名](../cms.md#分组排名)、[去重聚合](../cms.md#去重指标)和聚合指标，支持拖放与缩放、按分钟、小时、日、周、月、季度和年展示折线图，计数与求和可在最近 20 期内补零，支持按所选时区计算固定区间和滚动天数，转换边界预算内支持单边或不限日期，缺更多图表类型 |
+| Permissions | 10 | [数据源只读](19-permission.md#h03)、操作、行列、租户、分区读取约束和属性预设，已提供账号权限概览与[单条修改、关联替换与删除验权](19-permission.md#关联替换权限)、[状态动作验权](19-permission.md#单条状态动作)，支持按角色、集合与字段动态限制访问、写入与聚合，已支持[商品分类和评论作者范围](../cms.md#行范围)，已支持按策略授予集合操作和[字段权限](19-permission.md#按操作授权字段)，支持[商品分类与文章分类、作者组合授权和自动预设](19-permission.md#整数集合行条件)、[译文和评论继承原文范围](22-compatibility.md#关联写入与原文范围)，[新增默认值](../cms.md#新增默认值)已覆盖库存、三类文本字段和商品及文章的分类，缺通用条件编辑、任意字段预设、完整关联权限和独立的只写验收 |
+| Policies | 8 | [策略管理](../cms.md#访问策略)、暂停与集合操作合并，缺 IP 范围、强制双因素及独立后台访问开关 |
+| Presets | 8 | 个人、角色和团队视图、[保存视图分页](#保存视图分页)、[批量管理](#批量管理视图)、多列排序、版本校验和默认值优先级，缺完整布局参数 |
+| Relations | 6 | 关联读写、[跨页成员编辑及并发冲突保护](22-compatibility.md#graphjin-对照)、[反向引用翻页和详情跳转](../cms.md#查看引用)，缺关系建模全流程 |
+| Revisions | 2 | 历史列表和载入，可撤销单次商品标签变更，也可一次还原同一商品活动中的普通字段、分类和规格。支持同次突变内多件商品的多次字段更新与标签替换联合撤销。文章与译文可按指定版本恢复，缺满页活动组与其他集合的完整关联恢复 |
+| Roles | 8 | [角色树](../cms.md#角色管理)、账号分配与[角色限制](../cms.md#角色限制)，已支持多策略绑定，缺角色改名和完整批量管理 |
+| Schema | 3 | [物理表快照、差异和应用](22-compatibility.md#物理结构迁移)已在三库验证。未覆盖系统字段、界面元数据、文件导入导出和交互式范围选择 |
+| Server | 5 | 自省、[存活和服务状态](#服务状态)有专项，服务信息部分覆盖，指标与规范导出仍需逐项核对 |
+| Settings | 2 | [站点设置与登录页](#公开站点设置)按租户读写，完整设置项与权限仍需逐项核验 |
+| Shares | 10 | 文章、商品和文件分享，含明细、密码、时限、次数和撤销。已复核所有者继承权限，缺访客角色分配、关联范围及批量创建与更新 |
+| Translations | 8 | [系统翻译](../cms.md#系统翻译)独立管理，支持集合标题和[字段译名](#字段译名)，[内容语言](../cms.md#内容语言)支持按租户维护和跨会话刷新，已支持逐行批改，界面语言扩展待核对 |
+| Users | 18 | [邮件邀请](../cms.md#邮件邀请)、角色和状态管理、双因素认证、[个人资料](../cms.md#个人资料)的姓、名、职务、所在地、简介和媒体库头像、[账号语言](../cms.md#账号语言)、[上次页面](../cms.md#恢复上次页面)、[自助注册](../cms.md#自助注册)，缺其他偏好和第三方登录 |
+| Utilities | 8 | CSV、[手动排序](#手动排序)和已登记字段的版本恢复，其余工具待逐项验收 |
 | Versions | 11 | 文章命名版本、标题正文差异、冲突检查及合并，缺关系版本与批量版本 |
 
+### 删除审计与版本恢复
+
+Directus 11.17.4 的[删除流程](https://github.com/directus/directus/blob/v11.17.4/api/src/services/items.ts#L990-L1074)记录删除活动。[恢复流程](https://github.com/directus/directus/blob/v11.17.4/api/src/services/revisions.ts#L9-L22)先读取指定版本，拒绝缺少数据的版本，再按当前身份更新对应主键。验收 `revert` 时需核对已有记录恢复到所选版本、缺失目标、权限变化、无数据和同编号被重新使用的情况。删除后重新创建记录不属于此接口。
+
+商品撤销一次操作只改该次涉及的字段，保留其他修改。文章和译文的版本恢复则覆盖已登记字段的完整快照，保持审批状态。商品和标签删除活动只展示同租户快照，按当前权限过滤，商品分类以删除时为准。新库的活动来源按集合永久保留已使用的编号。三库核对同号新增拒绝、事务回滚后重试及跨集合使用相同编号。旧库已有的编号复用需在[迁移时核对](../cms.md)。
+
+## 分离新增与读取权限
+
+[仅新增集合](21-cms.md#仅新增集合)覆盖只授予新增字段、禁止读取记录的投稿流程。[浏览器用例](../../cms/tests/content.spec.ts)核对提交请求和实际入库记录。[混合字段权限](21-cms.md#混合字段权限)以商品名可见、价格仅新增时可填为例，验证表单、CSV 和实时更新。
+
 ## 跨模块验收证据
+
+[Directus 11.17.4 各类型筛选操作](https://github.com/directus/directus/blob/v11.17.4/packages/utils/shared/get-filter-operators-for-type.ts)与[示例筛选](../cms.md#筛选与排序)逐项核对。已覆盖嵌套全部、任一、整组排除、集合包含与排除、空值与非空、字面前后缀及忽略大小写的匹配。否定通过逻辑组表达。闭区间双端输入和空文本判断复用现有列条件，对照[固定版本的操作符实现](https://github.com/directus/directus/blob/v11.17.4/api/src/database/run-ast/lib/apply-query/filter/operator.ts)。字面匹配会转义通配符，Directus 对应实现直接拼接 LIKE 模式，特殊字符语义不同。列表、保存视图和仪表盘已支持逐层选择正向、反向和多对多关联路径。活动列表可按当前记录的多态分支筛选并保存视图。文件夹可按祖先或后代匹配，限制遍历层数并保存视图。内容筛选不代表权限条件或自动化条件也已对齐。
+
+[策略写入校验](../cms.md#写入校验)已覆盖必填、数值上下限、文字长度、策略暂停和事务回滚。示例按账号合并约束。权限条件分支、跨字段组合和自定义提示仍需分别对照 Directus，保留为部分覆盖。
 
 下面按行为关联[浏览器场景](../../cms/tests/content.spec.ts)与服务端检查，标识沿用官方规范。关联只证明列出的行为，其他输入、角色和边界仍需核验。直接 GraphQL 调用可复用同一操作，不需要额外的业务 REST 接口。
 
 | Directus 操作 | gql2sql 入口 | 已核对的行为 | 仍需核验 |
 |---|---|---|---|
-| `getActivities`、`getActivity` | `events`、`events(id: …)`、`item` | 发布者查询与实时更新、跨集合导航、编辑者拒绝、按租户隔离、事务回滚不留日志 | 操作主体、IP、来源、全局覆盖和操作详情 |
-| `invite`、`acceptInvite`、`login`、`logout` | `inviteUser`、`acceptInvite`、`login`、`logout` | 一次性激活、密码登录、注销与停用后清退 | 邀请邮件、第三方登录 |
+| `createAccessRule`、`createAccessRules` | [访问策略](../cms.md#访问策略)的 `createAccessRules(items:)` | 账号和角色混合创建、公开规则、排序、UUID 返回顺序、冲突回滚 | 返回字段与关系已验，待核对写后回读权限不足的行为 |
+| `getAccessRule`、`getAccessRules`、`deleteAccessRule`、`deleteAccessRules` | `accessRules`、`deleteAccessRules(ids:)` | 三类主体合并分页、总数与筛选计数、按规则 UUID 读取、单条及混合删除、租户和角色隔离、重复或缺失时回滚 | [跨字段搜索](21-cms.md#跨字段搜索)、按条件撤销、本表及单值关联排序与分页已接入 |
+| `updateAccessRule`、`updateAccessRules` | `updateAccessRules(changes:)` | 单条和批量编辑、双向转移、原值校验、显式清空排序、保留 UUID | 已验逐条不同的修改、条件更新和关联回读，已接入本表排序与分页 |
+| `updateLastUsedPageMe` | [账号偏好](../cms.md#恢复上次页面)的 `setLastPage` | 跨浏览器恢复，明确链接优先，无权集合和记录回退，SQL 核对保存值，固定令牌和撤销会话拒绝写入 | 含特殊字符的主键、关闭前未完成的写入 |
+| `getMe`、`updateMe` | [个人资料](../cms.md#个人资料)使用 `accounts` 的行范围和图片关联 | 仅本人，文本和头像保存后跨浏览器回读，缩略图随详情返回，清空后 SQL 核对空值，拒绝其他租户和非图片媒体 | 资料页直接上传、裁剪、其他偏好和字段权限组合 |
+| `revert` | [文章与译文的 restore 参数](../cms.md#恢复历史版本) | 按主键和归属选取快照，检查当前读写授权、并发原值及关联，核对数据库结果和历史条数 | 其他集合、多值关联、文件版本、版本树 |
+| `getPermission`、`getPermissions`，单条和批量增删改 | [角色限制](../cms.md#角色限制)通过标准表操作 `restrictions` 管理 | 管理员新增、按主键读取、修改、按条件批量删除、带原值批改和冲突回滚，三库 SQL 对照。非管理员拒绝读写 | 支持自定义角色和上级角色的集合及字段限制，支持按分类和当前作者限定行，缺通用条件表达式、任意预设和独立的只写授权 |
+| `getUserPermissions`、`readItemPermissions` | `cms`、`cmsItemPermissions` | 按账号汇总集合和字段，按主键检查可修改字段和删除权限，审核后重查并用 SQL 核对状态，隐藏跨租户记录 | 条件规则明细、共享权限及行列策略编辑 |
+| `getDashboards`、`createDashboard`、`deleteDashboard` | `dashboards` | 新建、刷新恢复、不同租户不可见、每页 2 项时读全 3 个面板，一次提交复制仪表盘和可见面板，改名和删除副本后原面板不变，删除后独立 SQL 确认面板级联清除 | 已验证 200 个面板的配置与布局，201 个时拒绝整次复制。展示和移动仍限 50 个 |
+| `createDashboards`、`updateDashboards`、`deleteDashboards` | [仪表盘批量管理](21-cms.md#仪表盘批量管理) | 多名称新增，所选仪表盘统一修改共享范围或删除，跨页选择 201 项，末组冲突整批回滚，删除面板级联 | 已验证按条件修改与删除、逐项改名和修改范围。指定账号和角色可批量调整，半选项保留原值 |
+| `updateDashboard`、`getDashboard`、`getPanel` | [仪表盘共享](../cms.md#仪表盘共享) | 设置团队范围或指定账号，名单冲突回滚改名，读者只能访问已共享仪表盘和面板，当前仪表盘撤权后自动清除，迟到的指标响应不会恢复旧内容，其他项变化自动更新目录，主键与计数同步受限，SQL 核对保存与级联删除 | 按直接分配的角色共享已验证，跨页目录仍需定期复核 |
+| `getPanels`、`createPanel`、`updatePanel`、`deletePanel` | `panels` 和[库存金额](../cms.md#库存金额) | 多列乘积总和、分组首项对照 SQL、按分类汇总库存并与独立 SQL 的排名和总量逐项核对、清除分组恢复总计、三个面板单次读取、副本按库存筛选并验证空集、重载与移除条件，再单独删除。目标已有 50 个可见面板时拒绝移动，腾出空间后重试，用 SQL 核对主键、所属仪表盘和布局重置。[评论时间序列](../cms.md#评论时间序列)按月份与 SQL 对照，刷新恢复，跨年补零。独立 SQL 核对闰日截止边界、清除时段。模拟跨 UTC 和纽约夏令时零点刷新，七日窗口前移一天 | 无界跨时区报表、批量创建和删除、移动时保留尺寸 |
+| `updatePanels` | [面板布局](../cms.md#面板布局)使用 `panels(changes: …)` | 拖动、缩放、键盘调整、取消、一次保存、重载与只读及租户隔离、同一面板冲突拒绝整批保存、切换集合或账号前确认放弃草稿、按策略上限标记错误面板并修正后保存、不同面板并发重叠拒绝后重试、原布局与草稿缩略图和坐标尺寸对照、按编号刷新远端布局、逐面板合并并发改动和再次校验旧值 | 面板增删或移走时仍须刷新后重编 |
+| `createItem`、`createItems` | [批量与嵌套新增](15-nested-mutation.md#n02) | 根列表逐行选择字段。CMS 通过 GraphQL 新建作者和三篇文章，仅第二篇填写正文，按主键核对顺序、归属和默认状态。[嵌套表单](../cms.md#同时新增关联记录)验证作者、文章、译本三级新增和新增字段撤权，按输入路径定位译文错误，区分两条推荐外键 | 文件子项、多行约束冲突的分组提示 |
+| `updateItem`、`updateItems` | [多层关联更新](../transactions.md#多层关联更新) | 作者、两篇文章与英语译文一次提交，末层无匹配时回滚。[表单](../cms.md#联合编辑已有记录)已核对共享文本与日期、单条覆盖、按行定位并重新读取冲突记录、三方对比、保留草稿重试、字段撤权和两类历史。商品补充数字、布尔与 JSON 成员清空，逐字段采用最新值，跳过无需写入的记录，同组多条冲突集中核对及改绑后拒绝部分结果 | 跨不同关联组的冲突汇总 |
+| `updateItems` | [按项校验](14-mutation.md#m07) | 按策略限制最低库存，过滤后校验失败指向原始补丁，先前别名写入一并回滚 | 普通内容批量编辑的逐条异值输入与行内提示 |
+| `updateItems` | [调整引用归属](../cms.md#调整引用归属) | 逐条核对不同旧父键、未关联、跨页移入、移出、并发改绑、字段撤权 | 同时保存父资料和归属的交互、两个方向分别执行改绑后的历史核对 |
+| `createItem`、`updateItem` | [商品规格](../cms.md#商品规格) | 布尔值 false 落库，按旧值更新布尔和重量，保留材质，拒绝跨租户修改 | 多层对象、数组成员、并发覆盖提示 |
+| `getTranslations`、`getTranslation`、`createTranslation`、`createTranslations`、`updateTranslation`、`updateTranslations`、`deleteTranslation`、`deleteTranslations` | `translationStrings` | 三库验证单项读写、按条件批量修改和删除、批量插入唯一冲突回滚、同租户读取、越权拒绝、中英文导航与删除回退。逐行批改只传变化项，并发冲突原子回滚且保留草稿 | 任意字段标签和语言管理 |
+| `getActivities`、`getActivity` | `events`、`events(id: …)`、`item` | 发布者查询与实时更新、按游标断线续读、跨集合导航、编辑者拒绝、按租户隔离、事务回滚不留日志、认证账号和仅管理员可见的对端 IP、客户端和请求来源、字段变更、商品标签替换、外部新增与解绑、改绑、撤销、商品多字段恢复及动态撤权 | 其他集合及其余关联的内部和外部变更 |
+| `registerUser`、`registerUserVerify` | [注册与验证](../cms.md#自助注册) | 默认关闭，动态开关、免验证注册、注册邮箱条件分组、排除与整串正则、验证链接白名单、未验证账号管理、停用撤销链接、验证码过期与重放、重发保留首次资料、在线调整默认角色、允许不分配角色、调整邮箱验证方式、姓与名独立保存、验证事务回滚、本机邮件投递 | 自定义角色、全部邮箱运算符对照、外部邮件服务 |
+| `invite`、`acceptInvite`、`login`、`logout` | `inviteUser`、`acceptInvite`、`login`、`logout` | 批量邀请、自定义中文主题、待激活重发与角色调整、白名单链接、本机邮件投递、一次性激活、密码登录、注销与停用后清退 | 外部邮件服务、第三方登录 |
 | `refresh` | `refreshSession` | 当前会话轮换并拒绝旧凭证 | 独立刷新凭证与 Cookie 模式 |
 | `generateTwoFactorSecret`、`meTfaEnable`、`meTfaDisable` | `generateTwoFactorSecret`、`enableTwoFactor`、`disableTwoFactor` | 二维码解码为有效图片，独立验证器由密钥生成动态码，拒绝重复时间片，修改后撤销旧会话 | 真机扫描、强制开启策略 |
 | `passwordRequest`、`passwordReset` | 同名 mutation | 本机 SMTP 实际收信，未知邮箱返回相同提示，拒绝过期或使用过的重置码 | 自定义跳转地址、外部邮件服务 |
-| `createPreset`、`updatePreset`、`deletePreset`、`getPresets` | `saveBookmark`、`deleteBookmark`、`bookmarks`、`cms.defaultView` | 创建人限制、版本校验、权限回退、跨浏览器撤销 | 批量设置、完整布局参数 |
+| `createPreset(s)`、`updatePreset(s)`、`deletePreset(s)`、`getPreset(s)` | `saveBookmarks`、`deleteBookmarks`、`bookmarks`、`cms.defaultView` | 自定义角色默认视图、大小写区分、创建人限制、版本校验、权限回退、跨浏览器撤销、JSON 成员和普通列组合排序、切换优先级、移除和重载后对照 SQL | 统一按集合写入，仍缺完整布局参数 |
 | `createShare`、`updateShare`、`getShareInfo`、`authenticateShare`、`deleteShare` | `saveShare`、`shareInfo`、`accessShare`、`shares` | 单条行范围、密码、最大访问次数、到期、创建人撤权、访客清退 | 自定义继承角色与关联访问 |
 | `downloadFiles`、`downloadFolder` | [打包下载](../cms.md#打包下载)和 `assetArchive` | ZIP 解压后比对原图与 JSON 原件、重复文件名、多级目录、空目录、混入其他租户或重复 ID 时拒绝 | 最多 200 项和 10 MiB，未做异步大包 |
 | `getAsset`、`updateFile` | `assets.focalX`、`assets.focalY` 和 `assetVariant` | 保存相对焦点、按指定像素裁剪、预览与下载、只读用户、跨租户不可见、原图字节不变 | 缺格式协商、更多处理选项及变体缓存 |
 | `getAsset` 预设 | `assetPresets` 和 `assetVariant(preset:)` | 管理员配置尺寸、缩放、PNG/JPEG 和质量，读者选择预设，JPEG 白边及尺寸、越权和删除后失效 | 缺变换链、预设强制策略和无损 WebP 输出 |
+| `getFiles` | `assets`、`folders`、`currentAccount` | 根目录、指定目录、全部、个人与最近五天，游标加载下级、只读账号浏览与上传目标预选 | 子目录与文件混选已接入，仍需逐布局对照 |
 | `getFiles`、`updateFile` | `assets.tags` 和 `where.tags.overlaps` | 标签录入、交集筛选、移除全部标签与数据库回读 | 批量标签管理、历史标签建议 |
-| `uploadFile`、`getFile`、`deleteFile` | `assets`、`products.assetId` | 文件原件比对、文本与图片双向替换、伪装扩展名、限时分享、商品封面仅允许同租户图片、替换冲突回滚、上传队列失败续传、创建响应丢失时在原表单重试、刷新后核对回执、同版本并发替换、配额争用与删除释放、S3 原件回读和孤立对象回收 | 超过 8 MiB 的文件、跨标签页恢复队列、超出白名单的格式 |
+| `uploadFile`、`getFile`、`deleteFile` | `assets`、`assetChunk`、`products.assetId` | 逐段下载与摘要核验、中途撤销分享、文件原件比对、文本与图片双向替换、伪装扩展名、限时分享、商品封面仅允许同租户图片、替换冲突回滚、上传队列失败续传、创建响应丢失时在原表单重试、刷新后核对回执、同版本并发替换、配额争用与删除释放、S3 原件回读和孤立对象回收 | 超过 8 MiB 的文件、跨标签页恢复队列、超出白名单的格式 |
 | `importFile` | `importFile(url:)` 暂存后使用 `assets` 保存 | 受信来源、拒绝重定向和凭证、按内容识别、分片归属、重复导入和回滚 | 需要显式配置来源，接口分为暂存与保存，单文件最多 8 MiB |
 | `createTusUpload`、`uploadTusChunk`、`getTusUploadStatus`、`deleteTusUpload` | `uploadChunk` 首片创建、`uploadStatus`、`cancelUpload` | 丢失响应后续传、双进程争抢最后一个名额、重复首片与末片、取消与续传竞态、过期、身份隔离、错误摘要、保存回滚和清理 | 仅对齐续传行为，GraphQL 不提供 tus HTTP 协议兼容，跨设备恢复队列待实现 |
 | `updateFile`、`uploadFile` | [图片编辑](../cms.md#图片上传和编辑)和 `assets` | 浏览器编辑旋转、翻转、裁剪、覆盖和另存，读回检查像素和尺寸 | [文件管理指南](https://directus.com/docs/guides/files/manage)中的 EXIF、自定义元数据和更多变体选项仍需核对 |
-| `createFolder`、`getFolder`、`updateFolder` | `folders`、`walk`、`moveFolder` | 创建下级、路径导航、换上级、防环及原值检查 | 批量移动、目录树分页 |
+| `createFolder`、`createFolders`、`getFolder`、`getFolders`、`updateFolder`、`updateFolders` | `folders`、`walk`、[moveFolders](../cms.md#媒体目录操作) | 单个新增、CSV 父子批量新增、分段路径、下级游标分页、跨页统一改名、逐项改名、勾选或跨页筛选后统一改名并换上级、防环及原值检查 | 一批使用同一目标上级。待核对目录选择器的深层导航及键盘交互 |
+| `deleteFolder`、`deleteFolders` | [removeFolders](../cms.md#媒体目录操作) | [列表多选和侧栏](22-compatibility.md#批量删除目录)默认保留内容、递归删除合并子树、文件引用冲突回滚、配额、租户、原名与原位置检查 | 可与文件同一事务删除，最多显式选择 200 个目录 |
+
+**邮件邀请。** 固定规范包要求邮箱和角色，允许受信任的邀请地址。示例的[邀请弹窗](../../cms/src/Invite.vue)默认选首个地址。GraphQL 调用方可用 `inviteUrl` 选择其他已配置地址。激活凭证仅经邮件交付。Directus 两项操作成功时无返回体，示例两项突变返回布尔值，均不创建登录会话。[提交后通知](../transactions.md)由引擎提供，队列、地址和角色规则留在示例宿主。按 [11.17.4 用户服务](https://github.com/directus/directus/blob/v11.17.4/api/src/services/users.ts#L363-L439) 支持批量邮箱、重发、调整待激活角色和跳过非待激活账号。示例单批上限 100，同一请求去重，重发撤销旧凭证。邀请和重发可通过 `subject` 指定邮件主题，拒绝控制字符与超过 120 字符的输入。
+
+按 [11.17.4 账号类型](https://github.com/directus/directus/blob/v11.17.4/packages/types/src/users.ts)和[会话清理](https://github.com/directus/directus/blob/v11.17.4/api/src/services/users.ts#L308-L328)，[账号状态](../cms.md#账号状态)支持草稿、待激活、未验证、正常、停用和归档。[自助注册](../cms.md#自助注册)按[用户服务](https://github.com/directus/directus/blob/v11.17.4/api/src/services/users.ts#L440-L561)在邮件验证模式下先创建未验证账号。管理员可以查看和修改状态。注册动作接受白名单中的 `verificationUrl`。示例将验证码放入 URL 片段，Directus 使用查询参数。配置邮件验证的宿主允许管理员在线切换验证方式。示例管理员可在线开关申请、切换默认角色并修改邮箱规则。默认角色只用于创建新账号。现有账号验证和重发时保留原角色。免验证模式仅对新邮箱创建正常账号。邮箱过滤支持嵌套分组、排除、列表以及[文本比较](../extensions.md#文本组合条件)。按 [Directus 11.17.4 校验器](https://github.com/directus/directus/blob/v11.17.4/packages/utils/shared/generate-joi.ts#L151-L263)核对，`_in` 对应 `in`，`_nin` 用 `not` 包裹 `in`，忽略大小写的包含、前缀、后缀分别对应 `iContains`、`iStartsWith`、`iEndsWith`，否定沿用 `not`。允许默认角色为空，未授权账号只有自助操作。尚缺自定义角色，正则、Unicode、空值与类型转换仍需差异对照。
 
 [认证反例](../../examples/cms/accounts_test.go)覆盖重置码与邀请、会话的用途隔离、停用后旧码失效、绑定会话与持久化密钥。[引擎测试](../../cms_test.go)验证自定义订阅重新认证和默认视图按选集加载。[三库规格](22-compatibility.md#三库规格入口)单独核对 T01、T02 的语句数和结果。
+
+### 流程操作
+
+对照 [Directus 11.17.4 流程执行](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/flows.ts#L405-L429)。上游从指定操作开始，根据 resolve 或 reject 选择后继，并记录状态。样例在流程内按步骤编号引用操作。条件不满足或处理器拒绝可沿失败分支继续，停用操作或写入错误必须回滚。实际路径通过 [JSON 对象数组](10-json.md#j01)回读。[沙箱操作](../cms.md#沙箱流程操作)依据上游[操作注册](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/extensions/lib/sandbox/register/operation.ts)和[参数映射](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/packages/utils/shared/apply-options-data.ts)验证 JSON 输出和占位符。参照[操作编辑器](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/modules/settings/routes/flows/components/operation-detail.vue#L42-L55)核对同流程重名。上游缺省键由操作类型加随机后缀生成，示例留空时沿用唯一步骤编号，显式命名后只保留该键。首步 $last、$trigger 和 $accountability 采用[事件数据](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/flows.ts#L391-L422)的有限投影。拒绝时不记录第三方错误内容。尚缺可视化连线、非文章触发器、环境配置白名单、权限范围、包内子操作及失败尝试历史。
+
+### 通知收件箱
+
+2026-12-17，对照 [Directus 通知抽屉](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/views/private/components/notifications-drawer.vue#L54-L97)和[批量移动](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/views/private/components/notifications-drawer.vue#L178-L206)，示例在集合工作区提供[通知收件箱](../cms.md#通知收件箱)。复用通用筛选、批量更新、expectedCount 和不回读写入。非接收人操作、跨租户或少匹配一条时不能部分提交。
+
+三库内联和本地 S3 各跑五项 Chromium 专项，30/30。新增一个场景六次执行，通过提交两篇文章产生通知，中文归档、英文移回，独立 SQL 分别核对已读、未读、归档状态和拒绝后的原值。其余四项是自省示例、中英文列表、审批回滚和流程管理。未计为完整 Notifications 对齐。当时尚未覆盖手动发送和提及。
+
+2026-12-17，通知列表和详情可打开来源文章，复用只读关系的目标集合、主键和显示列。三库内联和本地 S3 [专项通过 36/36](22-compatibility.md#窗口边界和通知来源)。当前支持已发布的可见关联，未覆盖任意集合、外部链接和定位到特定评论。
+
+### 公开站点设置
+
+2026-12-17，对照 [Directus 11.17.4 项目信息](https://github.com/directus/directus/blob/v11.17.4/api/src/services/server.ts#L41-L69)。名称、简介、登录提示、项目颜色复用租户单例的 GraphQL 投影和行策略，单独授权注册设置。默认不公开旧站点数据。公开登录页绑定 A，跨租户请求不能指定其他站点。颜色格式由宿主写入校验，客户端把提示按文字渲染。[浏览器专项](21-cms.md#登录页与流程目录)三库双存储 54/54。后续站点标志使用媒体库图片。上游公开项目标志引用，示例通过只读视图直接返回缩略图，未公开媒体编号或原文件。三库双存储专项 42/42，增强既有项目设置场景，官方操作数不变。后续对照 [Directus 公开页](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/views/public/public-view.vue#L19-L88)增加前景图、背景图和浏览器图标。项目通过 GraphQL 返回已有缩略图，未开放原图地址。桌面端分栏，窄屏隐藏装饰区。[登录页外观](../cms.md)对照同一服务公开的 default_appearance，站点管理员可选跟随系统、浅色和深色。示例只在站点公开时返回外观。三库双存储专项 24/24，逐项检查自省、单例更新、首次新增和登录页，增强既有场景，未增加官方操作计数。SQL 对照已保存的外观，大小写错误的输入连同同次改名一起拒绝。浏览器在深浅系统之间切换，验证自动模式随系统变化和手动选择优先。对照 [11.17.4 外观与主题合并](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/composables/use-theme-configuration.ts#L39-L68)，新增登录页深浅两套主色和页面背景。四个键共享一个 JSON 列，站点单例和公开视图复用相同的引擎成员定义。公开授权通过 Access.CoversFields 只接受已登记成员，请求成员时夹带原始 JSON 也被拒绝。新增与合并均按颜色格式验证。三库双存储各 9 条专项共 54/54，包含自省、站点、商品规格与邮件。浏览器实际检查按钮和页面计算颜色，修改浅色背景后独立 SQL 核对其余三个键不变。仍缺用户偏好与站点配置合并、完整主题选项、视频背景、高清展示、默认插画及其他站点设置。
+
+### 服务状态
+
+2026-12-17，对照 Directus 11.17.4 的 /server/ping 与 /server/health。项目通过同一 GraphQL 入口返回 pong 和总体状态。按宿主授权返回版本、服务标识和有序的依赖检查列表。状态在数据字段内表达，不以 HTTP 状态码替代。示例检查数据库及启用的对象存储，未接入的缓存、邮件等依赖不计入覆盖。[检查与权限](21-cms.md#服务状态)按专项记录，不增加官方操作总数。
+
+卡片与单例合并后，SQLite、PostgreSQL、MySQL 分别使用内联和 S3 存储，逐组核对 198 个用例名称，1188/1188 通过。服务状态随后加入，六组各运行自省、租户概览、单例、卡片和服务状态，30/30 通过。SQLite 内联专项首次启动时端口占用，换端口单独补跑通过。两次范围有重叠，不累加。
+
+对照 [Directus 服务信息](https://github.com/directus/directus/blob/v11.17.4/api/src/services/server.ts#L41-L157)，已登录用户通过 serverInfo 查询版本、实例只读状态及实际分页配置。匿名和分享身份不开放此字段的数据。管理员的健康诊断另行授权。[公开站点设置](#公开站点设置)已部分覆盖，上传与实时连接参数仍需逐项对照。服务信息和空单例首次保存合并后，三库双存储各运行六项浏览器专项，共 36/36 通过。
+
+### 租户单例
+
+2026-12-17，[可选元数据扩展](../extensions.md#可选扩展)声明租户单例，复用唯一键校验、列表查询和标准更新。与直接返回对象的约定差异按项目列表契约验收，未新增单对象接口。三库[专项](21-cms.md#租户单例)及原有键读取和目录快照均通过。对照 [Directus 首次保存](https://github.com/directus/directus/blob/v11.17.4/api/src/services/items.ts)，上游服务先检查记录再选择新增或更新。项目按当前租户的可见列表选择操作。空表单提交 insert，已有记录带原值条件更新，竞争失败不自动改为覆盖。[Directus 单例测试](https://github.com/directus/directus/blob/v11.17.4/tests/e2e/tests/collections/singleton.test.ts)初读返回 id 为 null 的对象，本项目初读严格返回 []。三库已验证[受控转换](../extensions.md#租户单例转换)，存在重复记录时拒绝转换且保留数据，处理重复后预览、应用并重建配置，按租户恢复单例。尚无管理界面转换入口。
+
+### 卡片布局
+
+2026-12-17，参照 [Directus 11.17.4 卡片选项](https://github.com/directus/directus/blob/v11.17.4/app/src/layouts/cards/options.vue)新增[卡片布局场景](21-cms.md#卡片布局)。复用同一 GraphQL 投影和视图配置，按选择读取关联缩略图，不逐行请求原图。可从字段选择标题、副标题，直接选择宽度、图片来源、适配和缺图图标。后续增加多字段标题、副标题和逐像素尺寸调节，三库六组增强专项各 10 项通过，共 60/60。模板以字段集去重，关联字段并入同一投影，编辑草稿不触发列表查询。仍缺任意图标和多层关联模板。
+
+三库各用内联和 S3 兼容存储验证卡片、看板、列宽、表格预设、默认视图、自省、封面和上传，48/48 通过，新增 6 次，无回退。未重计官方操作。上批六组各 196 项的结果保留，本批只执行相关专项。
+
+### 列宽与表头菜单
+
+2026-12-17，按 [Directus 布局指南](https://directus.com/docs/guides/content/layouts)补充[列宽与对齐](21-cms.md#列宽与对齐)。新增一项浏览器场景，六组各增加一次。保存沿用现有视图的 GraphQL 接口，拖动预览仅在本地更新，官方操作数不变。卡片选项和地图仍未完成。
+
+首轮内联存储的三库各有四项失败。列宽手柄的名称干扰邀请与嵌套表单定位，现以列号命名并单独提供字段描述。角色测试点击行中部会误入父角色，现点击角色名并核对详情标题。三库内联各复测 15 项，S3 各 11 项专项和 185 项其余场景通过。按库、存储和用例名合并，196 × 6 全覆盖，包含修复前通过的内联场景，未发现剩余回退。
+
+### 表格预设
+
+2026-12-17，Presets 新增一项[浏览器场景](../../cms/tests/content.spec.ts)。按[表格预设](21-cms.md#表格预设)把前两列交换，保存 72 像素行高和每页 50 条，独立 SQL 读取保存的配置。清除会话列设置并刷新，逐列比较表头、实际单元格高度及页长。分别注入超限页长、负行高、重复列名，验证拒绝并保留当前分页和表头。
+
+三库及两种存储各 10 项视图专项通过，共 60/60，新增 6 次，无回退。复用原有 GraphQL 视图接口，未增加官方操作计数。列宽、卡片和地图等布局选项仍需核对。未重跑无关浏览器场景。
+
+### 批量管理视图
+
+2026-12-17，对照 Presets 的单条和批量读写。[示例宿主](../../examples/cms/bookmarks.go)按集合、租户、创建人和版本约束修改与删除。上游批量修改按键应用公共数据，项目沿用完整视图快照，使用[列表输入](../cms.md#批量管理视图)提交每条视图。未开放第二套单条写入接口。复用引擎事务、GraphQL 输入校验、订阅和[批量赋值](../extensions.md#绑定批量更新值)，视图默认范围和共享规则留在示例。
+
+[浏览器专项](../../cms/tests/content.spec.ts)首次发现共享成功后马上删除仍会选中旧版本。写入成功后重新订阅当前页，保留已选记录的原始版本用于并发检查。六组各九项，54/54。新增视图顺序与 SQL 相符，跨账号、重复键、旧版本和修改后新增重名均回滚。复制保留设置，读者只看到共享原件和自己的记录，确认前不删除。增加按编号读取并提取公共 SQL 逻辑后，六组复测每组六项，包含自省、单条命中、不可见及不存在的空列表、批量视图和访问规则。这两批有重叠，未累加计分。
+
+[批量写入专项](../../examples/cms/bookmarks_test.go)三库分别核对 200 条创建、不同名称和配置的更新及删除，各执行一条业务写入 SQL。另核对输入顺序、全部行内容和版本，201 条在写入前拒绝。默认值转移另需清除旧范围，混合新增和修改分别执行 SQL。尚未逐字段覆盖 Directus 的全部布局及过滤参数，官方操作通过数不变。
+
+### 保存视图分页
+
+2026-12-17，原先 `bookmarks` 固定只读前 200 条，后续记录无法从弹窗访问。[示例宿主](../../examples/cms/bookmarks.go)先按用户、角色与租户筛选，再按名称和编号排序。单次 SQL 多取一条来判断 hasMore，不额外执行计数查询。[视图弹窗](../../cms/src/SavedViews.vue)只订阅当前页，删除末页最后一项后自动回退。
+
+[浏览器专项](../../cms/tests/content.spec.ts)预置 201 条可见配置和两条不可见配置。独立 SQL 验证默认页、末页、空页的完整编号和顺序，拒绝零页长、超限和负偏移。浏览器逐页访问第九页并删除第 201 项，退回第八页后再回第七页。三库内联和本地 S3 每组五项，合计 30/30，包括自省、角色共享撤销、选项排序、动态角色和新增的分页场景。后续补充了[批量管理视图](#批量管理视图)。
+
+### 邮件投递权限
+
+2026-12-17，[示例投递器](../../examples/cms/notification_mail.go)以 WithDocuments 登记 NoticeMail 和 MentionNames。宿主启动时校验两份文档，账号模块测试确认该实例不能调用发信突变。投递时通过引擎 ExecuteOn 以收件人身份查询通知正文。原先 SQL 直接读取正文，仅管理链接受通知权限限制。现在即使不设置公开地址也复核正文权限。明确拒绝或列表为空时取消当前任务，其他查询错误保留重试。收件人的语言决定流程和提及主题。提及按账号去重，一次 GraphQL 请求查询至多 100 个目录项，发信人权限不参与查询。
+
+[浏览器专项](../../cms/tests/content.spec.ts)在无 SMTP 的同库宿主入队，再修改角色并启动投递宿主。撤销角色时不发邮件，独立 SQL 确认任务清空且站内通知仍在。第二轮入队后授予编辑角色，邮件显示当前可读姓名，同一账号重复出现仍逐处替换，跨租户账号显示未知，正文里的电子邮箱不变。另核对读者看不到姓名、中文与英文流程主题和正文。三库内联及本地 S3 共 108/108，逐名保留每组此前 17 项并新增 1 项，无回退。官方操作计数不变。切换到受限文档集后在六种组合复测三项邮件场景，18/18。复测和原专项重叠，未覆盖完整浏览器矩阵。
+
+### 邮件模板与重启恢复
+
+2026-12-17，对照 [Directus 通知服务](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/services/notifications.ts#L20-L86)。[示例邮件模板](../../examples/cms/notification_template.go)使用 Goldmark 默认渲染与标准库 MIME，附纯文本和 HTML 两个版本。上游按应用访问权显示账号链接，示例以接收人身份经公开 GraphQL 读取当前通知，命中才附[通知设置链接](../cms.md#邮件通知)。未配置公开首页时省略链接与额外读取。模板、偏好、投递队列均留在示例宿主。后续补充了[投递时授权与主题翻译](#邮件投递权限)，品牌模板仍未对齐。
+
+[模板测试](../../examples/cms/notification_template_test.go)解码完整双语邮件，核对长文本、标题转义、图片省略、两个正文版本和链接缺省。宿主普通测试、带 sqlite_fts5 的竞态测试、vet 和构建通过。[浏览器专项](../../cms/tests/content.spec.ts)以本机 SMTP 核对 Markdown 与设置链接，实际访问通知页。停止接收器，确认原进程已安排两次重试后结束原进程。重启后两个实例各投递一封新邮件，再等待真实的 30 秒重试。按主题和收件人逐封检查，四封邮件各收到一次，独立 SQL 核对队列清空。此场景不涵盖 SMTP 已接收、队列尚未删除时进程中断的重复投递风险。
+
+PostgreSQL、MySQL、SQLite 分别运行内联与本地 S3。逐名比较每组保留上次全部 16 项，增加重启场景 1 项，合计 102/102，无回退。未重跑全部浏览器用例，未增加 Directus 官方操作通过数。
+
+### 邮件通知
+
+2026-12-17，对照 [Directus 通知服务](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/services/notifications.ts#L20-L86)。[示例宿主](../cms.md#邮件通知)采用主动订阅，复用账号偏好读写、引擎 AfterCommit、现有 SMTP 连接逻辑和多库触发器安装函数。账号和业务通知分开投递，使用相同的唤醒和退避逻辑。发信开关只影响当前邮箱账号。初版投递纯文本，提及正文保留原始账号 ID，流程主题使用操作名。后续补充了[邮件模板与重启恢复](#邮件模板与重启恢复)。未验证外部邮件服务，未增加官方操作数。
+
+[Go 专项](../../examples/cms/accounts_test.go)检查 SMTP 开关对应的自省、隐藏队列表、事务回滚不唤醒和提交唤醒。首次浏览器切换英文后可见标签已更新，但开关的无障碍名称仍为中文，已按语言重新渲染控件。
+
+[浏览器专项](../../cms/tests/content.spec.ts)覆盖 PostgreSQL、MySQL、SQLite 的内联与本地 S3，每组 16 项，共 96/96。逐名保留前批 11 项，增加邮件场景和四项相关回归，无回退。两个测试账号分别在中文和英文页面操作开关，独立 SQL 检查初始状态、重开后的偏好、回滚和失败重试。每组本机 SMTP 接收两封手动通知、一封提及和同一流程发给不同账号的两封独立邮件。关闭接收器后核对待重试任务，取消订阅后确认队列清空、站内记录保留。另回归注册、找回密码、个人资料和角色流程。示例宿主普通测试、带 sqlite_fts5 的竞态测试、vet、构建和 CMS 前端构建通过。未重跑完整浏览器矩阵。
+
+### 手动通知
+
+2026-12-17，参照 [Directus 11.17.4 通知服务](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/services/notifications.ts#L20-L43)，示例支持[手动站内通知](../cms.md#通知收件箱)。通用事务、动作授权和自省由引擎提供，账号状态、租户、发送人、正文及一次最多 100 位不同接收人的约定由[示例宿主](../../examples/cms/notifications.go)实现。复用已有的工作区账号选择器，发送时再次检查活跃状态。未对齐上游邮件偏好、邮件发送和 Markdown 渲染。
+
+三库各在内联和本地 S3 运行六项 Chromium 专项，36/36。新增手动通知场景六次，原有归档、自省示例、审批、流程和仪表盘共享通过。中文发送、英文复开清空草稿。独立 SQL 比较两位接收人、发送人、主题、正文和默认状态，分别检查接收人及发送人的 GraphQL 结果。空名单、重复、未知、停用、跨租户、只读身份均校验错误和零落库。未增计官方操作通过数。
+
+### 评论提及
+
+2026-12-17，[Directus 评论服务](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/services/comments.ts#L59-L162)在新增时提取 UUID 提及，去重并检查原记录读取范围。[示例](../cms.md#评论提及)使用账号 ID。引擎仅提供事务内新增回调和批量可见性检查。识别提及、筛选账号和发送通知都在[示例宿主](../../examples/cms/notifications.go)中完成。每批先查询含 @ 的新增评论，有候选接收人时按账号加载策略，评论和文章可见性各用一条 SQL，通知每 100 条合并写入。
+
+[浏览器测试](../../cms/tests/content.spec.ts)通过独立 SQL 核对重复提及、邮箱文本、跨租户、编辑、同事务后续失败回滚，分别拒绝无法读取评论或文章的账号。见[三库验证](22-compatibility.md#聚合排序和文档目录)。仍限文章评论，可跳转到文章，当时尚缺评论定位和邮件偏好。Notifications 的 8 个官方操作计数不变。
+
+2026-12-17，参照上游按接收人权限替换姓名和未知账号的逻辑，[提及显示](../../cms/src/mentions.ts)在查看时用当前身份批量查询账号显示名。通知存储仍保留原始文本，GraphQL 读取正文也保留账号 ID。账号和角色分别标记为 dashboardReader、dashboardRole，避免按集合顺序误用角色目录。只有能读取账号目录时才显示选人入口。新增和编辑均支持光标插入和选区替换。
+
+[浏览器专项](../../cms/tests/content.spec.ts)在三库内联和本地 S3 共 6 组各通过 10 项，60/60。新增两项通知详情场景，逐个核对编辑者与只读收件人的中英文显示、跨租户提及、邮箱、重复 ID 和未读状态。每次打开，编辑者一次请求查询三个去重 ID，读者零次。独立 SQL 核对原文及投递名单。增强评论专项检查选区、超长不截断、编辑原文和不重复投递。归档、手动发送、自省、评论隔离、两项仪表盘共享及批量策略均通过。首次测试在弹窗中尝试切换语言超时，已改为返回收件箱切换再复开，每个测试使用独立原文。官方操作计数不变。
+
+### 评论定位
+
+2026-12-17，[Directus 评论服务](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/services/comments.ts#L120-L162)在通知中提供来源记录地址。示例在[提及通知](../cms.md#评论提及)中保存原文章和评论主键。通知列表和详情的文章链接带评论编号，投影只增加来源编号，避免联查整条评论。点击后按文章和评论两个条件启动同一条 GraphQL 订阅，沿用评论权限与文章继承范围。删除评论时外键置空，保留通知快照。仍限文章讨论，尚未覆盖任意来源的评论及邮件通知偏好。
+
+[浏览器专项](../../cms/tests/content.spec.ts)在 PostgreSQL、MySQL、SQLite 的内联和本地 S3 各 11 项，共 66/66。新增一个场景六次执行。发送后增加 51 条新评论、修改原评论，独立 SQL 核对来源编号和后续数量。打开链接核对最新正文，切换至最近评论后不含旧记录。文章编号错配和仅可见本人评论时不返回正文，恢复权限后可见。删除后订阅清空，SQL 核对来源为空、快照与未读状态不变，复开只链接文章。十项旧专项逐名保留，未重跑完整矩阵。CMS 前端构建、示例宿主和独立对照模块的普通测试、竞态、vet 和构建通过。官方操作数不变。
+
+### 文章手动触发
+
+对照 [Directus 11.17.4 手动触发](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/flows.ts#L269-L360)。上游根据配置检查目标集合、必选项、身份及每个主键的读取权限。示例支持八个集合，按配置允许空选择，同步执行，通过 [GraphQL](../cms.md#手动执行流程) 传递流程 ID 和主键。动作只向脚本提供受控的触发数据和当前账号投影。引擎只负责[可复用的主键授权](../extensions.md#按主键检查动作目标)。流程相关配置、通知和日志均在示例内。
+
+对照 [确认表单与参数合并](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/composables/use-flows.ts#L81-L245)，管理员可编辑说明和八类字段。执行时复用读取操作图的查询，只在入口步骤取配置。表单值与受控集合、主键同级。三库 Chromium 各 5 项通过，新增确认表单各 1 项，原 4 项无回退。独立 SQL 核对保存内容、取消和无效请求零记录、成功执行的对象和账号。沙箱操作验证顺序、文本、0 和 false。
+
+2026-12-17，日期、时间与本地日期时间的 Chromium 专项在三库各自的内联与本地 S3 环境通过（6/6）。原测试依赖前序文章已有正文，单独运行时没有目标。现通过 GraphQL 独立建文并清理。直接查库确认表单配置、拒绝和取消时执行记录为零，提交后只有一条对应文章和执行人的记录。检查实际突变变量中的闰日、午夜和本地时间，服务端拒绝无效闰日、24 点与时区后缀。操作模块另用 SQLite 竞态验证日期时间到达脚本且原样返回。三种字段沿用同一份确认表单，不增加官方操作通过数。
+
+2026-12-17，[手动流程组件](../../cms/src/ManualFlows.vue)用确认配置是否存在决定交互。打开列表不执行，点击无表单的流程直接执行，有配置时先显示表单，取消后清空输入。选择主键变化时清空当前选择。三库内联与本地 S3 各两项 Chromium 专项通过，合计 12/12。独立 SQL 核对直接执行、取消、执行人、主键顺序、通知、拒绝和回滚。沿用原有两条浏览器用例，未新增官方操作通过数。
+
+2026-12-17，目标集合和选择模式由[示例宿主](../../examples/cms/flows.go)登记。同一流程可绑定多个集合，每次调用只接收当前集合的主键。菜单和执行共用授权字段清单。三库各用 Chromium 保存商品、标签目标，核对文章菜单和旧请求失效、跨租户整批拒绝、商品有序选择和标签空选择。用独立 SQL 核对实际目标、执行人和日志数。用自省结果重建客户端，验证八组菜单与动作，拒绝未绑定集合的旧名称和错误变量类型。
+
+纯确认沿用同一确认对象和执行路径，空对象要确认，空值直接执行。三库各跑内联和本地 S3，确认表单专项 6/6。逐项验证关闭后清空说明和字段，重新启用不带参数，拒绝未知参数，取消不新增日志，确认只新增一条，关闭后恢复直接执行。
+
+2026-12-17，对照 [Directus 手动触发配置](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/modules/settings/routes/flows/triggers.ts#L432-L480)与[菜单筛选和执行](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/composables/use-flows.ts#L126-L245)。默认两处展示，仅详情时隐藏选择模式。菜单复用一次查询，按位置展示，未选择时禁用必选流程。成功后清空选择并刷新。首次测试发现详情参数传给了关联编辑器，已修复。三库各自内联及本地 S3 的商品、文章和确认专项 18/18。SQL 核对显示位置、空列表和有序主键、通知、拒绝及回滚。GraphQL.js 从实际自省重建 schema，验证三项位置枚举、八组菜单和动作以及未登记集合与错误参数类型。
+
+手动触发配置界面没有独立的返回值选择器。仍需核对服务端自定义响应、更多字段界面和异步执行。部分触发路径通过不计作整组 Flows 完成。
+
+### 扩展管理
+
+对照 [Directus 11.17.4 服务](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/services/extensions.ts)、[设置页](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/modules/settings/routes/extensions/extensions.vue)和[注册表参数](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/packages/extensions-registry/src/modules/list/lib/construct-url.ts)。
+
+| 上游操作 | 项目入口与已核对行为 | 仍有差异 |
+|---|---|---|
+| listExtensions、updateExtension | extensions 列表按类型分组，包内显示子项。updateExtension 在事务内同步状态，运行流程时立即读取 | 宿主内置操作，尚无第三方模块加载和热重载 |
+| deleteExtension | 移除缺失扩展及其子项，仅管理员可用 | 示例以 kind 为空标记缺失，尚未自动检测文件消失 |
+| listRegistryExtensions | [registryExtensions](../cms.md#扩展管理) 保留分页总数和数据数组。支持搜索、发布者、类别、排序、沙箱和分页。已接入版本检查、详情、账号与 Markdown 说明 | 图片改为外部链接，HTML 显示为文本 |
+| installRegistryExtension、reinstallRegistryExtension、uninstallRegistryExtension | 按版本安装，按本租户安装记录重装或卸载。三库核对包内容、摘要、子项与回滚 | 支持自定义 HTTPS 注册表与 S3 文件副本。尚缺本地运行目录、其他类型运行时、热重载和独立磁盘选择 |
+
+对照[市场版本](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/packages/extensions-registry/src/utils/get-api-version.ts)及[安装管理](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/extensions/lib/installation/manager.ts)。宿主在管理员授权后检查市场 API 版本 `2024-01-29`，成功后复用六小时。包保存在私有数据库表。配置 S3 后，按文件流式写入租户空间。上游以版本 ID 为目录并在卸载时直接删除。样例以原包摘要分组，后台在数据库提交后回收失去引用的文件。验证安装记录不等于验证扩展可用。
+
+[列表限制](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/controllers/extensions.ts)和[下载选项](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/packages/extensions-registry/src/modules/download/lib/construct-url.ts)默认要求沙箱来源。列表参数通过 OpenAPI 固定，下载由示例宿主添加相同条件。[兼容提示](https://github.com/directus/directus/blob/1f9a051041029e59b17a1a36249f232e59e60e9b/app/src/modules/settings/routes/marketplace/routes/extension/components/extension-metadata-compatibility.vue)按所选版本更新，声明范围不含 11.17.4 时仍可安装。参照上游 preInstall，以已安装根包数量加上所选版本 bundled 长度核对上限，等于上限也拒绝。宿主按租户计数，并在包校验后、入库前检查。上游在下载前检查。
+
+### 字段译名
+
+参照 [Directus 11.17.4 字段存储](https://github.com/directus/directus/blob/v11.17.4/app/src/stores/fields.ts#L108-L151)，样例按 `fields.<公开集合名>.<公开字段名>` 匹配标签。工作台复用列表分页读取译文，语言和键名约定留在 CMS。引擎只负责公开筛选能力、绑定列表参数和执行查询。验收用例「字段译名跨页加载」写入 202 条中英文译文，核对两页读取、SQL 原值、切换语言时的请求次数、第二页故障和重试。当前工作台写入后自动重读译名，改键和删除会恢复旧键的默认名称。同租户的读者浏览器通过 `translationRevision` 订阅发现变更，管理员改键或删除时，读者停留在原商品页即可看到更新。另一租户的版本和失败批量写入前后的版本均应保持不变。时钟复用 [change](../../change/change.go)，资源名和读权限由示例宿主配置。
+
+### 内容语言
+
+[示例](../cms.md#内容语言)使用语言集合配置文章可用的语言，复用通用 CRUD、复合外键、输入校验、分页和变更订阅。工作台用两个独立的版本号跟踪标签和语言选项。已对照 [Directus 11.17.4 翻译界面](https://github.com/directus/directus/blob/v11.17.4/app/src/interfaces/translations/translations.vue)接入[并排翻译](../cms.md#并排翻译)、草稿切换和按字段计数。已支持选择原文与译本一起提交、语言列表中的字段进度和按租户配置书写方向。示例在文章内嵌编辑，主表单统一提交。已接入[按租户和字段保存的设置](../cms.md#翻译设置)。后续继续对照语言选项排序、翻译进度和键盘交互。
+
+已核对 [11.17.4 接口配置](https://github.com/directus/directus/blob/v11.17.4/app/src/interfaces/translations/index.ts#L55-L94)与[默认语言选择](https://github.com/directus/directus/blob/v11.17.4/app/src/interfaces/translations/translations.vue#L220-L242)，以下行为已纳入[浏览器验收](21-cms.md)。
+
+- [名称与方向映射](https://github.com/directus/directus/blob/v11.17.4/app/src/interfaces/translations/index.ts#L20-L54)由宿主声明可选字段，工作台只读取其中可见的列。清空名称映射时使用[语言记录主键](https://github.com/directus/directus/blob/v11.17.4/app/src/interfaces/translations/translations.vue#L192-L193)。示例初始显式选用 `code`。[语言排序](https://github.com/directus/directus/blob/v11.17.4/app/src/interfaces/translations/translations.vue#L270-L279)已覆盖显式排序字段及只读选项。未配置排序字段时仍按主键读取，按语言名称回退待核对。
+- [译文校验](https://github.com/directus/directus/blob/v11.17.4/app/src/interfaces/translations/translations.vue#L289-L320)覆盖折叠、隐藏语言、字段定位和草稿保留。批量冲突只复查当前用户可见的主键，不能据此推断记录不可见的原因。
+- 上游默认关闭 `userLanguage` 与 `defaultOpenSplitView`。示例对应 `languagePriority=field` 和 `initialLayout=single`，租户 A 为演示显式开启两项。关闭用户语言优先时，首栏先查找字段的 `defaultLanguage`，找不到时用第一项。开启后首栏按工作台语言查找，次栏按字段默认语言查找。次栏与首栏重复时改用第一个不同的选项。
+- [分栏条件](https://github.com/directus/directus/blob/v11.17.4/app/src/interfaces/translations/translations.vue#L63-L88)由控件宽度和语言数共同决定。控件宽度超过 960 像素且至少有两种语言才能并排。验收应含 960 和 961 像素、单语言、同一语言重复命中、配置缺失与切换分栏保留草稿。
+
+### 手动排序
+
+对照 [11.17.4 排序服务](https://github.com/directus/directus/blob/v11.17.4/api/src/services/utils.ts#L20-L125)，以来源和目标主键确定区间，补齐空值、整理重复值并移动。通用实现见 [M07](14-mutation.md#有序集合移动)，交互对照[上游表格](https://github.com/directus/directus/blob/v11.17.4/app/src/layouts/tabular/tabular.vue#L127-L139)，见[商品表格](21-cms.md#手动排序)。差异包括仅调整授权交集内的记录，等值按主键稳定排列，以及超出 GraphQL Int 时重新编号。[并发插入和一万行基准](22-compatibility.md#手动排序的锁与分配)已核对。移动两条相邻记录时，区间外的可操作行仍可能被锁定。
+
+### 访问规则的持久化差异
+
+11.17.4 的 `components.schemas.access` 有独立 UUID、可空的角色和账号引用、策略与可空排序值。批量修改按规则主键定位，批量删除接收规则主键数组。示例使用账号、角色和公开访问三张表，各自用独立 UUID 主键和可空排序值。账号或角色与策略的组合仍唯一。普通 GraphQL 查询和更新读取这些关联记录，集合替换负责维护成员。只读视图统一查询三类关联，[宿主动作](../../examples/cms/access_rules.go)负责创建、转移、更新及撤销。通用校验见 [R03](06-relation.md#r03)。
+
+[统一表单](../../cms/src/AccessRuleForm.vue)按集合动作授权显示入口。单条与批量更新共用同一突变，提交编辑前的主体、策略和排序。三库浏览器用例核对转移时 UUID 不变、原值过期与组合唯一约束冲突时整体回滚，并以物理表的 SQL 核对结果。
+
+[Directus 的策略读取逻辑](https://raw.githubusercontent.com/directus/directus/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/permissions/lib/fetch-policies.ts)在没有角色时查找角色和用户都为空的绑定。[建表迁移](https://raw.githubusercontent.com/directus/directus/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/database/migrations/20240806A-permissions-policies.ts)将排序声明为 integer。示例按 GraphQL Int 范围校验排序，公开绑定要求显式提交两个 null。匿名访客和无角色账号使用公开策略明确授予的权限，后者同时保留直属策略。角色等级不通过公开绑定传递。示例的匿名入口固定为租户 A，尚未按站点选择租户。
+
+转移、替换和撤销的两方及三方并发已通过[三库验收](22-compatibility.md#访问规则统一查询与撤销)。
+
+[11.17.4 访问规则控制器](https://raw.githubusercontent.com/directus/directus/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/controllers/access.ts)只在列表读取时计算查询统计。创建与更新回读成功时只返回记录。上游允许回读被拒后保留写入，示例的选集回读失败会回滚。上游还支持按主键逐条提供不同修改，以及通过查询选择更新或删除目标。示例将不同修改合并到一次动作。统一修改和撤销可使用[按条件选择动作目标](14-mutation.md#按条件选择动作目标)。[AccessService](https://raw.githubusercontent.com/directus/directus/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/services/access.ts) 继承的 [ItemsService.getKeysByQuery](https://raw.githubusercontent.com/directus/directus/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/services/items.ts#L100-L114) 保留查询条件并将投影换成主键，随后批量修改或删除。示例支持本表列和单值关联列排序、偏移和页长，额外要求列表读取权限。引擎支持已配置索引的全文搜索及相关度排序。访问规则联合视图在查询、计数、订阅、修改和撤销中提供独立的 `search` 参数。指定目标数或页长可以跨批修改、撤销和有序回读，已用[201 条绑定](21-cms.md#按条件修改与撤销)验证。省略两项时仍限制为 200 条，显式逐条输入也有 200 条上限。
+
+[上游搜索](https://raw.githubusercontent.com/directus/directus/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/database/run-ast/lib/apply-query/search.ts)在已授权的可搜索字段间取并集，排除隐藏内容。访问规则、商品和文章通过[引擎跨字段搜索](../operations.md#跨字段搜索)逐列核对读取与筛选权限。宿主用 `ErrFieldDenied` 排除受限候选列。各列仅在授权行内匹配，详见[验收用例](21-cms.md#跨字段搜索)。按[上游数字转换](https://raw.githubusercontent.com/directus/directus/1f9a051041029e59b17a1a36249f232e59e60e9b/api/src/utils/parse-numeric-string.ts)检查规范表示，见[边界用例](../../cms/tests/search.mjs)。通配符、数据库排序规则、无符号列和小数精度仍需逐项对照。
+
+官方规范的批量更新请求使用 `keys` 与一份 `data`。示例把统一修改与逐条修改都表示为 `changes`，每项包含 `id`、`patch` 和可选的 `expected`。创建与修改已接入[业务动作的选集回读](14-mutation.md#业务动作的选集回读)。选取策略、角色和账号时直接返回当前关联。单条结果仍是列表。登记关联后，视图输出的账号、角色和策略编号为 GraphQL ID。查询用三个根别名一次读取当前页、总数和筛选计数，见 [RulePage](../cms.md#访问策略)。固定示例租户属于宿主约定，不计为 Directus 操作缺口。
+
+没有自动迁移存量库。[迁移说明](../cms.md#访问策略)列出需要保留的列、约束与核对步骤。
 
 ## 操作索引
 

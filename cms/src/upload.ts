@@ -1,6 +1,13 @@
 import { onUnmounted, ref, watchEffect } from 'vue'
 import { request, change, type Collection, type Row } from './api'
 
+export function download(source: Blob | string, filename: string) {
+  const link = document.createElement('a')
+  link.href = typeof source === 'string' ? source : URL.createObjectURL(source)
+  link.download = filename
+  link.click()
+  if (source instanceof Blob) setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
 export const isImage = (src?: string | Blob) =>
   src instanceof Blob
     ? /^image\/(png|jpeg|webp)$/.test(src.type)
@@ -125,7 +132,7 @@ export function useUpload(c: Collection) {
   let active: AbortController | undefined
   onUnmounted(() => active?.abort())
 
-  async function stage(url: string | Blob, previous?: string | null) {
+  async function stage(url: string | Blob, previous: number | null = 0) {
     const token = sessionStorage.cmsToken
     const controller = (active = new AbortController())
     const { signal } = controller
@@ -156,13 +163,8 @@ export function useUpload(c: Collection) {
       )
       const { chunkSize, maxSize } = uploadStatus
       if (size > maxSize) throw Error('file')
-      if (previous !== null && size + uploadStatus.usedBytes > uploadStatus.limitBytes) {
-        const oldSize = previous
-          ? ((previous.length - previous.indexOf(',') - 1) / 4) * 3 -
-            (previous.endsWith('==') ? 2 : previous.endsWith('=') ? 1 : 0)
-          : 0
-        if (size - oldSize + uploadStatus.usedBytes > uploadStatus.limitBytes) throw Error('quota')
-      }
+      if (previous !== null && size - previous + uploadStatus.usedBytes > uploadStatus.limitBytes)
+        throw Error('quota')
       let offset = uploadStatus.offset
       if (remote && offset !== size) throw Error('importFile')
       while (!remote && offset < size) {

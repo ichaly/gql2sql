@@ -2,6 +2,8 @@ package graphjintest
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"html/template"
@@ -11,6 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/dialect/sqlite"
+	"gitee.com/ichaly/gql2sql/internal/querylimit"
 	"github.com/gql-go/graphql/language/ast"
 	"github.com/gql-go/graphql/language/parser"
 )
@@ -130,4 +135,94 @@ func TestOperationCatalog(t *testing.T) {
 		}
 	}
 	t.Logf("%d positions, %d additional functions", len(inv.samples), len(entries)-len(inv.samples))
+}
+
+// The upstream FastParse examples check headers before schema validation.
+// The bodies deliberately use operation keywords as fields and string values.
+func TestCompilerOperationHeaders(t *testing.T) {
+	const path = "core/internal/graph/utils_test.go"
+	docs := compilerDocuments(t, checkedInventory(t), path, 17)
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("CREATE TABLE users(id INTEGER PRIMARY KEY);INSERT INTO users VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	api, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{NumericScalars: true, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A comment parses as a document with zero definitions. Check rejection
+	// at operation selection, before any statement can be sent to the database.
+	source, err := os.ReadFile(filepath.Join(os.Getenv("GRAPHJIN_UPSTREAM"), path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(source), "\n")
+	for _, line := range []int{67, 119} {
+		_, text, _ := strings.Cut(lines[line-1], "`")
+		q, _, ok := strings.Cut(text, "`")
+		if !ok || !strings.HasPrefix(q, "#") {
+			t.Fatal(line)
+		}
+		if got := rejectDocument(t, db, api, q); got != "expected a query or mutation" {
+			t.Fatal(line, got)
+		}
+	}
+	for line, q := range docs {
+		text, err := querylimit.Prepare(q)
+		if err != nil {
+			t.Fatal(line, err)
+		}
+		doc, err := parser.Parse(parser.ParseParams{Source: text})
+		if err != nil {
+			t.Fatal(line, err)
+		}
+		kind, name := "query", ""
+		switch line {
+		case 31, 36, 41, 78, 88, 93:
+			name = "getStuff"
+		case 83:
+			name = "get_cool_stuff"
+		case 46, 98:
+			kind = "mutation"
+		case 51, 103:
+			kind = "subscription"
+		case 20, 56, 61, 73, 108, 113:
+		default:
+			t.Fatal(line)
+		}
+		count := 0
+		for _, def := range doc.Definitions {
+			op, ok := def.(*ast.OperationDefinition)
+			if !ok {
+				continue
+			}
+			count++
+			if op.Operation != kind || (op.Name == nil) != (name == "") || op.Name != nil && op.Name.Value != name {
+				t.Fatal(line, op.Operation, op.Name)
+			}
+		}
+		if count != 1 {
+			t.Fatal(line, count)
+		}
+		if name != "" {
+			// Keep fragment placement and operation spelling. Replace the synthetic
+			// projection with one the schema can actually execute.
+			start := strings.Index(q, "query "+name)
+			end := strings.LastIndex(q, "subscription }")
+			if start < 0 || end < start {
+				t.Fatal(line)
+			}
+			body := "{users{id}}"
+			if strings.Contains(q, "fragment User") {
+				body = "{users{...User}}"
+			}
+			valid := strings.Replace(q[:strings.Index(q[start:], "{")+start]+body+q[end+len("subscription }"):], "on users { id name }", "on Users { id }", 1)
+			checkOperationResult(t, db, api, q, valid, name, nil, map[string]any{"users": []map[string]int{{"id": 1}}})
+		}
+	}
 }

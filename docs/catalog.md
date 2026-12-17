@@ -15,7 +15,11 @@ go test -run "^TestSQLiteIntegerPrecision$" -v .
 | `catalog.Tables` | 当前命名空间中的普通表 | 自动发现入口 |
 | `catalog.Relations` | 单列外键的来源列、目标表和目标列 | 生成对象关联 |
 | `catalog.CompositeRelations` | 按约束组织、依次对应的本地列与目标列 | PostgreSQL 开启复合表读取后生成正向与反向字段 |
-| `catalog.UniqueKeys` | 无条件唯一索引的完整列集合 | 判断中间表的一对关联列是否唯一 |
+| `catalog.UniqueKeys` | 按物理表分组的无条件唯一索引列 | 推断多对多、校验关联替换、发现冲突回读键 |
+
+自定义方言实现 `UniqueKeys(context.Context, *sql.DB, []string) (catalog.KeySets, error)`。原先接收单个表名的实现需要改签名，否则不会被识别。结果以请求中的物理表名为键，每个索引按键列顺序排列。排除部分索引和附加列，PostgreSQL 排除表达式索引，SQLite 和 MySQL 在表达式位置保留空列名，避免把索引中的普通列误当成独立唯一键。
+
+三种内置方言用一个 JSON 参数传入表名。实时构建仅收集关联表和可用冲突回读的候选表，去重后一次读取。目录快照采集和控制台分别按自己的表清单批量读取。空清单和快照恢复均不查询唯一索引。
 
 默认以 GraphQL ID 公开单列主键。普通列按方言读出的类型映射：
 

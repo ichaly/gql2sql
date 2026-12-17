@@ -46,6 +46,13 @@ func TestTwoServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	schema := httptest.NewRequest("POST", "/", strings.NewReader(`{"query":"{__schema{directives{name}}}"}`))
+	schema.Header.Set("Content-Type", "application/json")
+	introspection := httptest.NewRecorder()
+	h.ServeHTTP(introspection, schema)
+	if body := introspection.Body.String(); !strings.Contains(body, `"include"`) || strings.Contains(body, `"columns"`) || strings.Contains(body, `"errors"`) {
+		t.Fatal(body)
+	}
 	r := httptest.NewRequest("POST", "/", strings.NewReader(`{"query":"{books{countRows} products{countRows}}"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

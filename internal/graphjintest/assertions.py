@@ -13,7 +13,7 @@ import uuid
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from suite import NO_OUTPUT
+from suite import FILES, NO_OUTPUT
 
 
 def sql(container, arg, data):
@@ -106,19 +106,21 @@ def execute(case, read_dsn=None):
                 GRAPHJIN_CASE_LANE=lane,
                 GRAPHJIN_CASE_DOCUMENTS=str(documents),
             )
+            # Cursor subscriptions insert 14 messages three seconds apart.
+            deadline = 65 if function.startswith("Example_subscription") else 15
             try:
                 r = subprocess.run(
                     [
                         binary,
                         "-test.v",
-                        "-test.timeout=15s",
+                        f"-test.timeout={deadline}s",
                         "-test.run=^" + test_name + "$",
                     ],
                     cwd=folder,
                     env=env,
                     text=True,
                     capture_output=True,
-                    timeout=20,
+                    timeout=deadline + 5,
                 )
                 log = r.stdout + r.stderr
             except subprocess.TimeoutExpired:
@@ -213,6 +215,13 @@ def run(upstream, work, report, dialects, lanes):
     for item in (report / "upstream-tests.txt").read_text().splitlines():
         path, func = item.split("#")
         src[func] = path
+    # The binary also links local project tests. Fail before running a local
+    # check as an upstream assertion merely because their names coincide.
+    sources = {f"tests/{name}_test.go" for name in [*FILES, "core", "adventureworks"]}
+    for name in known:
+        func = name.removeprefix("TestObserved")
+        if func in src and src[func] not in sources:
+            raise ValueError(f"local test shadows upstream {src[func]}#{func}")
     # Every omitted upstream function remains visible in the inventory.
     tasks = []
     for dialect in dialects:

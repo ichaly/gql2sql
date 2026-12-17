@@ -8,13 +8,13 @@ import (
 	"strings"
 
 	gql "github.com/gql-go/graphql"
-	"github.com/gql-go/graphql/language/ast"
 )
 
 // Computed publishes a read-only scalar from a local or to-one column.
 // SQL is trusted host code. It receives a quoted column and a placeholder
 // factory, never client text. Request placeholders in SQL order, once per use.
 type Computed struct {
+	Window                        *Window
 	Column, Relation, Description string
 	Type                          *gql.Scalar
 	Args                          map[string]Parameter
@@ -30,8 +30,11 @@ type Parameter struct {
 
 type computedField struct {
 	Computed
-	args  gql.FieldConfigArgument
-	reads []string
+	args                          gql.FieldConfigArgument
+	reads                         []string
+	measure                       string
+	frame                         string
+	grouped, orderRequired, peers bool
 }
 
 func (my *tableSchema) linkComputed() error {
@@ -46,6 +49,14 @@ func (my *tableSchema) linkComputed() error {
 		}
 		src := m
 		reads := []string{name, spec.Column}
+		if spec.Window != nil {
+			field := &computedField{Computed: spec, reads: reads}
+			if err := field.linkWindow(my, name); err != nil {
+				return err
+			}
+			my.computed[name] = field
+			continue
+		}
 		if spec.Relation != "" {
 			rel := my.relations[spec.Relation]
 			if rel.target == nil || rel.list {
@@ -70,14 +81,17 @@ func (my *tableSchema) linkComputed() error {
 			return fmt.Errorf("%s.%s: missing result type", m.Table, name)
 		}
 		args := gql.FieldConfigArgument{}
+		if slices.Contains(m.Conditional, name) {
+			args["where"] = my.conditionArg()
+		}
 		spec.Args = maps.Clone(spec.Args)
 		for key, arg := range spec.Args {
-			if !publicField(key) || arg.Type == nil || arg.Description == "" {
+			if args[key] != nil || !publicField(key) || arg.Type == nil || arg.Description == "" {
 				return fmt.Errorf("%s.%s: invalid argument %q", m.Table, name, key)
 			}
 			args[key] = inputArg(required(arg.Type), arg.Description)
 		}
-		my.computed[name] = &computedField{spec, args, reads}
+		my.computed[name] = &computedField{Computed: spec, args: args, reads: reads}
 	}
 	return nil
 }
@@ -97,27 +111,23 @@ func (my tableRelation) joinGrant(ctx context.Context, e *Engine, access Access)
 
 func (my *tableSchema) available(name string) bool {
 	m := my.model
-	return publicField(name) && name != "cursor" && my.physical[name] == "" && my.relations[name].target == nil && my.measures[name].function == "" && m.Loaders[name].Load == nil && m.References[strings.TrimSuffix(name, "Key")] == "" && m.columns[name].Name == "" && my.merges[name] == ""
+	return publicField(name) && name != "cursor" && (name != "aggregate" || my.expr == nil) && !my.searchOutput(name) && my.physical[name] == "" && my.relations[name].target == nil && my.measures[name].function == "" && m.Loaders[name].Load == nil && m.References[strings.TrimSuffix(name, "Key")] == "" && m.columns[name].Name == "" && my.merges[name] == ""
 }
 
-func (my *computedField) project(c *tableCompiler, column string, field *ast.Field, vars map[string]any) (string, error) {
+func (my *computedField) project(c *tableCompiler, column string, field string, inputs map[string]any) (string, error) {
 	if my.SQL == nil {
 		return column, nil
-	}
-	var inputs map[string]any
-	if len(my.args) > 0 {
-		inputs = nestedArguments(field, vars, my.args)
 	}
 	for name, arg := range my.Args {
 		v := inputs[name]
 		if v == nil || arg.Valid != nil && !arg.Valid(v) {
-			return "", fmt.Errorf("invalid argument %s.%s", field.Name.Value, name)
+			return "", fmt.Errorf("invalid argument %s.%s", field, name)
 		}
 	}
 	var err error
 	expr := my.SQL(column, func(name string) string {
 		if _, ok := my.Args[name]; !ok {
-			err = fmt.Errorf("unknown argument %s.%s", field.Name.Value, name)
+			err = fmt.Errorf("unknown argument %s.%s", field, name)
 			return ""
 		}
 		return c.bind(inputs[name])

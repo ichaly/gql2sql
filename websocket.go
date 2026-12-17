@@ -97,7 +97,7 @@ func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var req request
-			if msg.ID == "" || !req.decode(bytes.NewReader(msg.Payload)) || req.Query == "" {
+			if msg.ID == "" || !req.decode(bytes.NewReader(msg.Payload)) || req.Query == "" && req.Operation == "" && req.Extensions.Persisted == nil {
 				conn.Close(4400, "Invalid operation")
 				return
 			}
@@ -129,6 +129,15 @@ func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 					}
 					return write(id, kind, payload)
 				}
+				if my.lifetime.Err() != nil {
+					send("error", failure(retiredMessage).Errors)
+					return
+				}
+				if result := my.resolveDocument(&req); result != nil {
+					send("error", result.Errors)
+					return
+				}
+				req.Query = my.document(req.Query, req.Operation)
 				if len(my.documents) > 0 && !my.managed && !my.documents[req.Query] {
 					send("error", failure("unregistered document").Errors)
 					return
@@ -150,6 +159,7 @@ func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 					for result := range stream {
+						my.remember(&req, result)
 						if !send("next", result) {
 							return
 						}
@@ -157,7 +167,7 @@ func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 				} else {
 					run, done := context.WithTimeout(opctx, 15*time.Second)
 					defer done()
-					if !send("next", my.Execute(run, req.Query, req.Operation, req.Variables)) {
+					if !send("next", my.executeRequest(run, &req)) {
 						return
 					}
 				}

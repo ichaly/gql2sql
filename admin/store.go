@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
+	"github.com/gofrs/flock"
 )
 
 const configTable = "__gql2sql_config"
@@ -159,6 +160,13 @@ func (my versionStore) add(ctx context.Context, expected int64, kind, actor stri
 		v.Source = &s
 	}
 	if my.file != "" {
+		// persist replaces the history inode. Lock a stable sibling across
+		// the read, revision check and rename, including other workspaces.
+		lock := flock.New(my.file + ".lock")
+		if _, err := lock.TryLockContext(ctx, 5*time.Millisecond); err != nil {
+			return Version{}, err
+		}
+		defer lock.Close()
 		vs, err := my.fileVersions()
 		if err != nil {
 			return Version{}, err
@@ -173,16 +181,16 @@ func (my versionStore) add(ctx context.Context, expected int64, kind, actor stri
 		return v, err
 	}
 	args := []any{my.module, expected + 1, kind, 1, string(doc), source, actor, now.UnixMicro()}
-	q := ""
-	for i := range args {
-		if i > 0 {
-			q += ","
-		}
-		q += my.d.Bind(i + 1)
+	// History is append-only and contiguous. Require the predecessor by
+	// primary key, then let the new primary key arbitrate concurrent appends.
+	// Reading MAX here locks the insertion gap under InnoDB repeatable read.
+	const insert = "INSERT INTO " + configTable + " (module,revision,kind,format_version,document,source_revision,actor,created_at) "
+	values := catalog.BindRows(my.d, 1, len(args), 0)
+	query := insert + "VALUES " + values
+	if expected > 0 {
+		query = insert + "SELECT " + values[1:len(values)-1] + " FROM " + configTable + " WHERE module=" + my.d.Bind(9) + " AND revision=" + my.d.Bind(10)
+		args = append(args, my.module, expected)
 	}
-	// A single conditional insert performs the compare-and-swap. The primary key resolves racing inserts.
-	query := "INSERT INTO " + configTable + " (module,revision,kind,format_version,document,source_revision,actor,created_at) SELECT " + q + " FROM (SELECT COALESCE(MAX(revision),0) AS head FROM " + configTable + " WHERE module=" + my.d.Bind(9) + ") current_head WHERE head=" + my.d.Bind(10)
-	args = append(args, my.module, expected)
 	res, err := my.db.ExecContext(ctx, query, args...)
 	if err == nil {
 		var n int64

@@ -9,6 +9,7 @@ import type { ChoicePage } from './data'
 defineEmits<{ close: [] }>()
 const invalidFile = () => message(Error('file'))
 const props = defineProps<{
+  defaults: Row
   collection: Collection
   original: Field
   filename?: Field
@@ -18,7 +19,7 @@ const props = defineProps<{
   perform: (run: () => Promise<void>) => Promise<void>
 }>()
 const targets = props.collection.fields.filter((f) => f.creatable && props.choices[f.name])
-const values = ref<Row>({})
+const values = ref<Row>({ ...props.defaults })
 const files = ref<File[]>([])
 const saved = ref(0)
 let disposed = false

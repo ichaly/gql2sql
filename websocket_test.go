@@ -2,7 +2,9 @@ package gql2sql_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,6 +75,40 @@ func TestGraphiQLWebSocket(t *testing.T) {
 	receive("complete", "live")
 	send("subscribe", "bad", "{products{unknown_field}}")
 	receive("error", "bad")
+	const doc = "subscription{products(id:1){name}}"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(doc)))
+	for i, q := range []string{"", doc, ""} {
+		id := fmt.Sprint(i)
+		if err := wsjson.Write(ctx, conn, frame{ID: id, Type: "subscribe", Payload: json.RawMessage(persistedBody(q, hash, 1, 1))}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if got := receive("error", id); !strings.Contains(got, "PERSISTED_QUERY_NOT_FOUND") {
+				t.Fatal(got)
+			}
+			continue
+		}
+		if got := receive("next", id); !strings.Contains(got, "fresh") {
+			t.Fatal(got)
+		}
+		send("complete", id, "")
+	}
 	send("ping", "", "")
 	receive("pong", "")
+	send("subscribe", "active", doc)
+	if got := receive("next", "active"); got != `{"data":{"products":[{"name":"fresh"}]}}` {
+		t.Fatal(got)
+	}
+	e.Retire()
+	receive("complete", "active")
+	for _, q := range []string{doc, "{products{id}}", `mutation{products(id:1,update:{name:"stale"}){id}}`} {
+		send("subscribe", "old", q)
+		if got := receive("error", "old"); !strings.Contains(got, "engine configuration changed; reconnect") {
+			t.Fatal(got)
+		}
+	}
+	var name string
+	if err := db.QueryRow("SELECT name FROM products WHERE id=1").Scan(&name); err != nil || name != "fresh" {
+		t.Fatal(name, err)
+	}
 }

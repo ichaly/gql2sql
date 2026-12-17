@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,7 @@ type fixture struct {
 	httpCalls, selects atomic.Int64
 	orders, customers  *engine.Engine
 	remoteOrders       string
+	serve              func(string, *engine.Engine) string
 	db                 map[string]*sql.DB
 }
 
@@ -101,7 +103,7 @@ func setup(t testing.TB, multi bool) *fixture {
 	secret := make([]byte, 32)
 	rand.Read(secret)
 	pool := x509.NewCertPool()
-	serve := func(service string, e *engine.Engine) string {
+	f.serve = func(service string, e *engine.Engine) string {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token, err := jwt.Parse(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), func(*jwt.Token) (any, error) { return secret, nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired(), jwt.WithIssuer("test"), jwt.WithAudience(service))
 			if err != nil {
@@ -109,6 +111,11 @@ func setup(t testing.TB, multi bool) *fixture {
 				return
 			}
 			user, _ := token.Claims.GetSubject()
+			if user == "slow" {
+				io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+				return
+			}
 			if user != "schema" {
 				f.httpCalls.Add(1)
 			}
@@ -118,8 +125,8 @@ func setup(t testing.TB, multi bool) *fixture {
 		pool.AddCert(srv.Certificate())
 		return srv.URL
 	}
-	crm := serve("crm", f.customers)
-	f.remoteOrders = serve("orders", f.orders)
+	crm := f.serve("crm", f.customers)
+	f.remoteOrders = f.serve("orders", f.orders)
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
 	t.Cleanup(transport.CloseIdleConnections)
 	f.config = gateway.Config{Services: []gateway.Service{{Name: "orders", Local: f.orders}, {Name: "crm", URL: crm}}, Relations: map[string]string{"orders.Orders.customer": "crm.Customers.id"}, Transport: transport, Token: func(ctx context.Context, service string, schema bool) (string, error) {
@@ -264,6 +271,28 @@ func TestRemoteChain(t *testing.T) {
 	if strings.Contains(got, "errors") || !strings.Contains(got, `"purchase":{"id":"1"}`) || f.httpCalls.Load() != 3 || f.selects.Load() != 3 {
 		t.Fatalf("calls=%d SQL=%d: %s", f.httpCalls.Load(), f.selects.Load(), got)
 	}
+	const filtered = `query Buyer($name:String!, $order:OrdersWhere){
+		orders { buyer:customer(where:{name:{eq:$name}}){joinKey:name prior:purchase(where:$order){id}}}
+	}`
+	for _, test := range []struct {
+		name, id, match string
+		calls           int64
+	}{
+		{"Alice", "1", `"prior":{"id":"1"}`, 3},
+		{"Alice", "2", `"prior":null`, 3},
+		{"Bob", "1", `"buyer":null`, 2},
+	} {
+		f.httpCalls.Store(0)
+		f.selects.Store(0)
+		got := request(t, h, "staff", filtered, map[string]any{"name": test.name, "order": map[string]any{"id": map[string]any{"eq": test.id}}})
+		parents := 2
+		if test.calls == 2 {
+			parents = 3
+		}
+		if strings.Contains(got, "errors") || strings.Count(got, test.match) != parents || f.selects.Load() != test.calls || f.httpCalls.Load() != test.calls {
+			t.Fatalf("calls=%d SQL=%d: %s", f.httpCalls.Load(), f.selects.Load(), got)
+		}
+	}
 	for _, service := range []string{"orders", "crm"} {
 		cfg := f.config
 		cfg.Relations = maps.Clone(cfg.Relations)
@@ -283,8 +312,12 @@ func TestParallelJoin(t *testing.T) {
 	for i := range 10 {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			t.Parallel()
-			got := request(t, h, "staff", "{orders(id:1){customer{joinKey:name}}}", nil)
-			if !strings.Contains(got, `"joinKey":"Alice"`) {
+			name, want := "Alice", `"joinKey":"Alice"`
+			if i%2 == 1 {
+				name, want = "Bob", `"customer":null`
+			}
+			got := request(t, h, "staff", `query Find($name:String!){orders(id:1){customer(where:{name:{eq:$name}}){joinKey:name}}}`, map[string]any{"name": name})
+			if strings.Contains(got, "errors") || !strings.Contains(got, want) {
 				t.Fatal(got)
 			}
 		})
@@ -347,4 +380,25 @@ func TestSubscriptionSQLCount(t *testing.T) {
 			}
 		}
 	}
+}
+
+func BenchmarkJoinedAliases(b *testing.B) {
+	f := setup(b, true)
+	f.populate(b)
+	h, err := gateway.Compose(b.Context(), f.config)
+	if err != nil {
+		b.Fatal(err)
+	}
+	f.selects.Store(0)
+	f.httpCalls.Store(0)
+	const doc = `{orders(limit:100,after:99){buyer:customer{name} match:customer(where:{name:{eq:"bulk"}}){id}}}`
+	b.ReportAllocs()
+	for b.Loop() {
+		got := request(b, h, "staff", doc, nil)
+		if strings.Contains(got, "errors") || strings.Count(got, "bulk") != 100 || strings.Count(got, `"match":{"id"`) != 100 {
+			b.Fatal(got)
+		}
+	}
+	b.ReportMetric(float64(f.httpCalls.Load())/float64(b.N), "HTTP/op")
+	b.ReportMetric(float64(f.selects.Load())/float64(b.N), "SQL/op")
 }

@@ -16,7 +16,7 @@ import (
 
 type Source interface {
 	catalog.Dialect
-	Triggers(table, clock, tenant string) []string
+	Triggers(table, clock, tenant, prefix string) []string
 }
 type Clock struct {
 	dialect Source
@@ -49,7 +49,9 @@ func clockName(table string) string {
 
 // Migration returns ordered one-time migration statements. The incarnation
 // distinguishes a rebuilt clock from cached values of an earlier installation.
-func (my *Clock) Migration(resource string) ([]string, error) {
+// Include all registered source resources whose writes can affect the result,
+// including indirect cascade parents. Scoped sources must share tenant IDs.
+func (my *Clock) Migration(resource string, dependencies ...string) ([]string, error) {
 	r, ok := my.tables[resource]
 	if !ok {
 		return nil, fmt.Errorf("unknown resource %q", resource)
@@ -60,7 +62,21 @@ func (my *Clock) Migration(resource string) ([]string, error) {
 	// The base row is the readiness marker. MySQL DDL may commit partway
 	// through setup; the engine bypasses caching until the last statement.
 	ddl := []string{"CREATE TABLE " + q + " (slot VARCHAR(190) PRIMARY KEY, epoch VARCHAR(64) NOT NULL DEFAULT '', version BIGINT NOT NULL)"}
-	ddl = append(ddl, my.dialect.Triggers(r.Table, clock, r.Tenant)...)
+	ddl = append(ddl, my.dialect.Triggers(r.Table, clock, r.Tenant, clock)...)
+	seen := map[string]bool{r.Table: true}
+	for _, dep := range dependencies {
+		source, ok := my.tables[dep]
+		if !ok || seen[source.Table] {
+			return nil, fmt.Errorf("invalid or duplicate revision source %q", dep)
+		}
+		seen[source.Table] = true
+		tenant := source.Tenant
+		if r.Tenant == "" {
+			tenant = ""
+		}
+		prefix := clockName(r.Table + ":" + source.Table)
+		ddl = append(ddl, my.dialect.Triggers(source.Table, clock, tenant, prefix)...)
+	}
 	return append(ddl, "INSERT INTO "+q+" (slot,epoch,version) VALUES ('','"+token+"',0)"), nil
 }
 

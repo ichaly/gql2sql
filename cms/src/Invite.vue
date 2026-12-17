@@ -1,20 +1,31 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { request, type Field } from './api'
-import { tr, display } from './locale'
+import { tr, roleLabel } from './locale'
 defineProps<{ role: Field }>()
 const emit = defineEmits<{ done: [] }>()
 const open = ref(false),
   name = ref(''),
   email = ref(''),
+  subject = ref(''),
   selected = ref('reader'),
-  code = ref(''),
+  resending = ref(false),
+  sent = ref(false),
   busy = ref(false),
   error = ref(false)
+defineExpose({
+  open,
+  resend(address: string, role: string) {
+    email.value = address
+    selected.value = role
+    resending.value = open.value = true
+  },
+})
 function close() {
-  open.value = false
-  if (code.value) emit('done')
-  name.value = email.value = code.value = ''
+  if (busy.value) return
+  if (sent.value) emit('done')
+  open.value = sent.value = resending.value = false
+  name.value = email.value = subject.value = ''
   error.value = false
   selected.value = 'reader'
 }
@@ -23,11 +34,16 @@ async function invite() {
   busy.value = true
   error.value = false
   try {
-    const data = await request(
-      'mutation Invite($name:String!,$email:String!,$role:String!){inviteUser(name:$name,email:$email,role:$role)}',
-      { name: name.value, email: email.value, role: selected.value },
+    await request(
+      'mutation Invite($name:String,$email:[String!]!,$role:String!,$subject:String){inviteUser(name:$name,email:$email,role:$role,subject:$subject)}',
+      {
+        name: email.value.includes(',') ? undefined : name.value,
+        email: email.value.split(',').map((value) => value.trim()),
+        role: selected.value,
+        subject: subject.value || undefined,
+      },
     )
-    code.value = data.inviteUser
+    sent.value = true
   } catch {
     error.value = true
   } finally {
@@ -42,20 +58,19 @@ async function invite() {
   <Teleport to="body">
     <dialog :open="open" @keydown.esc="close">
       <div class="panel">
-        <form v-if="open" @submit.prevent="code ? close() : invite()">
+        <form v-if="open" @submit.prevent="sent ? close() : invite()">
           <div class="body">
-            <h2>{{ tr('邀请用户', 'Invite user') }}</h2>
-            <template v-if="code">
-              <p>
-                {{
-                  tr(
-                    '请私下交付激活码，有效期 12 小时，只显示一次。',
-                    'Share privately. This code expires in 12 hours and is shown once.',
-                  )
-                }}
-              </p>
-              <input readonly :value="code" :aria-label="tr('激活码', 'Invitation code')" />
-            </template>
+            <h2>
+              {{ resending ? tr('重发邀请', 'Resend invitation') : tr('邀请用户', 'Invite user') }}
+            </h2>
+            <p v-if="sent" role="status">
+              {{
+                tr(
+                  '邀请已提交，已激活或停用的账号会跳过。',
+                  'Invitations submitted. Active and suspended accounts are skipped.',
+                )
+              }}
+            </p>
             <template v-else>
               <p v-if="error" role="alert">
                 {{
@@ -65,28 +80,40 @@ async function invite() {
                   )
                 }}
               </p>
-              <label class="control">
+              <label v-if="!resending && !email.includes(',')" class="control">
                 {{ tr('姓名', 'Name') }}
-                <input v-model.trim="name" required maxlength="80" />
+                <input v-model.trim="name" maxlength="80" />
               </label>
               <label class="control">
                 {{ tr('邮箱', 'Email') }}
-                <input v-model.trim="email" type="email" required maxlength="254" />
+                <input
+                  v-model.trim="email"
+                  type="email"
+                  multiple
+                  required
+                  :readonly="resending"
+                  :placeholder="
+                    tr('多个邮箱用逗号分隔，最多 100 个', 'Separate up to 100 emails with commas')
+                  " />
+              </label>
+              <label class="control">
+                {{ tr('邮件主题（选填）', 'Email subject (optional)') }}
+                <input v-model.trim="subject" maxlength="120" />
               </label>
               <label class="control">
                 {{ tr('角色', 'Role') }}
                 <select v-model="selected">
-                  <option v-for="v in role.options" :key="v" :value="v">{{ display(v) }}</option>
+                  <option v-for="v in role.options" :key="v" :value="v">{{ roleLabel(v) }}</option>
                 </select>
               </label>
             </template>
           </div>
           <div class="actions">
-            <UButton v-if="!code" color="neutral" variant="ghost" :disabled="busy" @click="close">
+            <UButton v-if="!sent" color="neutral" variant="ghost" :disabled="busy" @click="close">
               {{ tr('取消', 'Cancel') }}
             </UButton>
             <UButton type="submit" :loading="busy">
-              {{ code ? tr('完成', 'Done') : tr('生成激活码', 'Generate code') }}
+              {{ sent ? tr('完成', 'Done') : tr('发送邀请', 'Send invitation') }}
             </UButton>
           </div>
         </form>

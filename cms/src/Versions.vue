@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { request, type Collection, type Field, type Row } from './api'
+import { request, revisionPage, type Collection, type Field, type Row } from './api'
 import { label, tr, message } from './locale'
 const { c, parent, id, disabled, editable, current } = defineProps<{
   c: Collection
@@ -14,26 +14,11 @@ const emit = defineEmits<{ promoted: [] }>()
 const rows = ref<Row[]>([]),
   name = ref(''),
   visible = ref(false),
+  more = ref(false),
   pending = ref(false),
   error = ref('')
 const canWrite = c.fields.some((f) => f.writable)
-async function load() {
-  const data = await request(
-    'query Versions($where:' +
-      c.args.where +
-      '!){rows:' +
-      c.name +
-      '(where:$where,limit:200){' +
-      c.key +
-      ' ' +
-      c.display +
-      ' title body baseTitle baseBody}}',
-    { where: { [parent.name]: { eq: id } } },
-  )
-  rows.value = data.rows
-  visible.value = true
-}
-async function run(op: 'load' | 'fork' | 'promote', v?: Row) {
+async function run(op: 'load' | 'more' | 'fork' | 'promote', v?: Row) {
   pending.value = true
   error.value = ''
   try {
@@ -52,7 +37,16 @@ async function run(op: 'load' | 'fork' | 'promote', v?: Row) {
       })
       name.value = ''
     }
-    await load()
+    const page = await revisionPage(
+      c,
+      ['title', 'body', 'baseTitle', 'baseBody'],
+      { [parent.name]: { eq: id } },
+      op === 'more' ? rows.value.at(-1)?.cursor : undefined,
+    )
+    if (op === 'more') rows.value.push(...page.rows)
+    else rows.value = page.rows
+    more.value = page.more
+    visible.value = true
   } catch (e) {
     error.value = message(e)
   } finally {
@@ -101,6 +95,9 @@ async function run(op: 'load' | 'fork' | 'promote', v?: Row) {
           </template>
         </div>
       </details>
+      <UButton v-if="more" variant="ghost" :disabled="pending" @click="run('more')">
+        {{ tr('加载更早版本', 'Load older revisions') }}
+      </UButton>
     </div>
   </section>
 </template>

@@ -11,6 +11,8 @@ const emit = defineEmits<{ patch: [value: Partial<Resource>] }>()
 const caps: Record<Lists, { label: string; icon: string }> = {
   fields: { label: '公开字段', icon: 'i-lucide-eye' },
   writable: { label: '可写字段', icon: 'i-lucide-pencil-line' },
+  conditional: { label: '条件投影字段（可空）', icon: 'i-lucide-filter' },
+  search: { label: '跨字段搜索列', icon: 'i-lucide-search' },
   groups: { label: '分组字段', icon: 'i-lucide-layers' },
   sums: { label: '求和字段', icon: 'i-lucide-sigma' },
   operations: { label: '开放操作', icon: 'i-lucide-zap' },

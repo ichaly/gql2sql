@@ -4,20 +4,31 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 
+	"gitee.com/ichaly/gql2sql/internal/querylimit"
 	gql "github.com/gql-go/graphql"
 	"github.com/gql-go/graphql/gqlerrors"
 	"github.com/gql-go/graphql/language/ast"
-	"github.com/gql-go/graphql/language/lexer"
-	"github.com/gql-go/graphql/language/source"
+	"github.com/gql-go/graphql/language/parser"
+	"github.com/gql-go/graphql/language/visitor"
 )
 
 func failure(message string) *gql.Result {
 	return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: message}}}
 }
+
+// A supplied document always goes through exact registration checks.
+func (my *Engine) document(doc, name string) string {
+	if doc == "" && name != "" {
+		return my.named[name]
+	}
+	return doc
+}
+
 func operation(doc *ast.Document, name string) (*ast.OperationDefinition, error) {
 	var found *ast.OperationDefinition
 	for _, def := range doc.Definitions {
@@ -39,6 +50,18 @@ func operation(doc *ast.Document, name string) (*ast.OperationDefinition, error)
 	return found, nil
 }
 
+func parseDocument(text string) (*ast.Document, error) {
+	source, err := querylimit.Prepare(text)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := parser.Parse(parser.ParseParams{Source: source})
+	if err != nil {
+		return nil, err
+	}
+	return doc, budget(doc)
+}
+
 // Count expanded selections before validation, including introspection and
 // fragments, so validation and execution share a bounded input contract.
 func budget(doc *ast.Document) error {
@@ -48,7 +71,7 @@ func budget(doc *ast.Document) error {
 			fragments[f.Name.Value] = f.SelectionSet
 		}
 	}
-	remaining := 2048
+	remaining := querylimit.Selections
 	var root string
 	var walk func(*ast.SelectionSet, int, bool) error
 	walk = func(set *ast.SelectionSet, depth int, subscriptionRoot bool) error {
@@ -116,33 +139,6 @@ func budget(doc *ast.Document) error {
 		}
 	}
 	return nil
-}
-
-// Bound nesting before parsing deeply nested input literals or type references.
-func checkTokens(doc string) error {
-	lex := lexer.Lex(&source.Source{Body: []byte(doc), Name: "request"})
-	depth := 0
-	for i := 0; i < 8192; i++ {
-		tok, err := lex(0)
-		if err != nil {
-			return err
-		}
-		switch tok.Kind {
-		case lexer.EOF:
-			return nil
-		case lexer.BRACE_L, lexer.BRACKET_L, lexer.PAREN_L:
-			depth++
-			if depth > 64 {
-				return errors.New("document nesting exceeds 64")
-			}
-		case lexer.BRACE_R, lexer.BRACKET_R, lexer.PAREN_R:
-			depth--
-			if depth < 0 {
-				return errors.New("unmatched delimiter")
-			}
-		}
-	}
-	return errors.New("too many tokens")
 }
 
 // gql-go rejects T! with a default and applies nullable defaults even to an
@@ -231,20 +227,38 @@ func (my *Engine) validInput(typ, v any) bool {
 		}
 	case *gql.Scalar:
 		switch t {
+		case gql.Boolean:
+			_, ok := v.(bool)
+			return ok
 		case gql.String:
 			_, ok := v.(string)
 			return ok
-		case gql.Int:
+		case gql.ID, gql.Int, gql.Float:
+			var n float64
 			switch x := v.(type) {
-			case json.Number, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+			case string:
+				return t == gql.ID
+			case json.Number:
+				// ID.ParseValue stringifies arbitrary Go values. Keep the
+				// original integer token, including IDs wider than uint64.
+				if t != gql.ID {
+					return true
+				}
+				digits := strings.TrimPrefix(string(x), "-")
+				return digits != "" && (len(digits) == 1 || digits[0] != '0') && strings.TrimLeft(digits, "0123456789") == ""
+			case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 				return true
 			case float64:
-				return float64(int32(x)) == x
+				n = x
 			case float32:
-				return float32(int32(x)) == x
+				n = float64(x)
 			default:
 				return false
 			}
+			if t == gql.Int {
+				return float64(int32(n)) == n
+			}
+			return !math.IsNaN(n) && !math.IsInf(n, 0) && (t != gql.ID || math.Trunc(n) == n)
 		}
 	}
 	if elem != nil {
@@ -259,4 +273,93 @@ func (my *Engine) validInput(typ, v any) bool {
 		}
 	}
 	return true
+}
+
+// Preserve the validator's message, location and spelling suggestions.
+func (my *Engine) validationHint(issue *gqlerrors.FormattedError) {
+	if my.managed || issue.Extensions != nil {
+		return
+	}
+	if strings.HasPrefix(issue.Message, `Argument "where" has invalid value `) {
+		comparisonHint(issue)
+		return
+	}
+	text, ok := strings.CutPrefix(issue.Message, `Cannot query field "`)
+	if !ok {
+		return
+	}
+	field, name, ok := strings.Cut(text, `" on type "`)
+	if !ok {
+		return
+	}
+	name, _, suggested := strings.Cut(name, " Did you mean ")
+	name, ok = strings.CutSuffix(name, `".`)
+	if !ok || strings.HasPrefix(name, "__") || suggested && (name != "Query" || len(field) < 3) {
+		return
+	}
+	obj, ok := my.schema.Type(name).(*gql.Object)
+	if !ok {
+		return
+	}
+	fields := obj.Fields()
+	choices := make([]string, 0, len(fields))
+	partial := ""
+	matches := 0
+	lower := strings.ToLower(field)
+	for candidate := range fields {
+		if ManagementField(candidate) {
+			continue
+		}
+		choices = append(choices, candidate)
+		if matches < 2 && len(lower) >= 3 && strings.Contains(strings.ToLower(candidate), lower) {
+			matches++
+			partial = candidate
+		}
+	}
+	if suggested && matches < 2 {
+		return
+	}
+	if matches == 1 {
+		issue.Message += fmt.Sprintf(" Did you mean %q?", partial)
+	} else if len(choices) > 0 {
+		slices.Sort(choices)
+		n := min(len(choices), 24)
+		issue.Extensions = map[string]any{"availableFields": choices[:n], "remaining": len(choices) - n}
+	}
+}
+
+// A comparison takes the returned scalar, not an aggregate expression.
+// Inspect only the rejected where literal. Never infer an aggregate field
+// name: a schema may expose the value via ordering instead of a measure.
+func comparisonHint(issue *gqlerrors.FormattedError) {
+	err, ok := issue.OriginalError().(*gqlerrors.Error)
+	if !ok || len(err.Nodes) != 1 {
+		return
+	}
+	visitor.Visit(err.Nodes[0], &visitor.VisitorOptions{ShareAncestors: true, Enter: func(p visitor.VisitFuncParams) (string, any) {
+		op, ok := p.Node.(*ast.ObjectField)
+		if !ok {
+			return visitor.ActionNoChange, nil
+		}
+		obj, ok := op.Value.(*ast.ObjectValue)
+		if !ok || len(obj.Fields) != 1 || !slices.ContainsFunc(orderedOps, func(c comparison) bool { return c.name == op.Name.Value }) {
+			return visitor.ActionNoChange, nil
+		}
+		expr := obj.Fields[0]
+		agg := strings.ToLower(expr.Name.Value)
+		switch agg {
+		case "min", "max", "sum", "avg", "count":
+		default:
+			return visitor.ActionNoChange, nil
+		}
+		switch expr.Value.(type) {
+		case *ast.EnumValue, *ast.StringValue:
+			field := expr.Value.GetValue().(string)
+			if publicField(field) && strings.Contains(issue.Message, `In field "`+op.Name.Value+`": Expected type`) {
+				issue.Extensions = map[string]any{"hint": fmt.Sprintf("Query %s of %s first, then pass the returned scalar to %s.", agg, field, op.Name.Value)}
+				return visitor.ActionBreak, nil
+			}
+		}
+		return visitor.ActionNoChange, nil
+	}}, nil)
 }

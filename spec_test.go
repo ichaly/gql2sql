@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/extensions/cms"
 	gql "github.com/gql-go/graphql"
@@ -131,6 +133,9 @@ func TestSpecification(t *testing.T) {
 			}
 			grant, err := policy(ctx, a)
 			if value, ok := ctx.Value(categoryScope{}).(string); ok && a.Resource == "Category" {
+				if value == "read" && slices.Contains(a.Reads, "name") {
+					return engine.Grant{}, errors.New("denied")
+				}
 				if value == "deny" && slices.Contains(a.Filters, "name") {
 					return engine.Grant{}, errors.New("denied")
 				}
@@ -594,29 +599,38 @@ func TestSpecification(t *testing.T) {
 				}
 			}
 			reject()
-			if _, ok := d.(postgres.Dialect); !ok || os.Getenv("GQL2SQL_POSTGIS") != "1" {
-				return
-			}
-			scoped, err := postgres.WithSchemas(ctx, db, "public")
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, dialect := range []postgres.Dialect{{}, scoped} {
-				tables, err := dialect.Tables(ctx, db)
-				if err != nil || !slices.Contains(tables, "products") || slices.Contains(tables, "spatial_ref_sys") {
-					t.Fatalf("extension discovery: %v %v", tables, err)
-				}
-			}
 			disc.Overrides[2].Point = "pos"
-			exec(t, db, "ALTER TABLE products ADD COLUMN pos geometry(Point,3857)")
-			defer exec(t, db, "ALTER TABLE products DROP COLUMN pos")
-			reject()
-			exec(t, db, "ALTER TABLE products ALTER COLUMN pos TYPE geometry(Point,4326) USING NULL::geometry(Point,4326)")
+			_, isMySQL := d.(mysql.Dialect)
+			if isMySQL {
+				exec(t, db, "ALTER TABLE products ADD COLUMN pos POINT")
+				defer exec(t, db, "ALTER TABLE products DROP COLUMN pos")
+				reject()
+				exec(t, db, "ALTER TABLE products MODIFY pos POINT SRID 4326")
+				exec(t, db, "UPDATE products SET pos=ST_GeomFromText(IF(id=2,'POINT(3 3)','POINT(1 1)'),4326)")
+			} else {
+				if _, ok := d.(postgres.Dialect); !ok || os.Getenv("GQL2SQL_POSTGIS") != "1" {
+					return
+				}
+				scoped, err := postgres.WithSchemas(ctx, db, "public")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, dialect := range []postgres.Dialect{{}, scoped} {
+					tables, err := dialect.Tables(ctx, db)
+					if err != nil || !slices.Contains(tables, "products") || slices.Contains(tables, "spatial_ref_sys") {
+						t.Fatalf("extension discovery: %v %v", tables, err)
+					}
+				}
+				exec(t, db, "ALTER TABLE products ADD COLUMN pos geometry(Point,3857)")
+				defer exec(t, db, "ALTER TABLE products DROP COLUMN pos")
+				reject()
+				exec(t, db, "ALTER TABLE products ALTER COLUMN pos TYPE geometry(Point,4326) USING NULL::geometry(Point,4326)")
+				exec(t, db, `UPDATE products SET pos=ST_SetSRID(ST_MakePoint(CASE id WHEN 2 THEN 3 ELSE 1 END,CASE id WHEN 2 THEN 3 ELSE 1 END),4326)`)
+				exec(t, db, "CREATE INDEX products_pos ON products USING gist(pos)")
+			}
 			disc.Exclude = append(slices.Clone(disc.Exclude), "products.pos")
 			reject()
 			disc.Exclude = cfg.Discovery.Exclude
-			exec(t, db, `UPDATE products SET pos=ST_SetSRID(ST_MakePoint(CASE id WHEN 2 THEN 3 ELSE 1 END,CASE id WHEN 2 THEN 3 ELSE 1 END),4326)`)
-			exec(t, db, "CREATE INDEX products_pos ON products USING gist(pos)")
 			geo := setup(t, db, d, &config)
 			check := func(user context.Context, q, want string) {
 				t.Helper()
@@ -647,7 +661,31 @@ func TestSpecification(t *testing.T) {
 			if err := db.QueryRow("SELECT id FROM products WHERE tenant_id='A' AND ST_X(pos)>0 AND ST_X(pos)<2 AND ST_Y(pos)>0 AND ST_Y(pos)<2").Scan(&id); err != nil || id != 1 {
 				t.Fatalf("coordinate comparison: %v %d", err, id)
 			}
-			checkIndex(t, ctx, geo, doc, vars, "products_pos")
+			if !isMySQL {
+				checkIndex(t, ctx, geo, doc, vars, "products_pos")
+			}
+			const near = `{products(where:{near:{longitude:1.05,latitude:1,meters:10000}}){id}}`
+			check(ctx, near, first)
+			check(context.WithValue(ctx, denyField{}, "pos"), near, "")
+			check(ctx, `{products(where:{near:{longitude:1,latitude:1,meters:0}}){id}}`, first)
+			check(ctx, `{products(where:{near:{longitude:181,latitude:1,meters:5}}){id}}`, "")
+			check(ctx, `{products(where:{near:{longitude:1,latitude:1,meters:-1}}){id}}`, "")
+			if isMySQL {
+				exec(t, db, "UPDATE products SET pos=ST_GeomFromText('POINT(37.7749 -122.4194)',4326) WHERE id=1")
+				check(ctx, `{products(where:{near:{longitude:-122.4,latitude:37.8,meters:10000}}){id}}`, first)
+				check(ctx, `{products(where:{inside:{west:-122.5,south:37.7,east:-122.3,north:37.85}}){id}}`, first)
+				if err := db.QueryRow("SELECT id FROM products WHERE tenant_id='A' AND ST_Distance(pos,ST_GeomFromText('POINT(37.8 -122.4)',4326))<=10000").Scan(&id); err != nil || id != 1 {
+					t.Fatalf("distance comparison: %v %d", err, id)
+				}
+				exec(t, db, "UPDATE products SET pos=ST_GeomFromText('POINT(0 180)',4326) WHERE id=1")
+				check(ctx, `{products(where:{near:{longitude:-180,latitude:0,meters:0}}){id}}`, first)
+				return
+			}
+			if err := db.QueryRow("SELECT id FROM products WHERE tenant_id='A' AND ST_Distance(pos::geography,ST_SetSRID(ST_MakePoint(1.05,1),4326)::geography)<=10000").Scan(&id); err != nil || id != 1 {
+				t.Fatalf("distance comparison: %v %d", err, id)
+			}
+			exec(t, db, "CREATE INDEX products_radius ON products USING gist((pos::geography))")
+			checkIndex(t, ctx, geo, near, nil, "products_radius")
 		})
 		t.Run("S01", func(t *testing.T) {
 			doc, vars := read(t, "S01")
@@ -667,13 +705,13 @@ func TestSpecification(t *testing.T) {
 			disc := *cfg.Discovery
 			config.Discovery = &disc
 			disc.Overrides = slices.Clone(disc.Overrides)
-			for _, invalid := range []engine.Search{{Column: "price", Config: "english"}, {Column: "description", Config: "missing"}} {
+			for _, invalid := range []engine.Search{{Columns: []string{"price"}, Config: "english"}, {Columns: []string{"description"}, Config: "missing"}} {
 				disc.Overrides[2].Search = invalid
 				if _, err := engine.New(ctx, db, d, config); err == nil {
 					t.Fatal("invalid search configuration")
 				}
 			}
-			disc.Overrides[2].Search = engine.Search{Column: "description", Config: "english"}
+			disc.Overrides[2].Search = engine.Search{Columns: []string{"description"}, Config: "english"}
 			search := setup(t, db, d, &config)
 			check := func(q, want string) {
 				t.Helper()
@@ -707,7 +745,221 @@ func TestSpecification(t *testing.T) {
 			if len(search.Execute(ctx, `query($after:ID!){products(search:"coffee",after:$after){id}}`, "", map[string]any{"after": token}).Errors) == 0 {
 				t.Fatal("search cursor reused")
 			}
+			for _, invalid := range []string{
+				`{products{searchRank}}`,
+				`{products(orderBy:{searchRank:desc}){id}}`,
+				`{products(search:"tea"){searchRank countRows}}`,
+			} {
+				if len(search.ExecuteOn(ctx, c, invalid, "", nil).Errors) == 0 || c.queries.Load() != 0 {
+					t.Fatal("invalid rank executed", invalid)
+				}
+			}
+			exec(t, db, `UPDATE products SET description='tea tea tea' WHERE id=2`)
+			const ranked = `query($after:ID){products(search:"tea",orderBy:{searchRank:desc},after:$after,limit:1){id score:searchRank cursor}}`
+			if len(search.ExecuteOn(context.WithValue(ctx, denyField{}, "description"), c, ranked, "", nil).Errors) == 0 || c.queries.Load() != 0 {
+				t.Fatal("denied search rank executed")
+			}
+			var after map[string]any
+			for i, id := range []string{"2", "1"} {
+				data := success(t, search.ExecuteOn(ctx, c, ranked, "", after))
+				rows := data["products"].([]any)
+				if len(rows) != 1 || c.queries.Load() != int32(i+1) {
+					t.Fatalf("rank page %d: %v", i, rows)
+				}
+				row := rows[0].(map[string]any)
+				var score float64
+				if err := db.QueryRowContext(ctx, `SELECT ts_rank(to_tsvector('english',description),plainto_tsquery('english','tea')) FROM products WHERE id=$1`, id).Scan(&score); err != nil {
+					t.Fatal(err)
+				}
+				got, ok := row["score"].(float64)
+				if row["id"] != id || !ok || float32(got) != float32(score) {
+					t.Fatalf("rank page %d: %v want id %s score %v", i, row, id, score)
+				}
+				after = map[string]any{"after": row["cursor"]}
+			}
+			exec(t, db, `ALTER TABLE products ADD COLUMN tsv tsvector GENERATED ALWAYS AS (to_tsvector('english',description)) STORED`)
+			defer exec(t, db, "ALTER TABLE products DROP COLUMN tsv")
+			exec(t, db, `CREATE INDEX product_vector ON products USING gin(tsv)`)
+			disc.Overrides[2].Search.Columns = []string{"tsv"}
+			search = setup(t, db, d, &config)
+			vars["q"] = "green"
+			trace = checkIndex(t, ctx, search, doc, vars, "product_vector")
+			if strings.Contains(trace.query, "to_tsvector") {
+				t.Fatal("recomputed stored search vector")
+			}
+			check("green", `{"products":[{"id":"1"}]}`)
+			before := c.queries.Load()
+			if len(search.ExecuteOn(context.WithValue(ctx, denyField{}, "tsv"), c, ranked, "", nil).Errors) == 0 || len(search.ExecuteOn(ctx, c, `{products{tsv}}`, "", nil).Errors) == 0 || c.queries.Load() != before {
+				t.Fatal("exposed search vector")
+			}
+			disc.Exclude = append(slices.Clone(disc.Exclude), "products.tsv")
+			if _, err := engine.New(ctx, db, d, config); err == nil {
+				t.Fatal("search on excluded vector")
+			}
 		})
+		t.Run("explicit null order", func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), identity{}, "A")
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err = tx.Exec(`INSERT INTO products(id,tenant_id,name,category_id,doc) VALUES (11,'A','missing',7,'{}'),(12,'A','nil',7,'{"rank":null}'),(13,'B','other',7,'{}')`); err != nil {
+				t.Fatal(err)
+			}
+			const doc = `query Page($dir:SortDirection!,$after:ID){products(orderBy:{rank:$dir},after:$after,limit:1){id cursor}}`
+			counter := &counting{Runner: tx}
+			for _, tc := range []struct{ dir, sql string }{
+				{"ascNullsFirst", "bucket DESC,n ASC"}, {"ascNullsLast", "bucket ASC,n ASC"}, {"descNullsFirst", "bucket DESC,n DESC"}, {"descNullsLast", "bucket ASC,n DESC"},
+			} {
+				// Independent fixture values avoid sharing the engine's JSON extraction or ordering expressions.
+				rows, err := tx.Query("SELECT id FROM (SELECT id,CASE id WHEN 1 THEN 2 WHEN 2 THEN 1 END AS n,CASE WHEN id>2 THEN 1 ELSE 0 END AS bucket FROM products WHERE tenant_id='A') fixture ORDER BY " + tc.sql + ",id")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ids []string
+				for rows.Next() {
+					var id string
+					if err = rows.Scan(&id); err != nil {
+						t.Fatal(err)
+					}
+					ids = append(ids, id)
+				}
+				if err = rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				if len(ids) != 4 {
+					t.Fatal(ids)
+				}
+				args := map[string]any{"dir": tc.dir}
+				for _, want := range ids {
+					before := counter.queries.Load()
+					result := success(t, e.ExecuteOn(ctx, counter, doc, "", args))["products"].([]any)
+					if len(result) != 1 || result[0].(map[string]any)["id"] != want || counter.queries.Load() != before+1 {
+						t.Fatal(tc.dir, want, result)
+					}
+					args["after"] = result[0].(map[string]any)["cursor"]
+				}
+				if len(success(t, e.ExecuteOn(ctx, tx, doc, "", args))["products"].([]any)) != 0 {
+					t.Fatal("cursor repeated")
+				}
+				const back = `query Previous($dir:SortDirection!,$after:ID!){products(orderBy:{rank:$dir},before:$after,limit:2){id cursor}}`
+				for end := len(ids) - 1; end >= 0; end -= 2 {
+					before := counter.queries.Load()
+					got := success(t, e.ExecuteOn(ctx, counter, back, "", args))["products"].([]any)
+					want := ids[max(0, end-2):end]
+					if len(got) != len(want) || counter.queries.Load() != before+1 {
+						t.Fatal(tc.dir, want, got)
+					}
+					for i, id := range want {
+						if got[i].(map[string]any)["id"] != id {
+							t.Fatal(tc.dir, want, got)
+						}
+					}
+					if len(got) > 0 {
+						args["after"] = got[0].(map[string]any)["cursor"]
+					}
+				}
+				if len(success(t, e.ExecuteOn(ctx, tx, back, "", args))["products"].([]any)) != 0 {
+					t.Fatal("before repeated first row")
+				}
+				args["dir"] = "desc"
+				if len(e.ExecuteOn(ctx, tx, doc, "", args).Errors) == 0 {
+					t.Fatal("cursor accepted under different null placement")
+				}
+				args["dir"] = tc.dir
+				nested := `query Nested($dir:SortDirection!){categories(id:7){products(orderBy:{rank:$dir}){id}}}`
+				children := success(t, e.ExecuteOn(ctx, tx, nested, "", args))["categories"].([]any)[0].(map[string]any)["products"].([]any)
+				if len(children) != len(ids) {
+					t.Fatal(children)
+				}
+				for i, id := range ids {
+					if children[i].(map[string]any)["id"] != id {
+						t.Fatal(tc.dir, children)
+					}
+				}
+			}
+		})
+		t.Run("advanced filters", func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), identity{}, "A")
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err = tx.Exec("UPDATE products SET name=CASE WHEN id=2 THEN 'Coffee' ELSE 'Green TEA' END"); err != nil {
+				t.Fatal(err)
+			}
+			counter := &counting{Runner: tx}
+			trace := &recordQuery{Runner: counter}
+			check := func(doc string, vars map[string]any, want string) {
+				t.Helper()
+				before := counter.queries.Load()
+				got, _ := json.Marshal(success(t, e.ExecuteOn(ctx, trace, doc, "", vars)))
+				if string(got) != want || counter.queries.Load() != before+1 {
+					t.Fatalf("%s: %s", doc, got)
+				}
+			}
+			reject := func(field, doc string) {
+				t.Helper()
+				before := counter.queries.Load()
+				result := e.ExecuteOn(context.WithValue(ctx, denyField{}, field), counter, doc, "", nil)
+				if len(result.Errors) == 0 || counter.queries.Load() != before || counter.execs.Load() != 0 {
+					t.Fatalf("expected rejection before SQL: %s", doc)
+				}
+			}
+			const one = `{"products":[{"id":"1"}]}`
+			const two = `{"products":[{"id":"2"}]}`
+			const both = `{"products":[{"id":"1"},{"id":"2"}]}`
+			const empty = `{"products":[]}`
+			check(`query($q:String!){products(where:{name:{iLike:$q}}){id}}`, map[string]any{"q": "%tea"}, one)
+			if strings.Contains(trace.query, "%tea") || !slices.Contains(trace.args, any("%tea")) {
+				t.Fatal("unbound pattern")
+			}
+			check(`{products(where:{name:{not:{iLike:"%t_a"}}}){id}}`, nil, two)
+			check(`{categories(id:7){products(where:{name:{iLike:"green%"}}){id}}}`, nil, `{"categories":[{"products":[{"id":"1"}]}]}`)
+			reject("name", `{products(where:{name:{iLike:"%"}}){id}}`)
+			reject("", `{products(where:{price:{iLike:"%"}}){id}}`)
+			check(`{products(where:{name:{startsWith:"Green",endsWith:"TEA"}}){id}}`, nil, one)
+			check(`{products(where:{and:[{name:{iStartsWith:"grE"}},{or:[{name:{iEndsWith:"tea"}},{name:{iContains:"Fee"}}]}]}){id}}`, nil, one)
+			check(`{products(where:{name:{not:{iContains:"eN t"}}}){id}}`, nil, two)
+			check(`{products(where:{name:{iStartsWith:"Gr%"}}){id}}`, nil, empty)
+			check(`{products(where:{name:{endsWith:"_ea"}}){id}}`, nil, empty)
+			check(`query($q:String!){products(where:{name:{iContains:$q}}){id}}`, map[string]any{"q": "%_!"}, empty)
+			if !slices.Contains(trace.args, any("%!%!_!!%")) {
+				t.Fatal("unescaped literal")
+			}
+			reject("name", `{products(where:{not:{or:[{name:{iEndsWith:"tea"}}]}}){id}}`)
+			reject("", `{products(where:{price:{startsWith:"1"}}){id}}`)
+			reg := `{products(where:{name:{iRegex:"^green [a-z]+$"}}){id}}`
+			if _, ok := d.(catalog.Regexp); ok {
+				check(reg, nil, one)
+				check(`{products(where:{name:{regex:"^green [a-z]+$"}}){id}}`, nil, empty)
+				reject("name", reg)
+			} else {
+				reject("", reg)
+			}
+			check(`{products(where:{scores:{containsAll:[9,9]}}){id}}`, nil, one)
+			check(`{products(where:{scores:{containedIn:[1,9]}}){id}}`, nil, one)
+			check(`{products(where:{scores:{not:{containedIn:[9]}}}){id}}`, nil, empty)
+			check(`{products(where:{tags:{containsAll:[]}}){id}}`, nil, both)
+			check(`{products(where:{tags:{containedIn:[]}}){id}}`, nil, two)
+			check(`{products(where:{tags:{containsAll:["茶叶","春"]}}){id}}`, nil, empty)
+			check(`query($v:[String!]!){products(where:{tags:{containsAll:$v}}){id}}`, map[string]any{"v": []any{"茶叶", "茶叶"}}, one)
+			reject("tags", `{products(where:{tags:{containedIn:[]}}){id}}`)
+			reject("", `{products(where:{scores:{containsAll:["9"]}}){id}}`)
+			check(`query($keys:[ProductsDocKey!]!){products(where:{doc:{hasAny:$keys}}){id}}`, map[string]any{"keys": []any{"title", "rank"}}, both)
+			check(`{products(where:{doc:{has:[rank,title,title]}}){id}}`, nil, one)
+			check(`{products(where:{doc:{not:{has:[rank,title]}}}){id}}`, nil, two)
+			check(`{products(where:{doc:{hasAny:[title,rank]},name:{iLike:"C%"}}){id}}`, nil, two)
+			for _, field := range []string{"doc", "doc.rank", "doc.title"} {
+				reject(field, `{products(where:{doc:{hasAny:[rank,title]}}){id}}`)
+				reject(field, `{products(where:{doc:{has:[rank,title]}}){id}}`)
+			}
+			reject("", `{products(where:{doc:{hasAny:[]}}){id}}`)
+			reject("", `{products(where:{doc:{hasAny:[unknown]}}){id}}`)
+		})
+
 		t.Run("B01 B02 boundaries", func(t *testing.T) {
 			tx, err := db.Begin()
 			if err != nil {
@@ -777,7 +1029,13 @@ func TestSpecification(t *testing.T) {
 			}
 			doc, _ := read(t, "B03")
 			check(doc, `{"products":[{"labels":[{"id":"9"}]}]}`)
+			reverse := `{labels(id:9){products(orderBy:{id:desc}){id}}}`
+			check(reverse, `{"labels":[{"products":[{"id":"1"}]}]}`)
+			check(`{labels(where:{products:{id:{eq:1}}}){id}}`, `{"labels":[{"id":"9"}]}`)
 			for _, denied := range []string{"scores", "id"} {
+				if len(linked.ExecuteOn(context.WithValue(ctx, denyField{}, denied), tx, reverse, "", nil).Errors) == 0 {
+					t.Fatal("reverse array permission bypass")
+				}
 				c := &counting{Runner: tx}
 				if len(linked.ExecuteOn(context.WithValue(ctx, denyField{}, denied), c, doc, "", nil).Errors) == 0 || c.queries.Load() != 0 {
 					t.Fatal("array permission bypass")
@@ -815,6 +1073,22 @@ func TestSpecification(t *testing.T) {
 			check(ctx, `{feed(id:2){subject{... on Products{price}} other:subject{__typename}}}`, `{"feed":[{"other":{"__typename":"Categories"},"subject":{}}]}`)
 			check(context.WithValue(ctx, categoryScope{}, "hidden"), `{feed(id:2){subject{__typename}}}`, `{"feed":[{"subject":null}]}`)
 			check(context.WithValue(ctx, restricted{}, true), `{feed(id:1){subject{... on Products{price @skip(if:true) name}}}}`, `{"feed":[{"subject":{"name":"茶"}}]}`)
+			check(ctx, `{feed(where:{subject:{products:{category:{name:{eq:"饮品"}}}}}){id}}`, `{"feed":[{"id":"1"}]}`)
+			check(ctx, `{feed(where:{or:[{subject:{products:{id:{gte:1}}}},{subject:{categories:{name:{eq:"饮品"}}}}]}){id}}`, `{"feed":[{"id":"1"},{"id":"2"}]}`)
+			check(ctx, `{feed(where:{not:{subject:{products:{id:{gte:1}}}}}){id}}`, `{"feed":[{"id":"2"},{"id":"3"},{"id":"4"},{"id":"5"},{"id":"6"},{"id":"7"}]}`)
+			check(context.WithValue(ctx, categoryScope{}, "hidden"), `{feed(where:{subject:{categories:{id:{eq:7}}}}){id}}`, `{"feed":[]}`)
+			check(context.WithValue(ctx, categoryScope{}, "deny"), `{feed(where:{subject:{products:{name:{eq:"茶"}}}}){id}}`, `{"feed":[{"id":"1"}]}`)
+			for _, bad := range []string{
+				`{feed(where:{subject:{}}){id}}`, `{feed(where:{subject:null}){id}}`,
+				`{feed(where:{subject:{products:null}}){id}}`, `{feed(where:{subject:{news:{id:{eq:1}}}}){id}}`,
+				`{feed(where:{subject:{products:{id:{eq:1}},categories:{id:{eq:7}}}}){id}}`,
+				`{feed(where:{subject:{categories:{name:{eq:"饮品"}}}}){id}}`,
+			} {
+				c := &counting{Runner: tx}
+				if r := e.ExecuteOn(context.WithValue(ctx, categoryScope{}, "deny"), c, bad, "", nil); len(r.Errors) == 0 || c.queries.Load() != 0 {
+					t.Fatal(bad, r.Errors)
+				}
+			}
 			for _, doc := range []string{`{feed{subject{...on Products{price}}}}`, `{feed{subject{...on Products{countRows}}}}`, `{feed{subject{... on News{id}}}}`, `{feed{subject{name}}}`, `{feed{subject(table:"news"){__typename}}}`} {
 				c := &counting{Runner: tx}
 				r := e.ExecuteOn(context.WithValue(ctx, restricted{}, true), c, doc, "", nil)
@@ -959,6 +1233,36 @@ func TestSpecification(t *testing.T) {
 				}
 			}
 			ctx := context.WithValue(t.Context(), identity{}, "A")
+			const page = `query TreePage($depth:Int!,$direction:Walk!,$after:ID){
+ categories(id:7){
+  page:walk(direction:$direction,depth:$depth,orderBy:{id:desc},limit:1,after:$after){id cursor}
+  match:walk(direction:children,depth:16,where:{name:{in:["child","blocked"]}}){id}
+  total:walk(direction:children,depth:16,where:{name:{in:["child","blocked"]}}){countRows}
+ }
+}`
+			counter := &counting{Runner: tx}
+			vars := map[string]any{"depth": 16, "direction": "children"}
+			for i, want := range []string{"9", "8"} {
+				row := success(t, e.ExecuteOn(ctx, counter, page, "", vars))["categories"].([]any)[0].(map[string]any)
+				nodes := row["page"].([]any)
+				match, _ := json.Marshal(row["match"])
+				total, _ := json.Marshal(row["total"])
+				if len(nodes) != 1 || nodes[0].(map[string]any)["id"] != want || string(match) != `[{"id":"9"}]` || string(total) != `[{"countRows":"1"}]` || counter.queries.Load() != int32(i+1) {
+					t.Fatalf("walk page %d: %v", i, row)
+				}
+				vars["after"] = nodes[0].(map[string]any)["cursor"]
+			}
+			for _, bad := range []map[string]any{{"depth": 1, "direction": "children"}, {"depth": 16, "direction": "parents"}} {
+				bad["after"] = vars["after"]
+				if len(e.ExecuteOn(ctx, counter, page, "", bad).Errors) == 0 || counter.queries.Load() != 2 {
+					t.Fatal("walk scope mismatch accepted")
+				}
+			}
+			previous := strings.Replace(page, "after:$after", "before:$after", 1)
+			parent := success(t, e.ExecuteOn(ctx, counter, previous, "", vars))["categories"].([]any)[0].(map[string]any)
+			if got, _ := json.Marshal(parent["page"]); !strings.Contains(string(got), `"id":"9"`) || counter.queries.Load() != 3 {
+				t.Fatal("incorrect reverse traversal", parent)
+			}
 			const query = `query Tree($n:Int!,$d:Walk!){categories(id:7){nodes:walk(direction:$d,depth:$n){id} total:walk(direction:children,depth:16){countRows}}}`
 			for _, tc := range []struct {
 				ctx   context.Context
@@ -984,6 +1288,66 @@ func TestSpecification(t *testing.T) {
 					t.Fatalf("unexpected traversal %s (%v)", data, err)
 				}
 			}
+			const byPath = `query($path: CategoriesWalkWhere!){categories(where:{walk:$path}){id}}`
+			for _, tc := range []struct {
+				dir   string
+				depth int
+				want  string
+			}{
+				{"parents", 1, `{"categories":[{"id":"7"}]}`},
+				{"children", 1, `{"categories":[{"id":"8"}]}`},
+				{"children", 2, `{"categories":[{"id":"7"},{"id":"8"}]}`},
+				{"children", 16, `{"categories":[{"id":"7"},{"id":"8"}]}`},
+				{"children", 0, ""}, {"parents", 17, ""},
+			} {
+				path := map[string]any{"depth": tc.depth, "direction": tc.dir, "where": map[string]any{"name": map[string]any{"eq": "child"}}}
+				counter := &counting{Runner: tx}
+				res := e.ExecuteOn(ctx, counter, byPath, "", map[string]any{"path": path})
+				if tc.want == "" {
+					if len(res.Errors) == 0 || counter.queries.Load() != 0 {
+						t.Fatal("invalid traversal filter ran SQL")
+					}
+					continue
+				}
+				if data, _ := json.Marshal(success(t, res)); string(data) != tc.want || counter.queries.Load() != 1 {
+					t.Fatalf("path %v: %s", path, data)
+				}
+			}
+			// Independent fixed-path oracle for 7 -> 8 -> 9 -> 10 -> 11.
+			// The 9 -> 7 cycle must never contribute another match.
+			const control = `SELECT COUNT(DISTINCT n.id) FROM categories a
+JOIN categories b ON b.parent_id=a.id AND b.tenant_id=a.tenant_id
+JOIN categories c ON c.parent_id=b.id AND c.tenant_id=a.tenant_id
+LEFT JOIN categories d ON d.parent_id=c.id AND d.tenant_id=a.tenant_id AND d.id<>a.id
+LEFT JOIN categories e ON e.parent_id=d.id AND e.tenant_id=a.tenant_id
+JOIN categories n ON n.id IN (c.id,e.id)
+WHERE a.id=7 AND a.tenant_id='A' AND n.name IN ('child','blocked')`
+			const aggregate = `{categories(id:7){walk(direction:children,depth:16,where:{name:{in:["child","blocked"]}}){countRows}}}`
+			for i, edit := range []string{"", "UPDATE categories SET tenant_id='A' WHERE id=10", "UPDATE categories SET tenant_id='B' WHERE id=8"} {
+				if edit != "" {
+					if _, err := tx.Exec(edit); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var count int
+				if err := tx.QueryRow(control).Scan(&count); err != nil || count != []int{1, 2, 0}[i] {
+					t.Fatal(count, err)
+				}
+				before := counter.queries.Load()
+				got, _ := json.Marshal(success(t, e.ExecuteOn(ctx, counter, aggregate, "", nil)))
+				if string(got) != fmt.Sprintf(`{"categories":[{"walk":[{"countRows":"%d"}]}]}`, count) || counter.queries.Load() != before+1 {
+					t.Fatalf("walk count %s, SQL control %d", got, count)
+				}
+				const negative = `{categories(where:{id:{eq:7},not:{walk:{direction:children,depth:16,where:{name:{eq:"blocked"}}}}}){id}}`
+				want := `{"categories":[{"id":"7"}]}`
+				if count == 2 {
+					want = `{"categories":[]}`
+				}
+				got, _ = json.Marshal(success(t, e.ExecuteOn(ctx, counter, negative, "", nil)))
+				if string(got) != want || counter.queries.Load() != before+2 {
+					t.Fatalf("negated traversal %s, SQL control %d", got, count)
+				}
+			}
 		})
 		t.Run("M07 validation", func(t *testing.T) {
 			ctx := context.WithValue(t.Context(), identity{}, "A")
@@ -993,6 +1357,81 @@ func TestSpecification(t *testing.T) {
 				if r := e.ExecuteOn(ctx, counter, q, "", nil); len(r.Errors) == 0 || counter.execs.Load() != 0 {
 					t.Fatal(r.Errors)
 				}
+			}
+		})
+		t.Run("N02 children", func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), identity{}, "A")
+			const doc = `mutation Import($rows:[CategoriesInsertRow!]!){categories(insert:$rows){id products(orderBy:{id:asc}){id}}}`
+			child := map[string]any{"id": 4, "name": "米"}
+			vars := map[string]any{"rows": []any{
+				map[string]any{"id": 9, "name": "粮食", "products": []any{child, map[string]any{"id": 5, "name": "面"}}},
+				map[string]any{"id": 10, "name": "水果", "products": []any{map[string]any{"id": 6, "name": "梨"}}},
+			}}
+			for _, field := range []string{"categoryId", "category"} {
+				child[field] = "7"
+				counter := &counting{Runner: db}
+				if r := e.ExecuteOn(ctx, counter, doc, "", vars); len(r.Errors) == 0 || counter.queries.Load() != 0 || counter.execs.Load() != 0 {
+					t.Fatal(field, r.Errors)
+				}
+				delete(child, field)
+			}
+			child["id"] = 1
+			if r := e.Execute(ctx, doc, "", vars); len(r.Errors) == 0 {
+				t.Fatal("duplicate child accepted")
+			}
+			var n int
+			if err := db.QueryRow("SELECT (SELECT count(*) FROM categories WHERE id IN (9,10))+(SELECT count(*) FROM products WHERE id IN (5,6))").Scan(&n); err != nil || n != 0 {
+				t.Fatal(err, n)
+			}
+			child["id"] = 4
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			counter := &counting{Runner: tx}
+			data, _ := json.Marshal(success(t, e.ExecuteOn(ctx, counter, doc, "", vars)))
+			const want = `{"categories":[{"id":"9","products":[{"id":"4"},{"id":"5"}]},{"id":"10","products":[{"id":"6"}]}]}`
+			if string(data) != want || counter.execs.Load() != 2 || counter.queries.Load() != 2 {
+				t.Fatal(counter.execs.Load(), counter.queries.Load(), string(data))
+			}
+			if err := tx.QueryRow("SELECT count(*) FROM products WHERE tenant_id='A' AND ((id IN (4,5) AND category_id=9) OR (id=6 AND category_id=10))").Scan(&n); err != nil || n != 3 {
+				t.Fatal(err, n)
+			}
+		})
+		t.Run("N03 attach", func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), identity{}, "A")
+			exec(t, db, "INSERT INTO categories VALUES(11,'B','hidden',NULL)")
+			defer exec(t, db, "DELETE FROM categories WHERE id=11")
+			const doc = `mutation Attach($id:ID!){
+				categories(insert:{id:9,name:"Root"},attach:{categories:{ids:[$id],expected:{parentId:{eq:7}}}}){id parentId categories{id parentId}}
+			}`
+			for _, bad := range []string{
+				`mutation{categories(insert:{id:9,name:"loop"},attach:{categories:{ids:[9]}}){id}}`,
+				`mutation{categories(insert:{id:9,name:"loop",parentId:8},attach:{categories:{ids:[7]}}){id}}`,
+			} {
+				if len(e.Execute(ctx, bad, "", nil).Errors) == 0 {
+					t.Fatal(bad)
+				}
+			}
+			for _, id := range []string{"11", "7"} {
+				r := e.Execute(ctx, doc, "", map[string]any{"id": id})
+				var n int
+				if len(r.Errors) == 0 || db.QueryRow("SELECT count(*) FROM categories WHERE id=9 OR (id IN (7,11) AND parent_id IS NOT NULL)").Scan(&n) != nil || n != 0 {
+					t.Fatal(id, r.Errors, n)
+				}
+			}
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			got := success(t, e.ExecuteOn(ctx, tx, doc, "", map[string]any{"id": "8"}))
+			data, _ := json.Marshal(got)
+			var parent, child int
+			err = tx.QueryRow("SELECT p.id,c.id FROM categories p JOIN categories c ON c.parent_id=p.id AND c.tenant_id=p.tenant_id WHERE p.id=9 AND p.parent_id IS NULL AND p.tenant_id='A'").Scan(&parent, &child)
+			if err != nil || parent != 9 || child != 8 || string(data) != `{"categories":[{"categories":[{"id":"8","parentId":"9"}],"id":"9","parentId":null}]}` {
+				t.Fatal(string(data), parent, child, err)
 			}
 		})
 		t.Run("N03 reversed", func(t *testing.T) {
@@ -1027,6 +1466,31 @@ func TestSpecification(t *testing.T) {
 				}
 			}
 		})
+		t.Run("R01 target filter", func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), identity{}, "A")
+			counter := &counting{Runner: db}
+			const doc = `query($name:String!){products(id:1){
+				id hit:category(where:{name:{eq:$name}}){id}
+				miss:category(where:{name:{eq:"冷饮"}}){id}
+			}}`
+			vars := map[string]any{"name": "饮品"}
+			for _, tc := range []struct {
+				ctx  context.Context
+				want string
+			}{
+				{ctx, `{"products":[{"hit":{"id":"7"},"id":"1","miss":null}]}`},
+				{context.WithValue(ctx, categoryScope{}, "hidden"), `{"products":[{"hit":null,"id":"1","miss":null}]}`},
+			} {
+				before := counter.queries.Load()
+				got, _ := json.Marshal(success(t, e.ExecuteOn(tc.ctx, counter, doc, "", vars)))
+				if string(got) != tc.want || counter.queries.Load() != before+1 {
+					t.Fatal(string(got))
+				}
+			}
+			if len(e.ExecuteOn(context.WithValue(ctx, categoryScope{}, "deny"), counter, doc, "", vars).Errors) == 0 || counter.queries.Load() != 2 {
+				t.Fatal("unauthorized target filter")
+			}
+		})
 		t.Run("O02 scope", func(t *testing.T) {
 			ctx := context.WithValue(t.Context(), identity{}, "A")
 			counter := &counting{Runner: db}
@@ -1043,11 +1507,70 @@ func TestSpecification(t *testing.T) {
 			}
 			exec(t, db, "UPDATE products SET category_id=8 WHERE id=2")
 			t.Cleanup(func() { exec(t, db, "UPDATE products SET category_id=7 WHERE id=2") })
+			const page = `query($after:ID){products(orderBy:{category:{name:ascNullsLast}},limit:1,after:$after){id cursor category{id}}}`
+			scoped := context.WithValue(ctx, categoryScope{}, "hidden")
+			before := counter.queries.Load()
+			first := success(t, e.ExecuteOn(scoped, counter, page, "", nil))["products"].([]any)[0].(map[string]any)
+			args := map[string]any{"after": first["cursor"]}
+			for _, user := range []context.Context{ctx, context.WithValue(ctx, categoryScope{}, "read")} {
+				if r := e.ExecuteOn(user, counter, page, "", args); len(r.Errors) == 0 || counter.queries.Load() != before+1 {
+					t.Fatal("related grant or read permission ignored")
+				}
+			}
+			const next = `query($after:ID!){products(orderBy:{category:{name:ascNullsLast}},limit:1,after:$after){id cursor}}`
+			last := success(t, e.ExecuteOn(scoped, counter, next, "", args))["products"].([]any)[0].(map[string]any)
+			args["after"] = last["cursor"]
+			if first["id"] != "2" || last["id"] != "1" || len(success(t, e.ExecuteOn(scoped, counter, next, "", args))["products"].([]any)) != 0 || counter.queries.Load() != before+3 {
+				t.Fatal("invalid related cursor ordering")
+			}
 			query := `{products(where:{price:{gt:5}},orderBy:{category:{id:desc}}){id category{id}}}`
 			got, _ = json.Marshal(success(t, e.Execute(ctx, query, "", nil)))
 			if string(got) != `{"products":[{"category":{"id":"8"},"id":"2"},{"category":{"id":"7"},"id":"1"}]}` {
 				t.Fatal(string(got))
 			}
+		})
+		t.Run("D01 conditional projection", func(t *testing.T) {
+			ctx := context.WithValue(context.WithValue(t.Context(), identity{}, "A"), restricted{}, true)
+			const doc = `query Visible($show:Boolean!){products{id ...Prices @include(if:$show) name @skip(if:$show)} hidden:products @skip(if:true){price}} fragment Prices on Products { price }`
+			for _, flag := range []any{"false", "true", 0, 1, nil, true} {
+				counter := &counting{Runner: db}
+				r := e.ExecuteOn(ctx, counter, doc, "", map[string]any{"show": flag})
+				if len(r.Errors) == 0 || counter.queries.Load() != 0 {
+					t.Errorf("accepted %v or reached SQL: %v", flag, r)
+				}
+			}
+			trace := &recordQuery{Runner: db}
+			got, _ := json.Marshal(success(t, e.ExecuteOn(ctx, trace, doc, "", map[string]any{"show": false})))
+			if string(got) != `{"products":[{"id":"1","name":"茶"}]}` || strings.Contains(trace.query, "price") {
+				t.Fatalf("%s: %s", got, trace.query)
+			}
+			counter := &counting{Runner: db}
+			data := success(t, e.ExecuteOn(ctx, counter, `{products @skip(if:true){price}}`, "", nil))
+			if len(data) != 0 || counter.queries.Load() != 0 {
+				t.Fatal(data)
+			}
+		})
+		t.Run("D02 subscription inputs", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.WithValue(context.WithValue(t.Context(), identity{}, "A"), restricted{}, true))
+			defer cancel()
+			const doc = `subscription Visible($show:Boolean!,$where:ProductsWhere){products(where:$where){id name price @include(if:$show)}}`
+			if _, err := e.Subscribe(ctx, doc, "", map[string]any{"show": "false"}); err == nil {
+				t.Fatal("accepted string for boolean")
+			}
+			ids := []any{"1"}
+			vars := map[string]any{"show": false, "where": map[string]any{"id": map[string]any{"in": ids}}}
+			stream, err := e.Subscribe(ctx, doc, "", vars)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vars["show"] = true
+			ids[0] = "2"
+			frame(t, stream, `{"products":[{"id":"1","name":"茶"}]}`)
+			exec(t, db, "UPDATE products SET name='修改' WHERE id=1")
+			t.Cleanup(func() { exec(t, db, "UPDATE products SET name='茶' WHERE id=1") })
+			frame(t, stream, `{"products":[{"id":"1","name":"修改"}]}`)
+			cancel()
+			frame(t, stream, "")
 		})
 		for _, id := range []string{"D02", "H03"} {
 			t.Run(id, func(t *testing.T) {
@@ -1069,6 +1592,27 @@ func TestSpecification(t *testing.T) {
 			got, _ := json.Marshal(success(t, target.Execute(ctx, doc, "", vars)))
 			if string(got) != both {
 				t.Fatal(string(got))
+			}
+			counter := &counting{Runner: db}
+			got, _ = json.Marshal(success(t, target.ExecuteOn(ctx, counter, "", "Allowed", vars)))
+			if string(got) != both || counter.queries.Load() != 1 {
+				t.Fatal(string(got), counter.queries.Load())
+			}
+			const otherDoc = "query Allowed { products(id:2){id} }"
+			copy.Documents = []string{otherDoc}
+			other := setup(t, db, d, &copy)
+			got, _ = json.Marshal(success(t, other.Execute(ctx, "", "Allowed", nil)))
+			if string(got) != `{"products":[{"id":"2"}]}` {
+				t.Fatal(string(got))
+			}
+			for _, r := range []*gql.Result{
+				target.ExecuteOn(ctx, counter, otherDoc, "Allowed", nil),
+				target.ExecuteOn(ctx, counter, "", "Missing", nil),
+				target.ExecuteOn(t.Context(), counter, "", "Allowed", nil),
+			} {
+				if len(r.Errors) == 0 || counter.queries.Load() != 1 || counter.execs.Load() != 0 {
+					t.Fatal("unregistered or unauthorized request reached SQL", r)
+				}
 			}
 			for _, id := range []string{"Q01", "M03"} {
 				q, v := read(t, id)
@@ -1118,6 +1662,15 @@ func TestSpecification(t *testing.T) {
 				}
 				switch id {
 				case "I01":
+					exported, err := e.Introspect(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					live := success(t, e.ExecuteOn(t.Context(), counter, engine.IntrospectionQuery, "", nil))
+					want, err := json.Marshal(live)
+					if err != nil || string(exported) != string(want) || counter.queries.Load()+counter.execs.Load() != 0 {
+						t.Fatalf("schema export differs from live introspection or ran SQL: %v", err)
+					}
 					for _, root := range []string{"Query", "Mutation", "Subscription"} {
 						if data["__schema"].(map[string]any)[strings.ToLower(root)+"Type"].(map[string]any)["name"] != root {
 							t.Fatal(root)
@@ -1295,4 +1848,51 @@ func frame(t *testing.T, stream <-chan *gql.Result, want string) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("subscription timeout")
 	}
+}
+
+// N02 exercises two parents in the same mutation and a second hop back to
+// the customer table. A mixed insert/connect batch must retain row pairing.
+func TestNestedParents(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		for _, table := range []struct{ name, cols string }{
+			{"contacts", "name VARCHAR(24) NOT NULL"},
+			{"goods", "owner_id INTEGER NOT NULL,FOREIGN KEY(owner_id) REFERENCES contacts(id)"},
+			{"purchases", "customer_id INTEGER NOT NULL,product_id INTEGER NOT NULL,FOREIGN KEY(customer_id) REFERENCES contacts(id),FOREIGN KEY(product_id) REFERENCES goods(id)"},
+		} {
+			exec(t, db, "CREATE TABLE "+table.name+"(id INTEGER PRIMARY KEY,tenant_id VARCHAR(8) NOT NULL,"+table.cols+")")
+			t.Cleanup(func() { exec(t, db, "DROP TABLE "+table.name) })
+		}
+		exec(t, db, "INSERT INTO contacts VALUES(1,'A','owner'),(2,'B','hidden')")
+		exec(t, db, "INSERT INTO goods VALUES(1,'A',1)")
+		e := setup(t, db, d, &engine.Config{Policy: policy, Discovery: &engine.Discovery{}})
+		ctx := context.WithValue(t.Context(), identity{}, "A")
+		const doc = `mutation Place($owner:ID!){purchases(insert:[
+			{id:8,customer:{insert:{id:3,name:"new"}},product:{connect:1}},
+			{id:9,customer:{connect:1},product:{insert:{id:2,owner:{connect:$owner}}}}
+		]){id customer{name} product{id owner{name}}}}`
+		r := e.Execute(ctx, doc, "", map[string]any{"owner": "2"})
+		var rows int
+		if len(r.Errors) == 0 || !strings.Contains(r.Errors[0].Message, "relation target unavailable") {
+			t.Fatal(r.Errors)
+		}
+		if err := db.QueryRow("SELECT (SELECT count(*) FROM purchases)+(SELECT count(*) FROM goods WHERE id=2)+(SELECT count(*) FROM contacts WHERE id=3)").Scan(&rows); err != nil || rows != 0 {
+			t.Fatal(err, rows)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		counter := &counting{Runner: tx}
+		data, _ := json.Marshal(success(t, e.ExecuteOn(ctx, counter, doc, "", map[string]any{"owner": "1"})))
+		const want = `{"purchases":[{"customer":{"name":"new"},"id":"8","product":{"id":"1","owner":{"name":"owner"}}},{"customer":{"name":"owner"},"id":"9","product":{"id":"2","owner":{"name":"owner"}}}]}`
+		if string(data) != want || counter.execs.Load() != 3 || counter.queries.Load() != 4 {
+			t.Fatal(counter.execs.Load(), counter.queries.Load(), string(data))
+		}
+		if err := tx.QueryRow(`SELECT count(*) FROM purchases p JOIN contacts c ON c.id=p.customer_id AND c.tenant_id=p.tenant_id
+			JOIN goods g ON g.id=p.product_id AND g.tenant_id=p.tenant_id JOIN contacts o ON o.id=g.owner_id AND o.tenant_id=p.tenant_id
+			WHERE p.tenant_id='A' AND o.name='owner' AND ((p.id=8 AND g.id=1 AND c.name='new') OR (p.id=9 AND g.id=2 AND c.name='owner'))`).Scan(&rows); err != nil || rows != 2 {
+			t.Fatal(err, rows)
+		}
+	})
 }

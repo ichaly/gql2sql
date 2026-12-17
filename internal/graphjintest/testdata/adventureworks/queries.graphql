@@ -14,7 +14,7 @@ query OrderWithDetails {
 }
 
 query ProductCategoryHierarchy {
-  product(where: {listprice: {gt: 3000}}, order_by: [{listprice: desc}, {name: asc}], limit: 1) {
+  product(where: {listprice: {gt: 3000}}, orderBy: [{listprice: desc}, {name: asc}], limit: 1) {
     name
     listprice
     productsubcategorys: productsubcategory {
@@ -27,7 +27,7 @@ query ProductCategoryHierarchy {
 }
 
 query SalesOrderFanOut {
-  salesorderheader(order_by: {subtotal: desc}, limit: 1) {
+  salesorderheader(orderBy: {subtotal: desc}, limit: 1) {
     salesorderid
     customerid
     salespersonid
@@ -44,7 +44,7 @@ query SalesOrderFanOut {
 }
 
 query ProductInventory {
-  productinventory(order_by: {quantity: desc}, limit: 1) {
+  productinventory(orderBy: {quantity: desc}, limit: 1) {
     quantity
     shelf
     products: product {
@@ -57,7 +57,7 @@ query ProductInventory {
 }
 
 query WorkOrderRouting {
-  workorderrouting(where: {actualcost: {gt: 0}}, order_by: {actualcost: desc}, limit: 1) {
+  workorderrouting(where: {actualcost: {gt: 0}}, orderBy: {actualcost: desc}, limit: 1) {
     actualcost
     workorders: workorder {
       workorderid
@@ -72,7 +72,7 @@ query WorkOrderRouting {
 }
 
 query PurchaseOrderChain {
-  purchaseorderheader(order_by: {subtotal: desc}, limit: 1) {
+  purchaseorderheader(orderBy: {subtotal: desc}, limit: 1) {
     purchaseorderid
     subtotal
     vendors: vendor {
@@ -89,7 +89,7 @@ query PurchaseOrderChain {
 }
 
 query CompositeFKJoin {
-  salesorderdetail(where: {salesorderid: {eq: 43664}}, limit: 3, order_by: {productid: asc}) {
+  salesorderdetail(where: {salesorderid: {eq: 43664}}, limit: 3, orderBy: {productid: asc}) {
     productid
     specialofferid
     specialofferproducts: specialofferproduct {
@@ -102,9 +102,9 @@ query CompositeFKJoin {
 query DeepCrossSchemaJoin {
   salesterritory(where: {name: {eq: "Northwest"}}) {
     name
-    salesorderheaders: salesorderheader(order_by: {salesorderid: asc}, limit: 1) {
+    salesorderheaders: salesorderheader(orderBy: {salesorderid: asc}, limit: 1) {
       salesorderid
-      salesorderdetails: salesorderdetail(order_by: {productid: asc}, limit: 1) {
+      salesorderdetails: salesorderdetail(orderBy: {productid: asc}, limit: 1) {
         productid
         specialofferproducts: specialofferproduct {
           products: product {
@@ -118,7 +118,7 @@ query DeepCrossSchemaJoin {
 }
 
 query EmployeeDepartment {
-  employeedepartmenthistory(where: {businessentityid: {eq: 1}, enddate: {is_null: true}}) {
+  employeedepartmenthistory(where: {businessentityid: {eq: 1}, enddate: {isNull: true}}) {
     businessentityid
     startdate
     departments: department {
@@ -132,7 +132,7 @@ query EmployeeDepartment {
 }
 
 query AddressHierarchy {
-  address(order_by: {addressid: asc}, limit: 1) {
+  address(orderBy: {addressid: asc}, limit: 1) {
     city
     stateprovinces: stateprovince {
       name
@@ -144,7 +144,7 @@ query AddressHierarchy {
 }
 
 query LargeDatasetFilter {
-  salesorderdetail(order_by: [{unitprice: desc}, {salesorderid: asc}, {productid: asc}], limit: 5) {
+  salesorderdetail(orderBy: [{unitprice: desc}, {salesorderid: asc}, {productid: asc}], limit: 5) {
     salesorderid
     productid
     orderqty
@@ -153,7 +153,7 @@ query LargeDatasetFilter {
 }
 
 query TopSalesperson {
-  salesperson(order_by: {salesytd: desc}, limit: 1) {
+  salesperson(orderBy: {salesytd: desc}, limit: 1) {
     businessentityid
     salesytd
     salesquota
@@ -171,7 +171,7 @@ query TopSalesperson {
 }
 
 query StoreAccountManagement {
-  store(order_by: {name: asc}, limit: 1) {
+  store(orderBy: {name: asc}, limit: 1) {
     name
     salespersons: salesperson {
       persons: person {
@@ -197,7 +197,7 @@ query FullProductSpec ($name: String) {
         name
       }
     }
-    productinventorys: productinventory(order_by: {quantity: desc}, limit: 1) {
+    productinventorys: productinventory(orderBy: {quantity: desc}, limit: 1) {
       quantity
       locations: location {
         name
@@ -209,11 +209,11 @@ query FullProductSpec ($name: String) {
 query ProductMarginAnalysis ($name: String) {
   product(where: {name: {eq: $name}}) {
     name
-    productcosthistorys: productcosthistory(where: {enddate: {is_null: true}}) {
+    productcosthistorys: productcosthistory(where: {enddate: {isNull: true}}) {
       standardcost
       startdate
     }
-    productlistpricehistorys: productlistpricehistory(where: {enddate: {is_null: true}}) {
+    productlistpricehistorys: productlistpricehistory(where: {enddate: {isNull: true}}) {
       listprice
       startdate
     }
@@ -221,7 +221,7 @@ query ProductMarginAnalysis ($name: String) {
 }
 
 query VendorSupplyChain {
-  productvendor(order_by: {standardprice: desc}, limit: 1) {
+  productvendor(orderBy: {standardprice: desc}, limit: 1) {
     standardprice
     averageleadtime
     vendors: vendor {
@@ -236,7 +236,7 @@ query VendorSupplyChain {
 }
 
 query ExecutiveCompensation {
-  employee(order_by: {businessentityid: asc}, limit: 1) {
+  employee(orderBy: {businessentityid: asc}, limit: 1) {
     businessentityid
     jobtitle
     hiredate
@@ -244,11 +244,11 @@ query ExecutiveCompensation {
       firstname
       lastname
     }
-    employeepayhistorys: employeepayhistory(order_by: {ratechangedate: desc}, limit: 1) {
+    employeepayhistorys: employeepayhistory(orderBy: {ratechangedate: desc}, limit: 1) {
       rate
       payfrequency
     }
-    employeedepartmenthistorys: employeedepartmenthistory(where: {enddate: {is_null: true}}) {
+    employeedepartmenthistorys: employeedepartmenthistory(where: {enddate: {isNull: true}}) {
       departments: department {
         name
         groupname
@@ -258,7 +258,7 @@ query ExecutiveCompensation {
 }
 
 query CustomerContactDetails {
-  person(order_by: {businessentityid: asc}, limit: 1) {
+  person(orderBy: {businessentityid: asc}, limit: 1) {
     firstname
     lastname
     emailaddresss: emailaddress {
@@ -282,7 +282,7 @@ query CustomerContactDetails {
 }
 
 query CreditCardAnalysis {
-  salesorderheader(where: {creditcardid: {is_null: false}}, order_by: {subtotal: desc}, limit: 3) {
+  salesorderheader(where: {creditcardid: {isNull: false}}, orderBy: {subtotal: desc}, limit: 3) {
     salesorderid
     subtotal
     creditcards: creditcard {
@@ -291,8 +291,8 @@ query CreditCardAnalysis {
   }
 }
 
-query SalesReasonAttribution ($id: Int) {
-  salesorderheadersalesreason(where: {salesorderid: {eq: $id}}, order_by: {salesreasonid: asc}) {
+query SalesReasonAttribution ($id: ID) {
+  salesorderheadersalesreason(where: {salesorderid: {eq: $id}}, orderBy: {salesreasonid: asc}) {
     salesorderid
     salesreasons: salesreason {
       name
@@ -301,8 +301,8 @@ query SalesReasonAttribution ($id: Int) {
   }
 }
 
-query BillOfMaterials ($aid: Int) {
-  billofmaterials(where: {enddate: {is_null: true}, bomlevel: {eq: 1}, productassemblyid: {eq: $aid}}, order_by: {componentid: asc}) {
+query BillOfMaterials ($aid: ID) {
+  billofmaterials(where: {enddate: {isNull: true}, bomlevel: {eq: 1}, productassemblyid: {eq: $aid}}, orderBy: {componentid: asc}) {
     perassemblyqty
     bomlevel
     unitmeasures: unitmeasure {
@@ -312,7 +312,7 @@ query BillOfMaterials ($aid: Int) {
 }
 
 query CustomerGeography {
-  customer(where: {personid: {is_null: false}}, order_by: {customerid: asc}, limit: 3) {
+  customer(where: {personid: {isNull: false}}, orderBy: {customerid: asc}, limit: 3) {
     customerid
     persons: person {
       firstname

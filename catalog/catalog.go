@@ -4,6 +4,8 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"reflect"
 	"strings"
 )
 
@@ -12,16 +14,75 @@ type Column struct {
 	Required, Default, Primary, Generated, View bool
 }
 
-type Dialect interface {
+// BindRows returns comma-separated tuples of positional placeholders for
+// a VALUES clause, or one tuple for IN. Numbering starts after offset.
+func BindRows(d Dialect, rows, width, offset int) string {
+	if rows <= 0 || width <= 0 {
+		return ""
+	}
+	var sql strings.Builder
+	sql.Grow(rows * (2*width + 2))
+	n := offset
+	for row := range rows {
+		if row > 0 {
+			sql.WriteByte(',')
+		}
+		sql.WriteByte('(')
+		for col := range width {
+			if col > 0 {
+				sql.WriteByte(',')
+			}
+			n++
+			sql.WriteString(d.Bind(n))
+		}
+		sql.WriteByte(')')
+	}
+	return sql.String()
+}
+
+type ColumnReader interface {
 	Columns(context.Context, *sql.DB, string) ([]Column, error)
+}
+
+type Dialect interface {
+	ColumnReader
 	Quote(string) string
 	Bind(int) string
 }
 
-// ConflictGetter targets only the primary key. A driver without targeted
-// conflict SQL may instead recognize its primary-key duplicate error.
+type CalendarUnit uint8
+
+const (
+	Year CalendarUnit = iota
+	Month
+	Day
+	Quarter
+	Week
+	Hour
+	Minute
+)
+
+func (my CalendarUnit) Pattern() string {
+	return [...]string{"%Y", "%Y-%m", "%Y-%m-%d", "%Y-Q", "%Y-%m-%d", "%Y-%m-%dT%H:00", "%Y-%m-%dT%H:%M"}[my]
+}
+
+// Calendar formats a temporal expression using a trusted calendar enum pattern.
+type Calendar interface {
+	TimeBucket(column Column, expr string, unit CalendarUnit, offset string) string
+}
+
+// ConflictGetter targets one constraint. An unnamed target denotes the primary key.
 type ConflictGetter interface {
-	ConflictGet(table, key string) (suffix string, duplicate func(error) bool)
+	ConflictGet(table string, key UniqueKey) (suffix string, duplicate func(error) bool)
+}
+
+// IgnoreConflict renders a targeted conflict clause for PostgreSQL and SQLite.
+func IgnoreConflict(d Dialect, columns []string) string {
+	quoted := make([]string, len(columns))
+	for i, col := range columns {
+		quoted[i] = d.Quote(col)
+	}
+	return " ON CONFLICT (" + strings.Join(quoted, ",") + ") DO NOTHING"
 }
 
 // TableSQL renders a physical table, including the namespace of a scoped dialect.
@@ -58,33 +119,54 @@ func Read(ctx context.Context, db *sql.DB, query, table string) ([]Column, error
 	return columns, rows.Err()
 }
 
-// Relation identifies a single-column foreign key in the same schema.
+// Relation identifies a local column and its referenced table and column.
 type Relation struct{ Column, Table, Target string }
 
-// CompositeRelations returns one ordered group of column pairs per foreign key.
-type CompositeRelations interface {
-	CompositeRelations(context.Context, *sql.DB, string) ([][]Relation, error)
-}
-
 type Relations interface {
-	Relations(context.Context, *sql.DB, string) ([]Relation, error)
+	// Relations returns single-column keys and ordered composite keys separately.
+	Relations(context.Context, *sql.DB, string) ([]Relation, [][]Relation, error)
 }
 
-func ReadRelations(ctx context.Context, db *sql.DB, query, table string) ([]Relation, error) {
-	rows, err := db.QueryContext(ctx, query, table)
+// ReadRelations scans one catalog query ordered by constraint and key position.
+func ReadRelations(ctx context.Context, db *sql.DB, schemas map[string]string, query string, args ...any) ([]Relation, [][]Relation, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var out []Relation
-	for rows.Next() {
-		var r Relation
-		if err := rows.Scan(&r.Column, &r.Table, &r.Target); err != nil {
-			return nil, err
+	var single []Relation
+	var groups [][]Relation
+	var last string
+	var first Relation
+	var group []Relation
+	flush := func() {
+		if group != nil {
+			groups = append(groups, group)
+		} else if first.Table != "" {
+			single = append(single, first)
 		}
-		out = append(out, r)
 	}
-	return out, rows.Err()
+	for rows.Next() {
+		var id, ns string
+		var r Relation
+		if err := rows.Scan(&id, &r.Column, &r.Table, &r.Target, &ns); err != nil {
+			return nil, nil, err
+		}
+		if schemas != nil && schemas[r.Table] != ns {
+			continue
+		}
+		if first.Table == "" || id != last {
+			flush()
+			last, first, group = id, r, nil
+		} else {
+			if group == nil {
+				group = []Relation{first}
+			}
+			group = append(group, r)
+		}
+	}
+	flush()
+	return single, groups, rows.Err()
 }
 
 // Tables lists ordinary tables in the connection's current schema.
@@ -109,29 +191,68 @@ func ReadTables(ctx context.Context, db *sql.DB, query string) ([]string, error)
 	return names, rows.Err()
 }
 
-// UniqueKeys returns the complete column sets of unconditional unique indexes.
-type UniqueKeys interface {
-	UniqueKeys(context.Context, *sql.DB, string) ([][]string, error)
+// UniqueKey preserves the index identity for drivers reporting duplicate names.
+type UniqueKey struct {
+	Name    string
+	Columns []string
 }
 
-func ReadKeys(ctx context.Context, db *sql.DB, query, table string) ([][]string, error) {
-	rows, err := db.QueryContext(ctx, query, table)
+// KeySets groups unconditional unique indexes by physical table name.
+// Columns within an index retain their declared order.
+type KeySets map[string][]UniqueKey
+
+// Columns exposes the ordered groups without driver-specific index identifiers.
+func (my KeySets) Columns(table string) [][]string {
+	var groups [][]string
+	for _, key := range my[table] {
+		groups = append(groups, key.Columns)
+	}
+	return groups
+}
+
+type UniqueKeys interface {
+	UniqueKeys(context.Context, *sql.DB, []string) (KeySets, error)
+}
+
+// ReadKeys binds the requested tables as one JSON parameter. Rows must be
+// ordered by table, index and column position, including expression slots.
+func ReadKeys(ctx context.Context, db *sql.DB, query string, tables []string) (KeySets, error) {
+	if len(tables) == 0 {
+		return nil, nil
+	}
+	names, err := json.Marshal(tables)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, query, string(names))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var keys [][]string
-	var previous string
+	keys := make(KeySets, len(tables))
+	var previousTable, previousIndex string
+	var key *UniqueKey
 	for rows.Next() {
-		var index, column string
-		if err := rows.Scan(&index, &column); err != nil {
+		var table, index, column string
+		if err := rows.Scan(&table, &index, &column); err != nil {
 			return nil, err
 		}
-		if len(keys) == 0 || previous != index {
-			keys = append(keys, nil)
-			previous = index
+		if table != previousTable || index != previousIndex {
+			group := append(keys[table], UniqueKey{Name: index})
+			keys[table] = group
+			key = &group[len(group)-1]
+			previousTable, previousIndex = table, index
 		}
-		keys[len(keys)-1] = append(keys[len(keys)-1], column)
+		// A prefix or expression invalidates the entire index, including earlier columns.
+		if key == nil {
+			continue
+		}
+		if column == "" {
+			keys[table] = keys[table][:len(keys[table])-1]
+			key = nil
+			continue
+		}
+		key.Columns = append(key.Columns, column)
 	}
 	return keys, rows.Err()
 }
@@ -144,6 +265,32 @@ func Internal(table string) bool {
 // Comments indexes descriptions by physical table and column. An empty column
 // name identifies the table itself.
 type Comments map[string]map[string]string
+
+// Estimates reads database-maintained statistics in bulk. Missing entries
+// are unknown, never an implicit zero. Snapshots do not carry live estimates.
+type Estimates interface {
+	RowEstimates(context.Context, *sql.DB) (map[string]int64, error)
+}
+
+func ReadEstimates(ctx context.Context, db *sql.DB, query string, args ...any) (map[string]int64, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var name string
+		var n sql.NullInt64
+		if err := rows.Scan(&name, &n); err != nil {
+			return nil, err
+		}
+		if n.Valid && n.Int64 >= 0 {
+			out[name] = n.Int64
+		}
+	}
+	return out, rows.Err()
+}
 
 // CommentReader is optional; dialects without native comments can omit it.
 type CommentReader interface {
@@ -192,8 +339,9 @@ type JSONDates interface {
 // JSONObjects renders top-level members. Keys are validated schema identifiers,
 // never request strings. Patch values are bound, JSON-encoded scalar values.
 type JSONObjects interface {
-	JSONMember(column, key string, integer bool) string
+	JSONMember(column, key, kind string) string
 	JSONHas(column, key string) string
+	JSONRemove(def Column, column string, keys []string) string
 	JSONMerge(def Column, column string, keys, values []string) string
 }
 
@@ -201,21 +349,149 @@ type JSONObjects interface {
 type Arrays interface {
 	ArrayStorage(kind string) bool
 	ArrayOverlap(column, param string) string
+	ArrayContains(column, param string, inverse bool) string
 	ArrayMember(column, key string) string
 }
 
-// FullText prepares a trusted expression once at schema construction.
-// The compiler supplies a quoted column and a bound query placeholder.
-type FullText interface {
-	FullText(context.Context, *sql.DB, string) (func(column, param string) string, error)
+// CursorDate preserves database ordering when the driver normalizes timestamps.
+type CursorDate interface{ CursorDate(expr string) string }
+
+// AggregateCursor restores the native type of aggregate comparison parameters
+// on drivers that cannot infer it from the aggregate expression.
+type AggregateCursor interface{ AggregateCursor(value string) any }
+
+// PartitionSeek renders an inclusive index boundary for non-null keys
+// ordered in the same direction.
+type PartitionSeek interface {
+	PartitionSeek(columns, params []string, descending bool) string
 }
 
-// PointBounds validates an optional database capability during schema construction.
-type PointBounds interface {
-	PointBounds(context.Context, *sql.DB, string, string) (func(string, []string) string, error)
+// NullOrdering renders explicit null placement for dialects without NULLS FIRST/LAST.
+type NullOrdering interface {
+	OrderNulls(expr, dir string, first bool) string
+}
+
+// Regexp is implemented only for dialects with native regular expressions.
+type Regexp interface {
+	Regexp(column, param string, fold bool) string
+}
+
+// TextSearch describes the same matching semantics exposed by introspection.
+type TextSearch struct {
+	Derived     bool // Compile returns a derived source, which needs a separate alias for locking reads.
+	Description string
+	// Headline renders one indexed column by ordinal. Derived sources must
+	// project it inside the index scan, where the hit is available.
+	Headline func(alias, param string, column int) string
+	Compile  func(alias, param, text string, ranked bool, projections string) SearchSQL
+}
+
+// SearchSQL uses a numbered parameter in a direct match, or a prefiltered
+// source with positional arguments bound after the outer projection.
+type SearchSQL struct {
+	Source, Match, Rank string
+	Args                []any
+}
+
+// IndexedSearch prepares the positional SQL once. The outer query can
+// reuse the rank for projection, ordering and cursor comparisons.
+func IndexedSearch(description, from, score string, bind func(string, bool) []any) *TextSearch {
+	const base = "(SELECT _doc.*"
+	plain := base + from + ")"
+	scored := base + "," + score + " AS _gql_rank" + from + ")"
+	return &TextSearch{Derived: true, Description: description, Compile: func(alias, _, text string, ranked bool, projections string) SearchSQL {
+		sql := SearchSQL{Source: plain, Args: bind(text, ranked)}
+		if ranked {
+			sql.Source = scored
+			sql.Rank = alias + "._gql_rank"
+		}
+		if projections != "" {
+			sql.Source = base + projections + sql.Source[len(base):]
+		}
+		return sql
+	}}
+}
+
+type FullText interface {
+	FullText(context.Context, *sql.DB, string, Column, []Column, string) (*TextSearch, error)
+}
+
+type PointFilters struct {
+	Inside, Near func(string, []string) string
+}
+
+// PointSource validates an optional database capability during schema construction.
+type PointSource interface {
+	PointFilters(context.Context, *sql.DB, string, string) (*PointFilters, error)
+}
+
+// Function binds a checked signature. Columns is nil for the original table row.
+type Function struct {
+	Columns []Column
+	Call    func([]string) string
 }
 
 // TableFunctions validates an optional database capability during schema construction.
 type TableFunctions interface {
-	TableFunction(context.Context, *sql.DB, string, string, []string) (func([]string) string, error)
+	TableFunction(context.Context, *sql.DB, string, string, []string) (Function, error)
+}
+
+// JSONRows exposes objects in an array as _item with a stable _position.
+// The dialect returns the FROM source and the predicate excluding nonobjects.
+// Text storage requires validating the document before expansion.
+type JSONRows interface {
+	JSONObjects
+	JSONRows(column string, text bool) (source, object string)
+}
+
+// BindAssignment appends scalar arguments for a complete, keyed update.
+// The caller must restrict the UPDATE to precisely these n distinct rows.
+// A common value needs one binding. Different values use a keyed CASE.
+// pair must be deterministic and may be called twice per row.
+func BindAssignment(d Dialect, key, column string, n int, args *[]any, pair func(int) (any, any)) string {
+	if n <= 0 {
+		return ""
+	}
+	_, first := pair(0)
+	for i := 1; i < n; i++ {
+		if _, v := pair(i); !reflect.DeepEqual(first, v) {
+			return CaseAssignment(d, key, column, n, func(j int) (string, string) {
+				id, value := pair(j)
+				*args = append(*args, id, value)
+				return d.Bind(len(*args) - 1), d.Bind(len(*args))
+			})
+		}
+	}
+	*args = append(*args, first)
+	return d.Quote(column) + "=" + d.Bind(len(*args))
+}
+
+// CaseAssignment renders one sparse SET assignment for a keyed batch.
+// bind supplies a bound key followed by the corresponding SQL expression.
+// Rows without a branch retain the current column value.
+func CaseAssignment(d Dialect, key, column string, n int, bind func(int) (string, string)) string {
+	col, pk := d.Quote(column), d.Quote(key)
+	var b strings.Builder
+	b.Grow(2*len(col) + len(pk) + len("=CASE  ELSE  END") + n*len(" WHEN ? THEN ?"))
+	b.WriteString(col + "=CASE " + pk)
+	for i := range n {
+		id, value := bind(i)
+		b.WriteString(" WHEN " + id + " THEN " + value)
+	}
+	b.WriteString(" ELSE " + col + " END")
+	return b.String()
+}
+
+// Statistics covers STDDEV_POP, STDDEV_SAMP, VAR_POP and VAR_SAMP as a group.
+type Statistics interface {
+	// copies is the number of positional bind lists needed by the rendered expression.
+	Statistic(function, operand string) (sql string, copies int)
+}
+
+// PolygonPredicate renders a registered operation with a bound WKT argument.
+type PolygonPredicate func(operation, column, parameter string) string
+
+// PolygonSource validates the declared type and reference system at build time.
+type PolygonSource interface {
+	PolygonFilter(context.Context, *sql.DB, string, string) (PolygonPredicate, error)
 }

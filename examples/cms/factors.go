@@ -10,7 +10,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"image/png"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,10 +24,36 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+type accountLinks []string
+
+func (my accountLinks) choose(value any) (string, error) {
+	if value == nil && len(my) > 0 {
+		return my[0], nil
+	}
+	if link, ok := value.(string); ok && slices.Contains(my, link) {
+		return link, nil
+	}
+	return "", unavailable
+}
+
 type security struct {
 	cipher.AEAD
-	smtp string
-	wake chan struct{}
+	inviteURLs, registerURLs accountLinks
+	smtp, publicURL          string
+	registration             bool
+	wake, notices            mailWake
+}
+
+func validateAccountURL(link string) error {
+	u, e := url.Parse(link)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.ContainsAny(link, "#\\") || u.String() != link {
+		return errors.New("invalid account URL")
+	}
+	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
+	if u.Scheme != "https" && !(local && u.Scheme == "http") {
+		return errors.New("account links require HTTPS outside localhost")
+	}
+	return nil
 }
 
 func newSecurity(path string) (security, error) {
@@ -56,7 +84,47 @@ func newSecurity(path string) (security, error) {
 		}
 		port = "127.0.0.1:" + port
 	}
-	return security{aead, port, make(chan struct{}, 1)}, err
+	sec := security{AEAD: aead, smtp: port, wake: make(mailWake, 1)}
+	if port != "" {
+		sec.notices = make(mailWake, 1)
+		if link := os.Getenv("CMS_PUBLIC_URL"); link != "" {
+			if err := validateAccountURL(link); err != nil {
+				return security{}, err
+			}
+			sec.publicURL = strings.TrimRight(link, "/") + "/"
+		}
+	}
+	for name, dest := range map[string]*accountLinks{"CMS_INVITE_URLS": &sec.inviteURLs, "CMS_REGISTER_URLS": &sec.registerURLs} {
+		raw := os.Getenv(name)
+		if raw == "" {
+			continue
+		}
+		if port == "" || os.Getenv("CMS_ADMIN_TOKEN") == "" {
+			return security{}, errors.New("account links require SMTP and admin token")
+		}
+		links := strings.Fields(raw)
+		if len(links) == 0 {
+			return security{}, errors.New("missing account URL")
+		}
+		*dest = links
+		for _, link := range links {
+			if err := validateAccountURL(link); err != nil {
+				return security{}, err
+			}
+		}
+	}
+	mode := os.Getenv("CMS_REGISTER_MODE")
+	if (mode == "verify") != (len(sec.registerURLs) > 0) {
+		return security{}, errors.New("CMS_REGISTER_URLS required only for verification")
+	}
+	if mode == "" {
+		return sec, err
+	}
+	if (mode != "verify" && mode != "direct") || os.Getenv("CMS_ADMIN_TOKEN") == "" {
+		return security{}, errors.New("registration requires verify or direct mode and admin token")
+	}
+	sec.registration = true
+	return sec, err
 }
 
 func (my security) seal(scope, value string) string {

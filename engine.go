@@ -15,12 +15,13 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/internal/querylimit"
 	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
 	"github.com/gql-go/graphql/gqlerrors"
 	"github.com/gql-go/graphql/language/ast"
-	"github.com/gql-go/graphql/language/parser"
 	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/tink-crypto/tink-go/v2/daead/subtle"
 )
 
 // Runner is implemented by database/sql pools and transactions, and by
@@ -53,6 +54,10 @@ func (my *Resource) derivedSource(name string) string {
 
 // TextInput resolves a client reference to text inside the authorized write transaction.
 type TextInput struct {
+	// Type replaces String in mutations with a string-valued enum or
+	// input object. Resolve receives objects as JSON and is optional for
+	// enums. Reads and equality filters stay textual.
+	Type gql.Input
 	// For external text, Resolve stages the payload and returns its logical
 	// value. Key maps that value to the stored reference after derivation
 	// and in equality filters. Load must resolve every authorized key.
@@ -66,12 +71,20 @@ type TextInput struct {
 // in the view definition. SQL catalogs generally cannot infer this invariant.
 type View struct{ Key string }
 
-// Search enables full-text matching on one authorized physical text column.
-type Search struct{ Column, Config string }
+// Search enables indexed full-text or type-aware matching on physical columns.
+type Search struct {
+	CrossField bool // Literal substrings for text, exact matches for IDs and numbers. No index configuration or ranking.
+	Columns    []string
+	Config     string
+}
+
 type Resource struct {
+	// SortField opts into manual ordering by a writable integer column.
+	SortField string
 	// PartitionKey requires bounded read predicates on this exposed physical column.
 	PartitionKey string
-	Point        string // Physical PostGIS point column exposed only through where.inside.
+	Polygon      string // Physical WGS84 polygon column used by topology predicates.
+	Point        string // Physical WGS84 point column exposed only through spatial filters.
 	Functions    map[string]TableFunction
 	Computed     map[string]Computed
 	Search       Search
@@ -79,6 +92,7 @@ type Resource struct {
 	View         *View
 	Arrays       map[string]Array
 	JSONKeys     map[string]map[string]JSONKey
+	JSONRows     map[string]JSONRows
 	TextInputs   map[string]TextInput
 	Derived      map[string]Derived
 	// Joins declares local many-to-one relations without a physical foreign key.
@@ -86,6 +100,8 @@ type Resource struct {
 	Name, Table, Tenant string
 	PublicName          string
 	Fields, Writable    []string
+	// Conditional columns and computed fields are nullable in the output and accept a per-row where predicate.
+	Conditional []string
 	// Presets are immutable columns supplied by Grant.Match on every insert.
 	Presets      []string
 	Groups, Sums []string
@@ -99,14 +115,34 @@ type Resource struct {
 }
 
 // Loader resolves a typed field for every distinct key in one page.
-// A missing key produces null. Context contains the caller's identity.
+// Key may be a private physical column. Both the loader and the key are
+// authorized on every read. A missing key produces null.
 type Loader struct {
+	// Project applies field arguments per alias to a shared, read-only loaded value.
+	Args        gql.FieldConfigArgument
+	Project     func(value any, args map[string]any) (any, error)
 	Description string
 	Type        gql.Output
 	Key         string
 	Load        func(context.Context, Runner, []string) (map[string]any, error)
 }
+
+func (my Loader) valid(m *model, name string) bool {
+	return publicField(name) && m.columns[name].Name == "" && my.Load != nil && (len(my.Args) == 0 || my.Project != nil) &&
+		(m.types[my.Key] != nil || identifier.MatchString(my.Key) && m.columns[my.Key].Name != "" && my.Key != m.Tenant)
+}
+
 type Access struct {
+	conditional  bool
+	publicFields map[string]string
+	jsonPaths    map[string][]string
+	wholeJSON    []string
+	// PublicName is the exposed GraphQL root name. Resource remains the stable policy identifier.
+	PublicName string
+	// Related requests only the row scope of a referenced table.
+	Related bool
+	// Unrestricted requests an implicit temporal partition exemption. Only Grant can authorize it.
+	Unrestricted              bool
 	Resource, Action          string
 	Function                  string // Public name of the registered table function, if any.
 	Filters, Inputs, Measures []string
@@ -118,10 +154,17 @@ type Access struct {
 // Grant contains trusted server-side row predicates. Match applies to reads,
 // counts and writes, and supplies immutable values on create.
 type Grant struct {
+	// Inherit applies parent list scopes to standard reads, updates, deletes and CompareAndSwap.
+	// Updates cannot change links used by inherited conditions.
+	Inherit bool `json:",omitempty"`
 	// AllowUnboundedRead exempts reads from partition bounds only, never tenant or Match.
 	AllowUnboundedRead bool `json:",omitempty"`
 	Tenant             string
 	Match              map[string]any
+	// MatchAny adds OR branches to Match and tenant constraints for standard
+	// reads, updates, deletes and CompareAndSwap. Updates cannot change any branch column. Each
+	// map is a conjunction. Nil adds no constraint, an empty slice denies all rows.
+	MatchAny []map[string]any `json:",omitzero"`
 	// Partition separates materialized results when external session settings
 	// affect visibility beyond Tenant and Match.
 	Partition string
@@ -132,8 +175,19 @@ type Policy func(context.Context, Access) (Grant, error)
 // snapshot. A nil context without an error indicates an expired session.
 type Authenticate func(context.Context, Runner) (context.Context, error)
 
+// MutationScope runs once after authentication in a business mutation's
+// transaction. Optional cleanup runs before commit, including on resolver
+// failure. With ExecuteOn, the caller must roll back on any error.
+type MutationScope func(context.Context, Runner) (cleanup func() error, err error)
+
 type Config struct {
-	Authenticate Authenticate
+	// ReadOnly omits all business mutations. Independently authorized management operations remain available.
+	ReadOnly bool
+	// CursorKey is a dedicated 64-byte random secret shared only by replicas of
+	// the same deployment. Nil creates an ephemeral per-engine key.
+	CursorKey     []byte `json:"-" yaml:"-"`
+	Authenticate  Authenticate
+	MutationScope MutationScope
 	// Queries exposes host reads under the same policy as named mutations.
 	Queries    map[string]Action
 	Extensions []Extension
@@ -144,62 +198,102 @@ type Config struct {
 	// aggregate values as JSON numbers. Exact numeric columns also accept numeric
 	// input. Primary-key lookup arguments continue to use GraphQL ID.
 	NumericScalars bool
-	// DefaultLimit is the page size advertised by introspection; zero selects 50.
+	// Analytics removes the implicit page size and infers visible temporal partitions.
+	// Use only on dedicated reporting instances. Mutually exclusive with DefaultLimit and MaxLimit.
+	Analytics bool
+	// DefaultLimit is the page size advertised by introspection; zero selects min(50, MaxLimit) outside analytics.
 	DefaultLimit int
-	Management   *Management
-	Actions      map[string]Action
+	// MaxLimit caps each requested page of rows or groups in SQL. Zero selects 200.
+	MaxLimit   int
+	Management *Management
+	Actions    map[string]Action
 	// Refresh enables latest-state subscriptions when positive.
 	Refresh   time.Duration
 	Resources []Resource
 	Discovery *Discovery
-	Many      []Many
-	Policy    Policy
+	// Catalog supplies a versioned snapshot of physical metadata. Nil uses live discovery.
+	Catalog *catalog.Snapshot
+	Many    []Many
+	Policy  Policy
 	// Optional error sink for database and integration errors, never sent to clients.
 	OnError func(context.Context, error)
 	// Revision must change for every committed change visible to reads of the
 	// resource, including external writes. Nil disables the SQL result cache.
 	Revision func(context.Context, Runner, string, string) (string, error)
 	// When nonempty, only these exact GraphQL documents may execute.
+	// Named operations must be unique across documents within this instance.
+	// Pass an empty document and the operation name to run a registered operation.
 	Documents []string
+	// MaxRegisteredDefinitions bounds the sum of operations and fragments
+	// in each immutable document set. Zero leaves the set size unrestricted.
+	MaxRegisteredDefinitions int
 }
 type Engine struct {
-	authenticate Authenticate
-	cursorKey    [32]byte
-	resources    []PublicResource
-	managed      bool
-	streams      chan struct{}
-	refresh      time.Duration
-	db           *sql.DB
-	dialect      catalog.Dialect
-	policy       Policy
-	report       func(context.Context, error)
-	revision     func(context.Context, Runner, string, string) (string, error)
-	schema       gql.Schema
-	parsed       *lru.Cache[string, *ast.Document]
-	results      *lru.Cache[[sha256.Size]byte, string]
-	documents    map[string]bool
+	lifetime                 context.Context
+	retire                   context.CancelFunc
+	authenticate             Authenticate
+	mutationScope            MutationScope
+	cursors                  *subtle.AESSIV
+	resources                []PublicResource
+	managed                  bool
+	external                 map[string]bool
+	readOnly                 bool
+	streams                  chan struct{}
+	refresh                  time.Duration
+	db                       *sql.DB
+	dialect                  catalog.Dialect
+	policy                   Policy
+	report                   func(context.Context, error)
+	revision                 func(context.Context, Runner, string, string) (string, error)
+	schema                   gql.Schema
+	persisted                *lru.Cache[[sha256.Size]byte, string]
+	parsed                   *lru.Cache[string, *ast.Document]
+	results                  *lru.Cache[[sha256.Size]byte, string]
+	maxRegisteredDefinitions int
+	documents                map[string]bool
+	named                    map[string]string
 }
 type model struct {
+	transitions    map[string]transition
+	insertDefaults func(context.Context) map[string]any
+	validateInput  func(context.Context, WriteInput) error
+	validateRows   func(context.Context, Runner, []any) error
+	afterInsert    func(context.Context, Runner, []any) error
+	publicFields   map[string]string
 	Resource
-	inside     func(string, []string) string
-	fullText   func(string, string) string
-	jsonPaths  map[string][]string
-	discovered bool
-	typeName   string
-	key        string // Set only for a single-column primary key.
-	keys       []string
-	columns    map[string]catalog.Column
-	types      map[string]*gql.Scalar
-	object     *gql.Object
-	links      map[string]link
-	many       map[string]collection
-	foreign    []catalog.Relation
+	analytics, implicitPartition bool
+	polygon                      catalog.PolygonPredicate
+	points                       *catalog.PointFilters
+	fullText                     *catalog.TextSearch
+	jsonPaths, jsonRowInputs     map[string][]string
+	discovered                   bool
+	typeName                     string
+	key                          string // Set only for a single-column primary key.
+	keys                         []string
+	conflictKeys                 []catalog.UniqueKey
+	columns                      map[string]catalog.Column
+	types                        map[string]*gql.Scalar
+	object                       *gql.Object
+	links                        map[string]link
+	parents                      []parentLinks
+	many                         map[string]collection
+	foreign                      []catalog.Relation
 }
 type execution struct {
-	runner Runner
-	pooled bool
+	runner                   Runner
+	pooled                   bool
+	mutation, owned, columns bool
+	position                 *streamPosition
+	batch                    *readBatch
+	committed                []func()
+	checks                   []rowCheck
 }
 type executionKey struct{}
+
+func executionFrom(ctx context.Context) *execution {
+	scope, _ := ctx.Value(executionKey{}).(*execution)
+	return scope
+}
 
 var identifier = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
@@ -208,19 +302,43 @@ func publicField(name string) bool {
 }
 
 func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*Engine, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if db == nil || dialect == nil || c.Policy == nil {
 		return nil, errors.New("database, dialect and policy are required")
 	}
-	if c.DefaultLimit == 0 {
-		c.DefaultLimit = 50
+	if c.MaxRegisteredDefinitions < 0 {
+		return nil, errors.New("maximum registered definitions cannot be negative")
 	}
-	if c.DefaultLimit < 1 || c.DefaultLimit > 200 {
-		return nil, errors.New("default limit must be 1 to 200")
+	if c.Analytics && (c.DefaultLimit != 0 || c.MaxLimit != 0) {
+		return nil, errors.New("analytics cannot set page limits")
+	}
+	if c.MaxLimit == 0 {
+		c.MaxLimit = 200
+	}
+	if c.MaxLimit < 1 || c.MaxLimit > 200 {
+		return nil, errors.New("maximum limit must be 1 to 200")
+	}
+	if !c.Analytics && c.DefaultLimit == 0 {
+		c.DefaultLimit = min(50, c.MaxLimit)
+	}
+	if c.DefaultLimit < 0 || c.DefaultLimit > c.MaxLimit {
+		return nil, errors.New("default limit must be positive and within maximum limit")
 	}
 	parsed, _ := lru.New[string, *ast.Document](256)
 	results, _ := lru.New[[sha256.Size]byte, string](256)
-	e := &Engine{authenticate: c.Authenticate, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results, documents: map[string]bool{}}
-	rand.Read(e.cursorKey[:])
+	e := &Engine{maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results}
+	key := slices.Clone(c.CursorKey)
+	if key == nil {
+		key = make([]byte, subtle.AESSIVKeySize)
+		rand.Read(key)
+	}
+	cursors, err := subtle.NewAESSIV(key)
+	if err != nil {
+		return nil, errors.New("cursor key must contain 64 bytes")
+	}
+	e.cursors = cursors
 	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
 	models := map[string]*model{}
 	tables := map[string]*model{}
@@ -230,6 +348,10 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		return nil, errors.New("empty table prefix")
 	}
 	public := map[string]string{}
+	metadata, err := c.Catalog.Reader(db, dialect)
+	if err != nil {
+		return nil, err
+	}
 	resources, hidden, err := resourcesFor(ctx, db, dialect, c)
 	if err != nil {
 		return nil, err
@@ -250,7 +372,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		if r.Name == "" {
 			r.Name = resourceName(r.Table)
 		}
-		cols, err := dialect.Columns(ctx, db, r.Table)
+		cols, err := metadata.Columns(ctx, db, r.Table)
 		if err != nil {
 			return nil, err
 		}
@@ -258,6 +380,9 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			return nil, err
 		}
 		if auto {
+			if err := excludeColumns(hidden, r, cols); err != nil {
+				return nil, err
+			}
 			if r.View == nil && !discoverable(r.Table, cols, c.Discovery != nil && c.Discovery.CompositeReads) {
 				if identifier.MatchString(r.Table) {
 					pivots[r.Table] = pivotModel(r, cols)
@@ -277,29 +402,66 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		if len(r.Fields) == 0 {
 			return nil, fmt.Errorf("%s: no public fields", r.Table)
 		}
-		m, err := describe(cols, r, auto && c.Discovery != nil && c.Discovery.CompositeReads)
+		m, err := describe(cols, r, c.Analytics, auto && c.Discovery != nil && c.Discovery.CompositeReads)
 		if err != nil {
 			return nil, err
 		}
-		if col := m.Point; col != "" {
-			geo, ok := dialect.(catalog.PointBounds)
-			if !ok || !m.allows("list") || !identifier.MatchString(col) || hidden[r.Table][col] || m.columns[col].Type != "geometry" {
-				return nil, fmt.Errorf("%s: invalid point column or dialect", m.Table)
+		if col := m.Polygon; col != "" {
+			geo, ok := dialect.(catalog.PolygonSource)
+			if !ok || !m.allows("list") || !identifier.MatchString(col) || hidden[r.Table][col] || m.columns[col].Type == "" {
+				return nil, fmt.Errorf("%s: invalid polygon column or dialect", m.Table)
 			}
-			m.inside, err = geo.PointBounds(ctx, db, m.Table, col)
+			m.polygon, err = geo.PolygonFilter(ctx, db, m.Table, col)
 			if err != nil {
 				return nil, err
 			}
 		}
-		if search := m.Search; search != (Search{}) {
-			ft, ok := dialect.(catalog.FullText)
-			kind := m.columns[search.Column].Type
-			if !ok || !m.allows("list") || m.types[search.Column] != gql.String || (kind != "text" && kind != "varchar") {
-				return nil, fmt.Errorf("%s: invalid full-text search column or dialect", m.Table)
+		if col := m.Point; col != "" {
+			geo, ok := dialect.(catalog.PointSource)
+			if !ok || !m.allows("list") || !identifier.MatchString(col) || hidden[r.Table][col] || m.columns[col].Type == "" {
+				return nil, fmt.Errorf("%s: invalid point column or dialect", m.Table)
 			}
-			m.fullText, err = ft.FullText(ctx, db, search.Config)
+			m.points, err = geo.PointFilters(ctx, db, m.Table, col)
 			if err != nil {
 				return nil, err
+			}
+		}
+		if search := m.Search; search.CrossField || search.Columns != nil || search.Config != "" {
+			if !m.allows("list") || len(search.Columns) == 0 || search.CrossField && search.Config != "" {
+				return nil, fmt.Errorf("%s: invalid search configuration", m.Table)
+			}
+			m.Search.Columns = slices.Clone(search.Columns)
+			cols := make([]catalog.Column, len(search.Columns))
+			for i, name := range search.Columns {
+				col := m.columns[name]
+				source := name
+				valid := col.Type == "tsvector" || m.types[name] == gql.String
+				if search.CrossField {
+					valid = m.types[name] != nil && m.Arrays[name].Type == nil && m.TextInputs[name].Key == nil
+					if column, key, member := strings.Cut(name, "."); member {
+						source = column
+						valid = m.types[column] == jsonColumn && m.JSONKeys[column][key].kind() != ""
+					}
+				}
+				if !valid || !identifier.MatchString(source) || slices.Contains(search.Columns[:i], name) || hidden[r.Table][source] {
+					return nil, fmt.Errorf("%s: invalid search column %s", m.Table, name)
+				}
+				cols[i] = col
+			}
+			if !search.CrossField {
+				ft, ok := dialect.(catalog.FullText)
+				if !ok {
+					return nil, fmt.Errorf("%s: unsupported full-text search", m.Table)
+				}
+				m.fullText, err = ft.FullText(ctx, db, m.Table, m.columns[m.key], cols, search.Config)
+				if err != nil {
+					return nil, err
+				}
+				for name := range m.columns {
+					if strings.EqualFold(name, "_gql_rank") || m.fullText.Derived && m.fullText.Headline != nil && strings.HasPrefix(strings.ToLower(name), "_gql_headline_") {
+						return nil, fmt.Errorf("%s.%s conflicts with full text search", m.Table, name)
+					}
+				}
 			}
 		}
 		m.typeName = strcase.ToPascal(r.PublicName)
@@ -315,9 +477,10 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		return nil, errors.New("no supported resources discovered")
 	}
 	for _, m := range models {
-		if err := m.link(ctx, db, dialect, tables, c.Discovery); err != nil {
+		if err := m.link(ctx, db, metadata, tables, c.Discovery); err != nil {
 			return nil, err
 		}
+		m.parents = m.parentLinks(dialect)
 		// A visible foreign key that references an ID has the same GraphQL
 		// input type on every dialect, including in composite primary keys.
 		for _, rel := range m.links {
@@ -329,7 +492,11 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			}
 		}
 	}
-	if err := connectMany(ctx, db, dialect, c, tables, pivots, hidden); err != nil {
+	unique, err := loadKeys(ctx, db, dialect, metadata, c, tables, pivots)
+	if err != nil {
+		return nil, err
+	}
+	if err := connectMany(ctx, db, dialect, metadata, c, tables, pivots, hidden, unique); err != nil {
 		return nil, err
 	}
 	if c.Refresh < 0 || c.Refresh > 0 && c.Refresh < 10*time.Millisecond {
@@ -340,7 +507,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	}
 	compiledTables := map[string]*tableSchema{}
 	var comments catalog.Comments
-	if reader, ok := dialect.(catalog.CommentReader); ok {
+	if reader, ok := metadata.(catalog.CommentReader); ok {
 		comments, err = reader.Comments(ctx, db)
 		if err != nil {
 			return nil, err
@@ -351,32 +518,42 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		numberOutput = databaseNumber()
 	}
 	sortType := sortDirections()
+	units := gql.EnumValueConfigMap{
+		"year": {Value: catalog.Year, Description: "年 YYYY"}, "month": {Value: catalog.Month, Description: "月 YYYY-MM"}, "day": {Value: catalog.Day, Description: "日 YYYY-MM-DD"},
+		"quarter": {Value: catalog.Quarter, Description: "季度 YYYY-Q1 至 YYYY-Q4"},
+		"week":    {Value: catalog.Week, Description: "当周周一 YYYY-MM-DD"},
+	}
+	dates := gql.NewEnum(gql.EnumConfig{Name: "DateUnit", Values: maps.Clone(units)})
+	units["hour"] = &gql.EnumValueConfig{Value: catalog.Hour, Description: "小时 YYYY-MM-DDTHH:00"}
+	units["minute"] = &gql.EnumValueConfig{Value: catalog.Minute, Description: "分钟 YYYY-MM-DDTHH:mm"}
+	unit := gql.NewEnum(gql.EnumConfig{Name: "CalendarUnit", Values: units})
 	comparisonTypes := map[string]*gql.InputObject{}
+	buildRead := func(m *model, comments map[string]string) (*tableSchema, error) {
+		return newTableSchema(dialect, m, comments, sortType, dates, unit, comparisonTypes, numberOutput, c.DefaultLimit, c.MaxLimit)
+	}
 	for _, m := range models {
 		for _, op := range m.Operations {
 			if !slices.Contains([]string{"get", "list", "count", "stats", "create", "update", "delete"}, op) {
 				return nil, fmt.Errorf("unknown operation %s.%s", m.Name, op)
 			}
 		}
-		t, err := newTableSchema(dialect, m, comments[m.Table], sortType, comparisonTypes, numberOutput, c.DefaultLimit)
+		t, err := buildRead(m, comments[m.Table])
 		if err != nil {
 			return nil, err
 		}
 		m.object = t.row
 		compiledTables[m.Table] = t
 	}
-	if err := linkTableSchemas(compiledTables); err != nil {
+	if err := linkTableSchemas(compiledTables, dialect, unique, buildRead); err != nil {
 		return nil, err
 	}
 	addRead := func(name string, t *tableSchema, typ gql.Output, args gql.FieldConfigArgument, description string) {
 		root := &gql.Field{Type: typ, Args: args, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
-			return p.Context.Value(batchKey{}).(*readBatch).resolve(t, p)
+			return executionFrom(p.Context).batch.resolve(t, p)
 		}}
 		queries[name] = root
 		if c.Refresh > 0 {
-			live := *root
-			live.Description += " 订阅先返回当前快照，之后仅推送变化，每次刷新重新鉴权。"
-			subscriptions[name] = &live
+			subscriptions[name] = liveField(root, t.model.allows("list") && args["after"] != nil)
 		}
 	}
 	for _, t := range compiledTables {
@@ -385,7 +562,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		args := t.args
 		collection := m.allows("list") || m.allows("count") || m.allows("stats")
 		if !collection && args["id"] != nil {
-			args = gql.FieldConfigArgument{"id": inputArg(required(gql.ID), "主键。")}
+			args = gql.FieldConfigArgument{"id": inputArg(required(args["id"].Type), "主键。")}
 		}
 		if collection || args["id"] != nil {
 			desc := "查询 " + name + " 的记录或分组。"
@@ -402,17 +579,20 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 	}
 	for _, t := range compiledTables {
+		t.addChildren(mutations)
+		t.relatedUpdates(mutations)
 		for name, fn := range t.model.Functions {
 			if queries[name] != nil {
 				return nil, fmt.Errorf("duplicate query %q", name)
 			}
-			root, err := t.functionRoot(ctx, db, dialect, name, fn)
+			root, err := t.functionRoot(ctx, db, dialect, name, fn, buildRead)
 			if err != nil {
 				return nil, err
 			}
-			addRead(name, root, required(gql.NewList(required(t.row))), root.args, fn.Description)
+			addRead(name, root, required(gql.NewList(required(root.row))), root.args, fn.Description)
 		}
 	}
+	var membership *gql.InputObject
 	for _, m := range models {
 		for field, rel := range m.many {
 			if rel.set == "" {
@@ -421,7 +601,10 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			if mutations[rel.set] != nil {
 				return nil, fmt.Errorf("duplicate mutation %s", rel.set)
 			}
-			mutations[rel.set] = e.setField(m, field, rel)
+			if membership == nil {
+				membership = membershipInput()
+			}
+			mutations[rel.set] = e.setField(m, field, rel, membership)
 		}
 	}
 	for _, group := range []struct {
@@ -430,10 +613,51 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		read    bool
 	}{{queries, c.Queries, true}, {mutations, c.Actions, false}} {
 		for name, action := range group.actions {
-			if !publicField(name) || group.roots[name] != nil || models[action.Resource] == nil || action.Run == nil || action.Type == nil || group.read && c.Actions[name].Run != nil {
+			m := models[action.Resource]
+			_, conflict := c.Actions[name]
+			if !publicField(name) || group.roots[name] != nil || m == nil || group.read && conflict {
 				return nil, fmt.Errorf("invalid action %q", name)
 			}
-			field := e.action(name, models[action.Resource], action)
+			if action.Rows != nil {
+				_, reserved := action.Args["returnRows"]
+				if group.read || reserved || action.Type != nil || action.Run != nil || m.key == "" || m.types[m.key] == nil || !m.allows("list") {
+					return nil, fmt.Errorf("invalid row action %q", name)
+				}
+			} else if action.Run == nil || action.Type == nil {
+				return nil, fmt.Errorf("invalid action %q", name)
+			}
+			t := compiledTables[m.Table]
+			if action.AllowEmptyKeys && action.ReadKeys == nil {
+				return nil, fmt.Errorf("missing key selection for %q", name)
+			}
+			if action.ReadKeys != nil {
+				if group.read || action.ByQuery || t == nil || action.Args["keys"] != nil || m.key == "" || m.types[m.key] == nil || m.View != nil || !m.allows("list") {
+					return nil, fmt.Errorf("invalid key selection for %q", name)
+				}
+				for _, column := range action.ReadKeys {
+					if m.types[column] == nil || t.names[column] == "" {
+						return nil, fmt.Errorf("invalid key selection column %q", column)
+					}
+				}
+				action.Args = action.keyArgs()
+			}
+			if action.ByQuery || action.TargetFields != nil || action.UpdateTargets {
+				if !action.ByQuery || group.read || t == nil {
+					return nil, fmt.Errorf("invalid query selector for %q", name)
+				}
+				action.Args = t.queryActionArgs(&action)
+				if action.UpdateTargets && action.Args != nil && !c.ReadOnly {
+					root := mutations[m.PublicName]
+					if len(action.targets) == 0 || root == nil || root.Args["update"] == nil {
+						return nil, fmt.Errorf("invalid update targets for %q", name)
+					}
+					action.Args["patch"] = inputArg(root.Args["update"].Type, "仅按条件选择且指定 expectedCount 时可用。按普通更新权限修改同一批目标，再执行动作，失败一起回滚。")
+				}
+				if action.Args == nil {
+					return nil, fmt.Errorf("invalid query selector for %q", name)
+				}
+			}
+			field := e.action(name, t, action)
 			group.roots[name] = field
 			if group.read && c.Refresh > 0 {
 				subscriptions[name] = field
@@ -441,7 +665,14 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 	}
 	if len(c.Extensions) > 0 {
-		schema := &Schema{e, compiledTables, queries, mutations}
+		schema := &Schema{engine: e, defaultLimit: c.DefaultLimit, maxLimit: c.MaxLimit,
+			tables: compiledTables, queries: queries, mutations: mutations, subscriptions: subscriptions, actions: c.Actions, unique: func(names []string) (catalog.KeySets, error) {
+				reader, ok := metadata.(catalog.UniqueKeys)
+				if !ok {
+					return nil, errors.New("unique key discovery unavailable")
+				}
+				return reader.UniqueKeys(ctx, db, names)
+			}}
 		for _, extend := range c.Extensions {
 			if extend == nil {
 				return nil, errors.New("nil schema extension")
@@ -450,11 +681,39 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 				return nil, err
 			}
 		}
+		for _, t := range compiledTables {
+			for name, rel := range t.relations {
+				if !rel.list && rel.target.display != "" {
+					t.displayLinks = append(t.displayLinks, name)
+				}
+			}
+			slices.Sort(t.displayLinks)
+		}
+	}
+	for _, t := range compiledTables {
+		t.describeQueries(queries[t.model.PublicName])
+	}
+	// Extensions and actions share the same business root. Keep configuration
+	// writes independent, so an operator can still manage a read-only source.
+	if c.ReadOnly {
+		clear(mutations)
 	}
 	if c.Management != nil {
-		for _, pair := range []struct{ roots, extra gql.Fields }{{queries, c.Management.Queries}, {mutations, c.Management.Mutations}} {
+		groups := []struct{ roots, extra gql.Fields }{{queries, c.Management.Queries}, {mutations, c.Management.Mutations}, {subscriptions, c.Management.Subscriptions}}
+		if c.Refresh == 0 {
+			groups = groups[:2]
+		}
+		for _, pair := range groups {
+			for name := range pair.roots {
+				if ManagementField(name) {
+					return nil, fmt.Errorf("management field collision: %s", name)
+				}
+			}
 			for name, field := range pair.extra {
-				if !ManagementField(name) || pair.roots[name] != nil {
+				if c.ReadOnly && name == "schemaApply" {
+					continue
+				}
+				if !ManagementField(name) {
 					return nil, fmt.Errorf("management field collision: %s", name)
 				}
 				pair.roots[name] = field
@@ -468,26 +727,150 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 		slices.SortFunc(e.resources, func(a, b PublicResource) int { return strings.Compare(a.Table, b.Table) })
 	}
-	config := gql.SchemaConfig{Coercion: gql.CoercionConfig{Mode: gql.CoercionSpec}, Query: gql.NewObject(gql.ObjectConfig{Name: "Query", Description: "同库表查询、分组及配置读取。", Fields: queries})}
+	config := gql.SchemaConfig{
+		Directives: append(slices.Clip(gql.SpecifiedDirectives), columnsDirective),
+		Coercion:   gql.CoercionConfig{Mode: gql.CoercionSpec},
+		Query:      gql.NewObject(gql.ObjectConfig{Name: "Query", Description: "同库表查询、分组及配置读取。", Fields: queries}),
+	}
 	if len(subscriptions) > 0 {
 		config.Subscription = gql.NewObject(gql.ObjectConfig{Name: "Subscription", Description: "按操作订阅最新可见快照。", Fields: subscriptions})
 	}
 	if len(mutations) > 0 {
-		config.Mutation = gql.NewObject(gql.ObjectConfig{Name: "Mutation", Description: "写操作在一个事务中按顺序执行。", Fields: mutations})
+		config.Mutation = gql.NewObject(gql.ObjectConfig{Name: "Mutation", Description: "同库写入在一个事务中按顺序执行。外部写入必须单独执行。", Fields: mutations})
 	}
 	e.schema, err = gql.NewSchema(config)
 	if err != nil {
 		return nil, err
 	}
-	for _, doc := range c.Documents {
-		if _, errs := e.prepare(doc); len(errs) > 0 {
+	if root := e.schema.SubscriptionType(); root != nil {
+		for _, field := range root.Fields() {
+			field.Subscribe = inspectSource
+		}
+	}
+	e.lifetime, e.retire = context.WithCancel(context.Background())
+	return e.bindDocuments(c.Documents)
+}
+
+const retiredMessage = "engine configuration changed; reconnect"
+
+// Retire rejects new operations and stops business subscriptions on this
+// generation, including WithDocuments views. Existing management subscriptions
+// observe the live workspace independently. In-flight writes finish normally.
+func (my *Engine) Retire() { my.retire() }
+
+// WithDocuments builds an immutable allowlist on the same schema and policy.
+// The host selects the instance. A restricted parent permits only subsets.
+// Registration and APQ state are private to the returned instance.
+func (my Engine) WithDocuments(docs []string) (*Engine, error) {
+	if len(docs) == 0 {
+		return nil, errors.New("empty document allowlist")
+	}
+	if len(my.documents) > 0 {
+		for _, doc := range docs {
+			if !my.documents[doc] {
+				return nil, errors.New("unregistered document")
+			}
+		}
+	}
+	return my.bindDocuments(docs)
+}
+
+// DocumentLimitError reports the host's limit for one document set.
+type DocumentLimitError struct{ Limit int }
+
+func (my *DocumentLimitError) Error() string {
+	return fmt.Sprintf("registered document set exceeds %d definitions", my.Limit)
+}
+
+func (my *Engine) bindDocuments(docs []string) (*Engine, error) {
+	my.persisted, _ = lru.New[[sha256.Size]byte, string](256)
+	limit := my.maxRegisteredDefinitions
+	if n := len(docs); n > 0 {
+		if limit > 0 {
+			n = min(n, limit)
+		}
+		my.documents = make(map[string]bool, n)
+		my.named = make(map[string]string, n)
+	}
+	count := 0
+	for _, doc := range docs {
+		if my.documents[doc] {
+			continue
+		}
+		parsed, errs := my.prepare(doc)
+		if len(errs) > 0 {
 			return nil, fmt.Errorf("invalid registered document: %s", errs[0].Message)
 		}
-		e.documents[doc] = true
+		count += len(parsed.Definitions)
+		if limit > 0 && count > limit {
+			return nil, &DocumentLimitError{Limit: limit}
+		}
+		for _, def := range parsed.Definitions {
+			op, ok := def.(*ast.OperationDefinition)
+			if !ok || op.Name == nil {
+				continue
+			}
+			name := op.Name.Value
+			if _, exists := my.named[name]; exists {
+				return nil, fmt.Errorf("duplicate registered operation %q", name)
+			}
+			my.named[name] = doc
+		}
+		my.documents[doc] = true
 	}
-	return e, nil
+	return my, nil
 }
-func describe(cols []catalog.Column, r Resource, composite bool) (*model, error) {
+
+// Resolve conflict targets and junction uniqueness in the same catalog read.
+func loadKeys(ctx context.Context, db *sql.DB, dialect catalog.Dialect, metadata catalog.ColumnReader, c Config, tables, pivots map[string]*model) (catalog.KeySets, error) {
+	reader, ok := metadata.(catalog.UniqueKeys)
+	if !ok {
+		return nil, nil
+	}
+	_, returns := dialect.(interface{ ReturningKey(string) string })
+	_, conflicts := dialect.(catalog.ConflictGetter)
+	requested := map[string]*model{}
+	if c.Resources == nil {
+		for name := range pivots {
+			requested[name] = nil
+		}
+	}
+	for _, r := range c.Many {
+		if r.Set != "" {
+			requested[r.Table] = nil
+		}
+	}
+	for name, m := range tables {
+		for _, a := range m.Arrays {
+			if target := tables[a.Table]; a.Column != "" && target != nil && a.Column != target.key {
+				if _, ok := requested[a.Table]; !ok {
+					requested[a.Table] = nil
+				}
+			}
+		}
+		key := m.columns[m.key]
+		if conflicts && !c.ReadOnly && m.key != "" && m.View == nil && (key.Generated || returns && key.Default) && m.allows("create") && m.allows("list") && len(m.Writable) > 0 {
+			requested[name] = m
+		} else if c.Resources == nil && len(m.foreign) >= 2 {
+			requested[name] = nil
+		}
+	}
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	keys, err := reader.UniqueKeys(ctx, db, slices.Collect(maps.Keys(requested)))
+	if err != nil {
+		return nil, err
+	}
+	for name, target := range requested {
+		if target != nil {
+			target.conflictKeys = keys[name]
+		}
+	}
+	return keys, nil
+}
+
+func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*model, error) {
 	r.Arrays = maps.Clone(r.Arrays)
 	r.Joins = maps.Clone(r.Joins)
 	r.Fields = slices.Clone(r.Fields)
@@ -521,7 +904,7 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 		if !identifier.MatchString(f) || !ok || m.types[f] != nil || f == r.Tenant {
 			return nil, fmt.Errorf("%s: invalid field %q", r.Name, f)
 		}
-		typ := scalar(c.Type)
+		typ := scalar(r.fieldKind(c))
 		if f == m.key {
 			typ = gql.ID
 		}
@@ -530,7 +913,14 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 		}
 		m.types[f] = typ
 	}
-	if m.PartitionKey == TemporalPartition {
+	m.analytics = analytics
+	switch {
+	case analytics && m.PartitionKey == NoPartition:
+		m.PartitionKey = ""
+	case analytics && m.PartitionKey == "":
+		m.PartitionKey = m.temporalPartition()
+		m.implicitPartition = m.PartitionKey != ""
+	case m.PartitionKey == TemporalPartition:
 		m.PartitionKey = m.temporalPartition()
 		if m.PartitionKey == "" {
 			return nil, fmt.Errorf("%s: no exposed temporal partition column", r.Name)
@@ -539,11 +929,31 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 	if key := m.PartitionKey; key != "" && (m.types[key] == nil || m.types[key] == jsonColumn) {
 		return nil, fmt.Errorf("%s: invalid partition key %q", r.Name, key)
 	}
+	if f := m.SortField; f != "" && (m.types[f] != gql.Int || m.types[m.key] == nil || m.View != nil || m.PartitionKey != "" || !slices.Contains(m.Writable, f) || !m.allows("list") || !m.allows("update")) {
+		return nil, fmt.Errorf("%s: invalid manual sort field %q", r.Name, f)
+	}
 	for f, input := range r.TextInputs {
-		if input.Key != nil && (r.Search.Column == f || slices.Contains(r.Groups, f) || r.Arrays[f].Type != nil) {
+		if input.Key != nil && (slices.Contains(r.Search.Columns, f) || slices.Contains(r.Groups, f) || r.Arrays[f].Type != nil) {
 			return nil, fmt.Errorf("%s: incompatible external text column %q", r.Name, f)
 		}
-		if m.types[f] != gql.String || !slices.Contains(r.Writable, f) || input.Resolve == nil || (input.Key == nil) != (input.Load == nil) || input.Description == "" {
+		switch typ := input.Type.(type) {
+		case nil, *gql.InputObject:
+			if input.Resolve == nil || typ == (*gql.InputObject)(nil) {
+				return nil, fmt.Errorf("%s: missing text resolver for %q", r.Name, f)
+			}
+		case *gql.Enum:
+			if typ == nil || typ.Error() != nil || len(typ.Values()) == 0 {
+				return nil, fmt.Errorf("%s: invalid enum for %q", r.Name, f)
+			}
+			for _, value := range typ.Values() {
+				if _, ok := value.Value.(string); !ok {
+					return nil, fmt.Errorf("%s: non-string enum for %q", r.Name, f)
+				}
+			}
+		default:
+			return nil, fmt.Errorf("%s: invalid text input type for %q", r.Name, f)
+		}
+		if m.types[f] != gql.String || !slices.Contains(r.Writable, f) || input.Key != nil && input.Resolve == nil || (input.Key == nil) != (input.Load == nil) || input.Description == "" {
 			return nil, fmt.Errorf("%s: invalid text input %q", r.Name, f)
 		}
 	}
@@ -574,7 +984,7 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 		}
 	}
 	for name, l := range r.Loaders {
-		if !publicField(name) || m.columns[name].Name != "" || m.types[l.Key] == nil || l.Load == nil {
+		if !l.valid(m, name) {
 			return nil, fmt.Errorf("%s: invalid loader %q", r.Name, name)
 		}
 	}
@@ -589,10 +999,11 @@ func describe(cols []catalog.Column, r Resource, composite bool) (*model, error)
 			return nil, fmt.Errorf("%s: invalid reference %q", r.Name, name)
 		}
 	}
+	m.Conditional = slices.Clone(r.Conditional)
 	m.Groups = slices.Clone(r.Groups)
 	m.Sums = slices.Clone(r.Sums)
 	for _, f := range m.Groups {
-		if m.types[f] == nil || m.types[f] == jsonColumn {
+		if m.types[f] == nil || m.types[f] == jsonColumn || r.Arrays[f].Table != "" {
 			return nil, fmt.Errorf("invalid group %q", f)
 		}
 	}
@@ -610,7 +1021,7 @@ func scalar(name string) *gql.Scalar {
 		return gql.Int
 	case "real", "float", "float4", "float8", "double", "double precision":
 		return gql.Float
-	case "json", "jsonb", "_int4", "_text", "_varchar":
+	case "json", "jsonb", "_int4", "_int8", "_text", "_varchar":
 		return jsonColumn
 	case "bool", "boolean":
 		return gql.Boolean
@@ -620,31 +1031,42 @@ func scalar(name string) *gql.Scalar {
 	return nil
 }
 func (my *Engine) prepare(doc string) (*ast.Document, []gqlerrors.FormattedError) {
-	if len(doc) > 32768 {
+	if len(doc) > querylimit.Bytes {
 		return nil, []gqlerrors.FormattedError{{Message: "document too large"}}
 	}
 	if cached, ok := my.parsed.Get(doc); ok {
 		return cached, nil
 	}
-	if err := checkTokens(doc); err != nil {
-		return nil, gqlerrors.FormatErrors(err)
-	}
-	parsed, err := parser.Parse(parser.ParseParams{Source: doc})
+	parsed, err := parseDocument(doc)
 	if err != nil {
 		return nil, gqlerrors.FormatErrors(err)
 	}
-	if err := budget(parsed); err != nil {
-		return nil, gqlerrors.FormatErrors(err)
+	if my.readOnly {
+		for _, def := range parsed.Definitions {
+			op, ok := def.(*ast.OperationDefinition)
+			if !ok || op.Operation != ast.OperationTypeMutation {
+				continue
+			}
+			if my.managed {
+				if admin, other := rootKinds(parsed, op, ManagementField); admin > 0 && other == 0 {
+					continue
+				}
+			}
+			return nil, gqlerrors.FormatErrors(errors.New("mutation blocked on read-only data source"))
+		}
 	}
 	valid := gql.ValidateDocument(&my.schema, variableDefaults(parsed, nil), nil)
 	if !valid.IsValid {
+		if len(valid.Errors) > 0 {
+			my.validationHint(&valid.Errors[0])
+		}
 		return nil, valid.Errors
 	}
 	my.parsed.Add(doc, parsed)
 	return parsed, nil
 }
 func (my *Engine) Execute(ctx context.Context, doc, name string, variables map[string]any) *gql.Result {
-	return my.run(ctx, execution{my.db, true}, doc, name, variables)
+	return my.run(ctx, execution{runner: my.db, pooled: true}, doc, name, variables)
 }
 
 // ExecuteOn never caches results, so reads can observe uncommitted writes.
@@ -652,9 +1074,13 @@ func (my *Engine) ExecuteOn(ctx context.Context, tx Runner, doc, name string, va
 	if tx == nil {
 		return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: "transaction required"}}}
 	}
-	return my.run(ctx, execution{tx, false}, doc, name, variables)
+	return my.run(ctx, execution{runner: tx}, doc, name, variables)
 }
 func (my *Engine) run(ctx context.Context, scope execution, doc, name string, variables map[string]any) *gql.Result {
+	if my.lifetime.Err() != nil {
+		return failure(retiredMessage)
+	}
+	doc = my.document(doc, name)
 	if !my.managed && len(my.documents) > 0 && !my.documents[doc] {
 		return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: "unregistered document"}}}
 	}
@@ -671,7 +1097,7 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 	}
 	control := false
 	if my.managed && (op.Operation == ast.OperationTypeMutation || len(my.documents) > 0) {
-		n, other := rootKinds(parsed, op)
+		n, other := rootKinds(parsed, op, ManagementField)
 		control = n > 0 && other == 0
 		if n > 0 && op.Operation == ast.OperationTypeMutation && (other != 0 || n != 1 || !scope.pooled) {
 			return failure("configuration mutation must execute alone")
@@ -680,30 +1106,45 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 			return failure("unregistered document")
 		}
 	}
+	external, err := checkExternal(parsed, op, my.external, scope.pooled)
+	if err != nil {
+		return failure(err.Error())
+	}
 	var tx *sql.Tx
 	pool, canBegin := scope.runner.(interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	})
-	if !control && canBegin && op.Operation == ast.OperationTypeMutation {
+	if !control && !external && canBegin && op.Operation == ast.OperationTypeMutation {
 		tx, err = pool.BeginTx(ctx, nil)
 		if err != nil {
 			return failure(my.failed(ctx, err).Error())
 		}
 		defer tx.Rollback()
-		scope = execution{runner: tx}
+		scope = execution{runner: tx, owned: true}
 	}
-	result := my.execute(ctx, scope, variableDefaults(parsed, variables), name, variables)
+	scope.columns = op.Operation == ast.OperationTypeQuery && slices.ContainsFunc(op.Directives, func(d *ast.Directive) bool { return d.Name.Value == columnsDirective.Name })
+	scope.mutation = !control && !external && op.Operation == ast.OperationTypeMutation
+	result := my.execute(ctx, &scope, variableDefaults(parsed, variables), name, variables)
 	if tx != nil {
+		scope.owned = false
 		if len(result.Errors) > 0 {
 			result.Data = nil
 		} else if err := tx.Commit(); err != nil {
 			return failure(my.failed(ctx, err).Error())
+		} else {
+			for _, notify := range scope.committed {
+				my.notifyCommitted(ctx, notify)
+			}
 		}
 	}
 	return result
 }
 
-func (my *Engine) execute(ctx context.Context, scope execution, doc *ast.Document, name string, vars map[string]any) *gql.Result {
+func (my *Engine) execute(ctx context.Context, scope *execution, doc *ast.Document, name string, vars map[string]any) (result *gql.Result) {
+	var observe QueryObserver
+	if !scope.mutation && scope.position == nil {
+		observe, _ = ctx.Value(observerKey{}).(QueryObserver)
+	}
 	if my.authenticate != nil {
 		user, err := my.authenticate(ctx, scope.runner)
 		if err != nil {
@@ -714,5 +1155,44 @@ func (my *Engine) execute(ctx context.Context, scope execution, doc *ast.Documen
 		}
 		ctx = user
 	}
-	return gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: doc, OperationName: name, Args: vars, Context: my.readContext(context.WithValue(ctx, executionKey{}, scope))})
+	if scope.mutation && my.mutationScope != nil {
+		cleanup, err := my.mutationScope(ctx, scope.runner)
+		if err != nil {
+			return failure(my.failed(ctx, err).Error())
+		}
+		if cleanup != nil {
+			defer func() {
+				if err := cleanup(); err != nil {
+					e := my.failed(ctx, err)
+					if result != nil && len(result.Errors) == 0 {
+						result = failure(e.Error())
+					}
+				}
+			}()
+		}
+	}
+	batch := my.newReadBatch()
+	if scope.columns || observe.Page != nil || observe.MissingName != nil {
+		batch.compiler.observer = &queryReport{QueryObserver: observe}
+		if scope.columns {
+			batch.compiler.observer.columns = []ResultColumn{}
+		}
+	}
+	scope.batch = batch
+	ctx = context.WithValue(ctx, executionKey{}, scope)
+	result = gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: doc, OperationName: name, Args: vars, Context: ctx})
+	if len(result.Errors) == 0 {
+		for _, check := range scope.checks {
+			if err := check.model.validateRows(ctx, scope.runner, check.ids); err != nil {
+				return failure(err.Error())
+			}
+		}
+	}
+	if batch.compiler.observer != nil && len(result.Errors) == 0 {
+		batch.report(ctx)
+		if scope.columns {
+			batch.compiler.observer.publishColumns(result)
+		}
+	}
+	return result
 }

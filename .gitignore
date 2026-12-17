@@ -17,7 +17,6 @@
 cmake-build-*/
 .idea/**/mongoSettings.xml
 *.iws
-out/
 .idea_modules/
 atlassian-ide-plugin.xml
 .idea/replstate.xml
@@ -46,6 +45,7 @@ go.work.sum
 !README.md
 !LICENSE
 !*/
+/out/
 
 # 模块文档与文档配图
 !/docs/**/*.md
@@ -93,6 +93,7 @@ go.work.sum
 # GraphJin 官方 SQL 用例对照
 !/internal/graphjintest/*.py
 !/internal/graphjintest/baseline.tsv
+!/internal/graphjintest/contracts.tsv
 !/scripts/test-graphjin.sh
 !/internal/graphjintest/testdata/adventureworks/queries.graphql
 !/internal/graphjintest/testdata/adventureworks/NOTICE
@@ -100,6 +101,7 @@ go.work.sum
 !/internal/graphjintest/validate.cjs
 
 # 独立无头 CMS
+!/examples/cms/registry.yaml
 !/cms/package.json
 !/cms/pnpm-lock.yaml
 !/cms/pnpm-workspace.yaml

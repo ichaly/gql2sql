@@ -3,6 +3,7 @@ package gql2sql_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,14 +183,28 @@ func TestTableCompiler(t *testing.T) {
 					}
 				}
 			}
+			textComparison := "TextComparison"
+			if _, ok := tc.dialect.(catalog.Regexp); ok {
+				textComparison = "RegexTextComparison"
+			}
 			for parent, expected := range map[string][]string{
-				"Products":        {"countryCode", "countId", "avgPrice", "country"},
-				"ProductsWhere":   {"id", "country", "and", "or", "not"},
-				"IDComparison":    {"lte", "in"},
-				"ProductsOrderBy": {"countId", "price"}, "ProductsDistinct": {"countryCode"},
-				"Query.products":    {"where", "distinct", "orderBy", "limit", "after", "offset"},
-				"Mutation.products": {"insert", "update", "upsert", "delete", "where"},
-				"Subscription":      {"products"},
+				"Products":               {"countryCode", "countId", "countDistinctCountryCode", "sumDistinctPrice", "avgDistinctPrice", "avgPrice", "country", "aggregate"},
+				"Products.aggregate":     {"expr"},
+				"ProductsExpression":     {"column", "value", "add", "sub", "mul", "div", "min", "max", "sum", "avg"},
+				"ProductsNumberColumn":   {"price"},
+				"ProductsWhere":          {"id", "country", "and", "or", "not", "compare"},
+				"ProductsCompare":        {"price", "id", "countryId"},
+				"ProductsNumericOperand": {"price", "id", "countryId"},
+				"ProductsNumericVia":     {"country"},
+				"CountriesNumericPeer":   {"eq", "lt"},
+				"Products.country":       {"where"},
+				"IDComparison":           {"lte", "in"},
+				textComparison:           {"contains", "startsWith", "endsWith", "iContains", "iStartsWith", "iEndsWith", "like", "iLike"},
+				"ProductsOrderBy":        {"countId", "countDistinctCountryCode", "sumDistinctPrice", "avgDistinctPrice", "price"}, "ProductsDistinct": {"countryCode"},
+				"Query.products":                 {"where", "distinct", "orderBy", "limit", "after", "offset"},
+				"Mutation.products":              {"insert", "update", "upsert", "delete", "where", "related"},
+				"CountriesRelatedProductsUpdate": {"where", "update"},
+				"Subscription":                   {"products"},
 			} {
 				for _, name := range expected {
 					if !slices.Contains(docs[parent], name) {
@@ -291,6 +306,8 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 		"CREATE TABLE orders_test.lines(id int PRIMARY KEY, ref_offer int, ref_item int, shipping money, FOREIGN KEY(ref_offer,ref_item) REFERENCES stock_test.offers(offer,item))",
 		"CREATE VIEW stock_test.offer_prices AS SELECT offer,label,price FROM stock_test.offers WHERE item=20",
 		"INSERT INTO stock_test.offers VALUES (1,10,'first',1.23),(1,20,'second',4.56),(2,20,'other',7.89)",
+		"CREATE MATERIALIZED VIEW stock_test.snapshot AS SELECT offer,price,label FROM stock_test.offer_prices",
+		"CREATE MATERIALIZED VIEW stock_test.hidden_snapshot AS SELECT * FROM stock_test.offers",
 		"INSERT INTO orders_test.lines(id,ref_offer,ref_item) VALUES(1,1,20),(2,2,20),(3,NULL,20)",
 	} {
 		exec(t, db, q)
@@ -299,19 +316,45 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	names := []string{"lines", "offers", "snapshot"}
+	keys, err := d.UniqueKeys(ctx, db, names)
+	if err != nil || len(keys) != 2 || !reflect.DeepEqual(keys.Columns("lines"), [][]string{{"id"}}) || !reflect.DeepEqual(keys.Columns("offers"), [][]string{{"offer", "item"}}) || names[0] != "lines" {
+		t.Fatal("scoped indexes or INCLUDE columns", keys, err)
+	}
 	deny := false
-	cfg := engine.Config{NumericScalars: true, Discovery: &engine.Discovery{CompositeReads: true, Overrides: []engine.Resource{{Table: "offer_prices", View: &engine.View{Key: "offer"}, Fields: []string{"offer", "price"}}}}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+	cfg := engine.Config{NumericScalars: true, Discovery: &engine.Discovery{CompositeReads: true, Overrides: []engine.Resource{
+		{Table: "offer_prices", View: &engine.View{Key: "offer"}, Fields: []string{"offer", "price"}},
+		{Table: "snapshot", View: &engine.View{Key: "offer"}, Fields: []string{"offer", "price"}},
+	}}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
 		if deny && a.Resource == "Offer" && slices.Contains(a.Filters, "item") {
 			return engine.Grant{}, errors.New("restricted item key")
 		}
 		return engine.Grant{}, nil
 	}}
 	e := setup(t, db, d, &cfg)
+	e = restoredEngine(t, db, d, cfg, e, "offer_prices", "snapshot")
 	counter := &counting{Runner: db}
 	prices := success(t, e.Execute(ctx, `{offerPrices(id:1){price}}`, "", nil))
 	if got, _ := json.Marshal(prices); string(got) != `{"offerPrices":[{"price":4.56}]}` {
 		t.Fatal(string(got))
 	}
+	for _, q := range []string{`{hiddenSnapshot{offer}}`, `{snapshot{label}}`, `mutation{snapshot(id:1,delete:true){offer}}`} {
+		if len(e.Execute(ctx, q, "", nil).Errors) == 0 {
+			t.Fatal(q)
+		}
+	}
+	exec(t, db, "UPDATE stock_test.offers SET price=5.67 WHERE item=20 AND offer=1")
+	const read = `{snapshot(id:1){price} offerPrices(id:1){price}}`
+	for _, expected := range []string{"4.56", "5.67"} {
+		if expected == "5.67" {
+			exec(t, db, "REFRESH MATERIALIZED VIEW stock_test.snapshot")
+		}
+		got, _ := json.Marshal(success(t, e.Execute(ctx, read, "", nil)))
+		if string(got) != `{"offerPrices":[{"price":5.67}],"snapshot":[{"price":`+expected+`}]}` {
+			t.Fatal(string(got))
+		}
+	}
+	exec(t, db, "UPDATE stock_test.offers SET price=4.56 WHERE item=20 AND offer=1")
 	const query = `{lines { id offers { label price } } offers(where:{label:{eq:"second"},price:{gt:2}}){lines{id}}}`
 	data := success(t, e.ExecuteOn(ctx, counter, query, "", nil))
 	b, _ := json.Marshal(data)
@@ -347,4 +390,85 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 	if _, err := postgres.WithSchemas(ctx, db, "orders_test", "stock_test"); err == nil {
 		t.Fatal("ambiguous table accepted")
 	}
+}
+
+func TestCompositeRelations(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		ctx := t.Context()
+		exec(t, db, "CREATE TABLE variants(product_id SMALLINT, code SMALLINT, title VARCHAR(20),PRIMARY KEY(product_id,code))")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE variants") })
+		target := "variants(product_id,code)"
+		if _, ok := d.(sqlite.Dialect); ok {
+			target = "variants"
+		}
+		exec(t, db, "CREATE TABLE purchases(id INTEGER PRIMARY KEY, item SMALLINT, sku SMALLINT, FOREIGN KEY(item,sku) REFERENCES "+target+")")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE purchases") })
+		exec(t, db, "INSERT INTO variants VALUES (1,1,'small'),(1,2,'large'),(2,2,'other')")
+		exec(t, db, "INSERT INTO purchases VALUES (1,1,2),(2,2,2),(3,NULL,2)")
+		cfg := engine.Config{Refresh: 20 * time.Millisecond, Discovery: &engine.Discovery{CompositeReads: true}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }}
+		e := setup(t, db, d, &cfg)
+		e = restoredEngine(t, db, d, cfg, e)
+		const doc = `{purchases{id variants{title}} variants(where:{productId:{eq:1},code:{eq:2}}){title purchases{id}}}`
+		counter := &counting{Runner: db}
+		got := success(t, e.ExecuteOn(ctx, counter, doc, "", nil))
+		b, _ := json.Marshal(got)
+		var title string
+		if err := db.QueryRow("SELECT v.title FROM purchases p JOIN variants v ON v.product_id=p.item AND v.code=p.sku WHERE p.id=1").Scan(&title); err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != fmt.Sprintf(`{"purchases":[{"id":"1","variants":{"title":%q}},{"id":"2","variants":{"title":"other"}},{"id":"3","variants":null}],"variants":[{"purchases":[{"id":"1"}],"title":%q}]}`, title, title) || counter.queries.Load() != 1 {
+			t.Fatalf("%s in %d queries", b, counter.queries.Load())
+		}
+		const lookup = `query($key:VariantsPrimaryKey!){variants(id:$key){title purchases{id}}}`
+		key := map[string]any{"key": map[string]any{"productId": 1, "code": 2}}
+		lookups := &counting{Runner: db}
+		rowsByKey, _ := json.Marshal(success(t, e.ExecuteOn(ctx, lookups, lookup, "", key)))
+		if string(rowsByKey) != fmt.Sprintf(`{"variants":[{"purchases":[{"id":"1"}],"title":%q}]}`, title) || lookups.queries.Load() != 1 {
+			t.Fatal(string(rowsByKey))
+		}
+		for _, invalid := range []string{`{variants(id:1){title}}`, `{variants(id:{productId:1}){title}}`, `{variants(id:{productId:1,code:2},limit:1){title}}`} {
+			if len(e.ExecuteOn(ctx, lookups, invalid, "", nil).Errors) == 0 || lookups.queries.Load() != 1 {
+				t.Fatal(invalid)
+			}
+		}
+		live, stop := context.WithCancel(ctx)
+		defer stop()
+		stream, err := e.Subscribe(live, `subscription($key:VariantsPrimaryKey!){variants(id:$key){title}}`, "", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame(t, stream, `{"variants":[{"title":"large"}]}`)
+		exec(t, db, "UPDATE variants SET title='changed' WHERE product_id=1 AND code=2")
+		frame(t, stream, `{"variants":[{"title":"changed"}]}`)
+		stop()
+		frame(t, stream, "")
+		exec(t, db, "UPDATE variants SET title='large' WHERE product_id=1 AND code=2")
+		var denied bool
+		cfg.Policy = func(_ context.Context, a engine.Access) (engine.Grant, error) {
+			if a.Action == "get" && a.PublicName == "variants" && slices.Equal(a.Filters, []string{"code", "product_id"}) {
+				denied = true
+				return engine.Grant{}, errors.New("denied")
+			}
+			if a.Related {
+				return engine.Grant{Match: map[string]any{"title": title}}, nil
+			}
+			return engine.Grant{Inherit: true}, nil
+		}
+		scoped := setup(t, db, d, &cfg)
+		if len(scoped.ExecuteOn(ctx, lookups, lookup, "", key).Errors) == 0 || !denied || lookups.queries.Load() != 1 {
+			t.Fatal("composite lookup did not check both columns before SQL")
+		}
+		rows, _ := json.Marshal(success(t, scoped.ExecuteOn(ctx, counter, "{purchases{id}}", "", nil)))
+		if string(rows) != `{"purchases":[{"id":"1"}]}` || counter.queries.Load() != 2 {
+			t.Fatalf("composite inheritance %s / %d SQL", rows, counter.queries.Load())
+		}
+		cfg.Discovery.Exclude = []string{"purchases.sku", "variants.code"}
+		e = setup(t, db, d, &cfg)
+		if success(t, e.Execute(ctx, `{__type(name:"VariantsPrimaryKey"){name}}`, "", nil))["__type"] != nil {
+			t.Fatal("partial key exposed")
+		}
+		if len(e.ExecuteOn(ctx, counter, `{purchases{variants{title}}}`, "", nil).Errors) == 0 || counter.queries.Load() != 2 {
+			t.Fatal("partial join exposed")
+		}
+	})
 }

@@ -25,7 +25,11 @@ function update(items: string[]) {
       :aria-label="label(field)"
       :placeholder="tr('输入后按回车添加', 'Press Enter to add')" />
     <small v-if="invalid" role="alert">
-      {{ tr('请输入 32 位整数。', 'Enter a 32-bit integer.') }}
+      {{
+        field.type === '[Float!]'
+          ? tr('请输入数字。', 'Enter a number.')
+          : tr('请输入 32 位整数。', 'Enter a 32-bit integer.')
+      }}
     </small>
   </div>
 </template>

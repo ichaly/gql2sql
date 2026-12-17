@@ -1,0 +1,160 @@
+openapi: 3.0.3
+info: {title: Directus extension registry, version: '2024-01-29'}
+paths:
+  /extensions:
+    get:
+      operationId: listRegistryExtensions
+      summary: 管理员查询公开的 Directus 扩展市场。
+      parameters:
+        - {name: limit, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+        - {name: search, in: query, schema: {type: string}}
+        - {name: type, in: query, schema: {type: string}}
+        - {name: by, in: query, schema: {type: string}}
+        - {name: sort, in: query, schema: {type: string, enum: [popular, recent, downloads]}}
+        - {name: sandbox, in: query, schema: {type: boolean}}
+      responses:
+        '200':
+          description: 扩展列表和匹配总数
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [meta, data]
+                properties:
+                  meta:
+                    type: object
+                    required: [filter_count]
+                    properties:
+                      filter_count: {type: integer}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, type, publisher, total_downloads, sandbox, verified]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        description: {type: string, nullable: true}
+                        total_downloads: {type: integer}
+                        verified: {type: boolean}
+                        type: {type: string}
+                        last_updated: {type: string}
+                        host_version: {type: string}
+                        sandbox: {type: boolean}
+                        license: {type: string, nullable: true}
+                        publisher: {$ref: '#/components/schemas/Publisher'}
+  /extensions/{id}:
+    get:
+      operationId: describeRegistryExtension
+      summary: 管理员查看扩展详情、版本和下载趋势。
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+      responses:
+        '200':
+          description: 扩展详情
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, name, type, verified, total_downloads, versions]
+                    properties:
+                      id: {type: string}
+                      name: {type: string}
+                      type: {type: string}
+                      description: {type: string, nullable: true}
+                      readme: {type: string, nullable: true}
+                      license: {type: string, nullable: true}
+                      verified: {type: boolean}
+                      total_downloads: {type: integer}
+                      downloads:
+                        type: array
+                        nullable: true
+                        items:
+                          type: object
+                          required: [date, count]
+                          properties:
+                            date: {type: string}
+                            count: {type: integer}
+                      versions:
+                        type: array
+                        items: {$ref: '#/components/schemas/Version'}
+  /accounts/{id}:
+    get:
+      operationId: getRegistryAccount
+      summary: 管理员查看公开发布者资料。
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+      responses:
+        '200':
+          description: 发布者资料
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, username, verified]
+                    properties:
+                      id: {type: string}
+                      username: {type: string}
+                      verified: {type: boolean}
+                      github_username: {type: string, nullable: true}
+                      github_avatar_url: {type: string, nullable: true}
+                      github_name: {type: string, nullable: true}
+                      github_company: {type: string, nullable: true}
+                      github_blog: {type: string, nullable: true}
+                      github_location: {type: string, nullable: true}
+                      github_bio: {type: string, nullable: true}
+components:
+  parameters:
+    ID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+  schemas:
+    Publisher:
+      type: object
+      required: [username, verified]
+      properties:
+        id: {type: string}
+        username: {type: string}
+        verified: {type: boolean}
+        github_name: {type: string, nullable: true}
+        github_avatar_url: {type: string, nullable: true}
+    Version:
+      type: object
+      required: [id, version, type, verified, host_version, publish_date, unpacked_size, file_count, publisher, bundled]
+      properties:
+        id: {type: string}
+        version: {type: string}
+        type: {type: string}
+        verified: {type: boolean}
+        host_version: {type: string}
+        publish_date: {type: string}
+        unpacked_size: {type: integer}
+        file_count: {type: integer}
+        url_bugs: {type: string, nullable: true}
+        url_homepage: {type: string, nullable: true}
+        url_repository: {type: string, nullable: true}
+        license: {type: string, nullable: true}
+        publisher: {$ref: '#/components/schemas/Publisher'}
+        bundled:
+          type: array
+          items:
+            type: object
+            required: [name, type]
+            properties:
+              name: {type: string}
+              type: {type: string}
+        maintainers:
+          type: array
+          nullable: true
+          items:
+            type: object
+            required: [accounts_id]
+            properties:
+              accounts_id: {$ref: '#/components/schemas/Publisher'}

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { isImage } from './upload'
+import OriginalFile from './OriginalFile.vue'
 import { onMounted, onUnmounted, ref } from 'vue'
-import { request, watchRows, type Collection, type Row } from './api'
+import { chunkVersion, request, watchRows, type Collection, type Row } from './api'
 import { tr, label, english } from './locale'
 const { id } = defineProps<{ id: string }>()
 const info = ref<Row>(),
@@ -11,6 +11,7 @@ const info = ref<Row>(),
   failed = ref(false),
   busy = ref(false),
   denied = ref(false)
+let shareToken = ''
 const controller = new AbortController()
 let stop: (() => void) | undefined
 function unavailable() {
@@ -47,16 +48,20 @@ async function read() {
       controller.signal,
       '',
     )
-    const { cms } = await request(
-      '{cms{name zh en display fields{name zh en control}}}',
+    if (!token) return unavailable()
+    shareToken = token
+    const { cms, __schema } = await request(
+      '{cms{name key zh en display fields{name zh en control readable}} __schema{queryType{fields{name}}}}',
       {},
       controller.signal,
       token,
     )
     if (cms.length !== 1 || controller.signal.aborted) return unavailable()
     const c: Collection = cms[0]
+    c.fields = c.fields.filter((f) => f.readable && f.control !== 'uploadId')
+    c.chunkVersion = chunkVersion(c.fields, __schema)
     collection.value = c
-    const fields = c.fields.filter((f) => f.control !== 'thumbnail').map((f) => f.name)
+    const fields = c.fields.filter((f) => f.control !== 'file').map((f) => f.name)
     stop = watchRows(
       'subscription SharedItem{rows:' + c.name + '(limit:1){' + fields.join(' ') + '}}',
       {},
@@ -89,23 +94,24 @@ async function read() {
     </p>
     <article v-else-if="record && collection">
       <h1>{{ record[collection.display] }}</h1>
+      <OriginalFile
+        v-if="collection.chunkVersion"
+        :c="collection"
+        :row="record"
+        :token="shareToken" />
       <template v-for="field in collection.fields" :key="field.name">
-        <div v-if="field.name !== collection.display && record[field.name] != null" class="mt-4">
+        <div
+          v-if="
+            field.name !== collection.display &&
+            field.control !== 'fileVersion' &&
+            record[field.name] != null
+          "
+          class="mt-4">
           <h3 class="text-sm text-muted">{{ label(field) }}</h3>
           <img
-            v-if="field.control === 'file' && isImage(record[field.name])"
+            v-if="field.control === 'thumbnail'"
             :src="record[field.name]"
             :alt="record[collection.display]" />
-          <a
-            v-else-if="field.control === 'file'"
-            class="text-primary"
-            :href="record[field.name]"
-            :download="
-              record[collection.fields.find((f) => f.control === 'downloadName')?.name || ''] ||
-              record[collection.display]
-            ">
-            {{ tr('下载文件', 'Download file') }}
-          </a>
           <p v-else class="whitespace-pre-wrap break-words">{{ record[field.name] }}</p>
         </div>
       </template>

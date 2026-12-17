@@ -5,10 +5,26 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+
+	"gitee.com/ichaly/gql2sql/catalog"
 )
 
-// PointBounds verifies the PostGIS type and typmod before publishing the filter.
-func (my Dialect) PointBounds(ctx context.Context, db *sql.DB, table, column string) (func(string, []string) string, error) {
+// PointFilters verifies the PostGIS type and typmod before publishing the filter.
+func (my Dialect) PointFilters(ctx context.Context, db *sql.DB, table, column string) (*catalog.PointFilters, error) {
+	prefix, err := my.geometry(ctx, db, table, column, "Point")
+	if err != nil {
+		return nil, err
+	}
+	return &catalog.PointFilters{Inside: func(col string, bounds []string) string {
+		return prefix + "ST_Contains(" + prefix + "ST_MakeEnvelope(" + strings.Join(bounds, ",") + ",4326)," + col + ")"
+	}, Near: func(col string, args []string) string {
+		geography := "::" + prefix + "geography"
+		point := prefix + "ST_SetSRID(" + prefix + "ST_MakePoint(" + args[0] + "," + args[1] + "),4326)"
+		return prefix + "ST_DWithin(" + col + geography + "," + point + geography + "," + args[2] + ")"
+	}}, nil
+}
+
+func (my Dialect) geometry(ctx context.Context, db *sql.DB, table, column, kind string) (string, error) {
 	lookup, arg := my.lookup(table)
 	var ns string
 	err := db.QueryRowContext(ctx, `SELECT n.nspname FROM pg_attribute a
@@ -16,12 +32,20 @@ func (my Dialect) PointBounds(ctx context.Context, db *sql.DB, table, column str
  JOIN pg_namespace n ON n.oid=t.typnamespace
  JOIN pg_extension e ON e.extnamespace=n.oid AND e.extname='postgis'
  WHERE a.attrelid=`+lookup+` AND a.attname=$2 AND NOT a.attisdropped
- AND t.typname='geometry' AND format_type(t.oid,a.atttypmod)=format_type(t.oid,NULL)||'(Point,4326)'`, arg, column).Scan(&ns)
+ AND t.typname='geometry' AND format_type(t.oid,a.atttypmod)=format_type(t.oid,NULL)||'('||$3::text||',4326)'`, arg, column, kind).Scan(&ns)
 	if err != nil {
-		return nil, fmt.Errorf("%s.%s requires PostGIS geometry(Point,4326): %w", table, column, err)
+		return "", fmt.Errorf("%s.%s requires PostGIS geometry(%s,4326): %w", table, column, kind, err)
 	}
-	prefix := my.Quote(ns) + "."
-	return func(col string, bounds []string) string {
-		return prefix + "ST_Contains(" + prefix + "ST_MakeEnvelope(" + strings.Join(bounds, ",") + ",4326)," + col + ")"
+
+	return my.Quote(ns) + ".", nil
+}
+
+func (my Dialect) PolygonFilter(ctx context.Context, db *sql.DB, table, column string) (catalog.PolygonPredicate, error) {
+	prefix, err := my.geometry(ctx, db, table, column, "Polygon")
+	if err != nil {
+		return nil, err
+	}
+	return func(op, col, param string) string {
+		return prefix + "ST_" + op + "(" + col + "," + prefix + "ST_GeomFromText(" + param + ",4326))"
 	}, nil
 }

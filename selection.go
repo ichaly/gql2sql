@@ -82,8 +82,11 @@ func included(ds []*ast.Directive, vars map[string]any) bool {
 	return true
 }
 
-// Projects reports whether the requested object field is selected after resolving fragments and directives.
-func Projects(info gql.ResolveInfo, name string) bool { return len(selectedFields(info)[name]) != 0 }
+// Projection resolves fragments and directives once for all field checks in a resolver.
+func Projection(info gql.ResolveInfo) func(string) bool {
+	fields := selectedFields(info)
+	return func(name string) bool { return len(fields[name]) != 0 }
+}
 
 // Nested selections are compiled before graphql-go invokes their resolvers.
 // Use their declared input types for the same enum, scalar and list coercion.
@@ -142,11 +145,56 @@ func inputLiteral(v ast.Value, t gql.Input, vars map[string]any) (any, bool) {
 	return nil, false
 }
 
+// GraphQL omits an optional input field when its variable is absent.
+// A requested count check or nested write must never silently disappear.
+func checkRelatedInput(value ast.Value, input any, links bool) error {
+	obj, ok := value.(*ast.ObjectValue)
+	if !ok {
+		return nil
+	}
+	data, _ := input.(map[string]any)
+	for _, field := range obj.Fields {
+		name := field.Name.Value
+		if !links && name != "expectedCount" && name != "related" && name != "changes" {
+			continue
+		}
+		if data[name] == nil {
+			return errors.New(name + " cannot be null or missing")
+		}
+		if err := checkRelatedInput(field.Value, data[name], !links); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Some coercion paths omit null arguments. A requested lookup must never
 // silently become an unbounded read or a predicate-based write.
-func checkID(info gql.ResolveInfo, args map[string]any, write bool) error {
+func checkSelector(info gql.ResolveInfo, args map[string]any, write bool) error {
 	for _, field := range info.FieldASTs {
 		for _, arg := range field.Arguments {
+			if write && args[arg.Name.Value] == nil {
+				switch arg.Name.Value {
+				case "related", "attach", "detach", "returning", "expectedCount":
+					return errors.New(arg.Name.Value + " cannot be null or missing")
+				}
+			}
+			if write && arg.Name.Value == "related" {
+				if err := checkRelatedInput(arg.Value, args["related"], true); err != nil {
+					return err
+				}
+			}
+			if write && args["changes"] != nil {
+				switch arg.Name.Value {
+				case "id":
+					return errors.New("changes already specify primary keys")
+				case "where":
+					if args["where"] == nil {
+						return errors.New("changes where cannot be null or missing")
+					}
+				}
+				continue
+			}
 			if arg.Name.Value != "id" {
 				continue
 			}

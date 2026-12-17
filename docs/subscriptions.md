@@ -10,6 +10,8 @@ subscription Inventory {
 
 将 `Config.Refresh` 设置为至少 10ms 的正间隔后，GraphiQL 的 Subscription 类型会列出可订阅的表及其参数，按主键订阅仍返回列表。例如 `subscription { products(id: 1) { stock } }` 只跟踪一个商品。一个订阅操作选择一个根字段，可在其下选择多个字段和关系。订阅与查询共用字段、参数、行权限及 SQL 编译器。每次刷新执行一次快照查询，首先推送初始结果，之后仅在可见结果改变时推送。轮询之间的中间状态可能合并。
 
+`Subscribe` 返回后，调用方可以复用或修改传入的变量。引擎只保存该操作声明的变量，嵌套列表和输入对象在启动时复制一次。改变筛选、排序或字段条件需要重新订阅。后续每一轮仍由宿主验证身份和权限。条件指令的 `Boolean` 变量只能传布尔值，不能用字符串或数字代替。
+
 GraphiQL 的 HTTP 地址与 WebSocket 地址指向同一 `/graphql` 路径。将客户端的 `subscriptionUrl` 设为对应的 `ws://` 或 `wss://` 地址，子协议为 `graphql-transport-ws`。身份沿用宿主为握手请求建立的 context，同源应用可使用会话 cookie。连接可以同时运行多个有独立 ID 的操作；客户端发送 complete 或断开连接即取消操作。
 
 HTTP 客户端也可用带有 `Accept: text/event-stream` 的 POST，Go 宿主可直接调用 `Subscribe(ctx, document, name, variables)` 并取消 context。默认每实例最多 128 个活动快照订阅。网关按服务组合查询和变更，实时订阅连接所属引擎。[HTTP 示例](http.md)

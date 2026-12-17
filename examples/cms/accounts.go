@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/extensions/textfilter"
 	gql "github.com/gql-go/graphql"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"golang.org/x/crypto/bcrypt"
@@ -26,6 +28,26 @@ func digest[T string | []byte](token T) string {
 var unavailable = errors.New("account unavailable")
 
 func newToken() string { return "gqs." + rand.Text() }
+
+func accountInput(raw, name string) (string, string, error) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	if name = strings.TrimSpace(name); name == "" {
+		name, _, _ = strings.Cut(email, "@")
+	}
+
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Address != email || len(email) > 254 || len(name) > 80 || name == "" {
+		return "", "", unavailable
+	}
+	return email, name, nil
+}
+
+func passwordHash(password string) ([]byte, error) {
+	if len(password) < 12 || len(password) > 72 {
+		return nil, unavailable
+	}
+	return bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+}
 
 func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 	attempts, _ := lru.New[string, *rate.Limiter](1024)
@@ -49,42 +71,28 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 		}
 		cfg.Actions[name] = engine.Action{Resource: "AppAccount", Type: out, Args: params, Run: run}
 	}
-	issue := func(ctx context.Context, r engine.Runner, id, kind string) (string, error) {
+	issue := func(ctx context.Context, r engine.Runner, id string) (string, error) {
 		token := newToken()
-		_, err := r.ExecContext(ctx, "INSERT INTO app_sessions(digest,account_id,kind,expires) VALUES("+strings.Join([]string{b(1), b(2), b(3), b(4)}, ",")+")", digest(token), id, kind, time.Now().Add(12*time.Hour).Unix())
+		_, err := r.ExecContext(ctx, "INSERT INTO app_sessions(digest,account_id,kind,expires) VALUES("+strings.Join([]string{b(1), b(2), b(3), b(4)}, ",")+")", digest(token), id, "session", time.Now().Add(12*time.Hour).Unix())
 		return token, err
 	}
-	register("inviteUser", []string{"email", "name", "role"}, gql.String, func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
-		email := strings.ToLower(strings.TrimSpace(a["email"].(string)))
-		addr, err := mail.ParseAddress(email)
-		name := strings.TrimSpace(a["name"].(string))
-		if err != nil || addr.Address != email || len(email) > 254 || len(name) > 80 || name == "" {
-			return nil, unavailable
-		}
-		id := rand.Text()
-		_, err = r.ExecContext(ctx, "INSERT INTO app_accounts(id,tenant_id,name,email,role) VALUES("+strings.Join([]string{b(1), b(2), b(3), b(4), b(5)}, ",")+")", id, g.Tenant, name, email, a["role"])
-		if err != nil {
-			return nil, err
-		}
-		return issue(ctx, r, id, "invite")
-	})
+	if len(sec.inviteURLs) > 0 {
+		cfg.Actions["inviteUser"] = sec.invitation(d)
+	}
 	setPassword := func(ctx context.Context, r engine.Runner, id, prior, password string, reset bool) (any, error) {
-		if len(password) < 12 || len(password) > 72 {
-			return nil, unavailable
-		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		hash, err := passwordHash(password)
 		if err != nil {
 			return nil, err
 		}
-		predicate := "password_hash IS NULL"
+		predicate := "status='invited' AND password_hash IS NULL"
 		args := []any{string(hash), id}
 		if reset {
-			predicate = "password_hash IS NOT NULL"
+			predicate = "status='active' AND password_hash IS NOT NULL"
 		} else if prior != "" {
-			predicate = "password_hash=" + b(3)
+			predicate = "status='active' AND password_hash=" + b(3)
 			args = append(args, prior)
 		}
-		result, err := r.ExecContext(ctx, "UPDATE app_accounts SET password_hash="+b(1)+" WHERE id="+b(2)+" AND status='active' AND "+predicate, args...)
+		result, err := r.ExecContext(ctx, "UPDATE app_accounts SET status='active',password_hash="+b(1)+" WHERE id="+b(2)+" AND "+predicate, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -94,18 +102,45 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 		if _, err = r.ExecContext(ctx, "DELETE FROM app_sessions WHERE account_id="+b(1), id); err != nil {
 			return nil, err
 		}
-		if reset {
+		if prior == "" {
 			return true, nil
 		}
-		return issue(ctx, r, id, "session")
+		return issue(ctx, r, id)
 	}
-	register("acceptInvite", []string{"code", "password"}, gql.String, func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
-		who, err := lookupSession(ctx, r, d, digest(a["code"].(string)), "invite")
-		if err != nil || who.id == "" {
-			return nil, unavailable
+	for action, kind := range map[string]string{"acceptInvite": "invite", "passwordReset": "reset", "registerUserVerify": "register"} {
+		if kind == "invite" && len(sec.inviteURLs) == 0 || kind == "reset" && sec.smtp == "" || kind == "register" && len(sec.registerURLs) == 0 {
+			continue
 		}
-		return setPassword(ctx, r, who.id, "", a["password"].(string), false)
-	})
+		args := []string{"code"}
+		if kind != "register" {
+			args = append(args, "password")
+		}
+		register(action, args, gql.NewNonNull(gql.Boolean), func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
+			hash := digest(a["code"].(string))
+			id, err := accountID(ctx, r, "SELECT account_id FROM app_sessions WHERE digest="+b(1)+" AND kind="+b(2)+" AND expires>"+b(3), hash, kind, time.Now().Unix())
+			if err != nil || id == "" {
+				return nil, unavailable
+			}
+			result, err := r.ExecContext(ctx, "DELETE FROM app_sessions WHERE digest="+b(1)+" AND kind="+b(2)+" AND expires>"+b(3), hash, kind, time.Now().Unix())
+			if err != nil {
+				return nil, err
+			}
+			if n, err := result.RowsAffected(); err != nil || n != 1 {
+				return nil, unavailable
+			}
+			if kind == "register" {
+				result, err := r.ExecContext(ctx, "UPDATE app_accounts SET status='active' WHERE id="+b(1)+" AND tenant_id='A' AND status='unverified'", id)
+				if err != nil {
+					return nil, err
+				}
+				if n, err := result.RowsAffected(); err != nil || n != 1 {
+					return nil, unavailable
+				}
+				return true, nil
+			}
+			return setPassword(ctx, r, id, "", a["password"].(string), kind == "reset")
+		})
+	}
 	register("refreshSession", nil, gql.String, func(ctx context.Context, r engine.Runner, _ engine.Grant, _ map[string]any) (any, error) {
 		who := ctx.Value(identity{}).(session)
 		result, err := r.ExecContext(ctx, "DELETE FROM app_sessions WHERE digest="+b(1)+" AND account_id="+b(2)+" AND kind='session' AND expires>"+b(3), who.hash, who.id, time.Now().Unix())
@@ -115,7 +150,7 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 		if n, err := result.RowsAffected(); err != nil || n != 1 {
 			return nil, unavailable
 		}
-		return issue(ctx, r, who.id, "session")
+		return issue(ctx, r, who.id)
 	})
 	register("changePassword", []string{"current", "password"}, gql.String, func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
 		who := ctx.Value(identity{}).(session)
@@ -171,8 +206,79 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 				return nil, err
 			}
 		}
-		return issue(ctx, r, id, "session")
+		return issue(ctx, r, id)
 	})
+	if !sec.registration {
+		cfg.Discovery.Exclude = append(cfg.Discovery.Exclude, "app_registration_settings")
+	} else {
+		patterns, _ := lru.New[string, textfilter.Match](4)
+		compile := func(pattern string) (textfilter.Match, error) {
+			if compiled, ok := patterns.Get(pattern); ok {
+				return compiled, nil
+			}
+			compiled, err := textfilter.Compile(pattern)
+			if err == nil {
+				patterns.Add(pattern, compiled)
+			}
+			return compiled, err
+		}
+		keys := []string{"email", "password", "lastName?", "firstName?"}
+		writable := []string{"enabled", "email_filter", "default_role"}
+		if len(sec.registerURLs) > 0 {
+			keys = append(keys, "verificationUrl?")
+			writable = append(writable, "verify_email")
+		}
+		cfg.Discovery.Overrides = append(cfg.Discovery.Overrides, engine.Resource{
+			Table: "app_registration_settings", Operations: []string{"get", "update"}, Fields: append([]string{"id"}, writable...), Writable: writable,
+			TextInputs: map[string]engine.TextInput{
+				"email_filter": {Type: textfilter.Input(), Description: "匹配规范化后的自助注册邮箱。空对象表示不限。", Resolve: func(_ context.Context, _ engine.Runner, pattern string) (string, error) {
+					_, err := compile(pattern)
+					return pattern, err
+				}}},
+		})
+		register("registerUser", keys, gql.NewNonNull(gql.Boolean), func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
+			first, _ := a["firstName"].(string)
+			last, _ := a["lastName"].(string)
+			first, last = strings.TrimSpace(first), strings.TrimSpace(last)
+			email, name, err := accountInput(a["email"].(string), last+" "+first)
+			var link string
+			if err == nil && len(sec.registerURLs) > 0 {
+				link, err = sec.registerURLs.choose(a["verificationUrl"])
+			}
+			if err != nil {
+				return nil, err
+			}
+			rows, err := r.QueryContext(ctx, "SELECT email_filter,default_role,verify_email FROM app_registration_settings WHERE id=1 AND tenant_id='A' AND enabled=1")
+			if err != nil {
+				return nil, unavailable
+			}
+			var pattern string
+			var role *string
+			var verify int
+			ok := rows.Next() && rows.Scan(&pattern, &role, &verify) == nil
+			if rows.Close() != nil || !ok {
+				return nil, unavailable
+			}
+			if verify == 0 {
+				if a["verificationUrl"] != nil {
+					return nil, unavailable
+				}
+				link = ""
+			}
+			allowed, err := compile(pattern)
+			if err != nil || !allowed(email) {
+				return nil, unavailable
+			}
+			if !allow("register:"+email, time.Minute, 2) || !allow("register", time.Second, 10) {
+				return true, nil
+			}
+			hash, err := passwordHash(a["password"].(string))
+			if err != nil {
+				return nil, err
+			}
+			return true, sec.registerAccount(ctx, r, d, registration{email: email, name: name, first: first, last: last, hash: string(hash), link: link, role: role})
+		})
+	}
 	if sec.smtp != "" {
 		register("passwordRequest", []string{"email"}, gql.Boolean, func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
 			email := strings.ToLower(strings.TrimSpace(a["email"].(string)))
@@ -181,21 +287,8 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 			}
 			return true, sec.queueReset(ctx, r, d, email)
 		})
-		register("passwordReset", []string{"code", "password"}, gql.Boolean, func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
-			who, err := lookupSession(ctx, r, d, digest(a["code"].(string)), "reset")
-			if err != nil || who.id == "" {
-				return nil, unavailable
-			}
-			result, err := r.ExecContext(ctx, "DELETE FROM app_sessions WHERE digest="+b(1)+" AND kind='reset'", who.hash)
-			if err != nil {
-				return nil, err
-			}
-			if n, err := result.RowsAffected(); err != nil || n != 1 {
-				return nil, unavailable
-			}
-			return setPassword(ctx, r, who.id, "", a["password"].(string), true)
-		})
 	}
+	registerPreferences(cfg, d, sec.smtp != "")
 	cfg.Queries["twoFactorEnabled"] = engine.Action{Resource: "AppAccount", Type: gql.NewNonNull(gql.Boolean), Run: func(ctx context.Context, _ engine.Runner, _ engine.Grant, _ map[string]any) (any, error) {
 		return ctx.Value(identity{}).(session).factor, nil
 	}}
@@ -242,7 +335,7 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 			if _, err := r.ExecContext(ctx, "DELETE FROM app_sessions WHERE account_id="+b(1), who.id); err != nil {
 				return nil, err
 			}
-			return issue(ctx, r, who.id, "session")
+			return issue(ctx, r, who.id)
 		})
 	}
 	register("logout", nil, gql.Boolean, func(ctx context.Context, r engine.Runner, _ engine.Grant, _ map[string]any) (any, error) {
@@ -251,17 +344,80 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 	})
 }
 
-func lookupSession(ctx context.Context, r engine.Runner, d catalog.Dialect, hash, kind string) (session, error) {
+func lookupSession(ctx context.Context, r engine.Runner, d catalog.Dialect, hash string) (session, error) {
 	b := d.Bind
-	rows, err := r.QueryContext(ctx, "SELECT a.id,a.tenant_id,a.role,(a.otp_secret IS NOT NULL) FROM app_sessions s JOIN app_accounts a ON a.id=s.account_id WHERE s.digest="+b(1)+" AND s.kind="+b(2)+" AND s.expires>"+b(3)+" AND a.status='active'", hash, kind, time.Now().Unix())
-	if err != nil {
-		return session{}, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return session{}, rows.Err()
-	}
-	who := session{hash: hash}
-	err = rows.Scan(&who.id, &who.tenant, &who.role, &who.factor)
+	who, err := account(ctx, r, "JOIN app_sessions s ON a.id=s.account_id", "s.digest="+b(1)+" AND s.kind='session' AND s.expires>"+b(2), hash, time.Now().Unix())
+	who.hash = hash
 	return who, err
+}
+
+// Only store internal routes. Never persist a share token, draft or query string.
+var workspacePage = regexp.MustCompile(`^/(?:~overview|~permissions|[a-zA-Z_][a-zA-Z_0-9]*(?:/[a-zA-Z0-9_-]+)?)$`)
+
+func registerPreferences(cfg *engine.Config, d catalog.Dialect, mail bool) {
+	b := d.Bind
+	language := gql.NewNonNull(gql.NewEnum(gql.EnumConfig{Name: "AccountLanguage", Values: gql.EnumValueConfigMap{
+		"zhCN": {Value: "zh-CN", Description: "简体中文"}, "enUS": {Value: "en-US", Description: "English"},
+	}}))
+	page := gql.NewNonNull(gql.String)
+	fields := gql.Fields{
+		"language": {Type: language}, "lastPage": {Type: page, Description: "上次访问的工作台路径，首次访问为空字符串。"},
+	}
+	if mail {
+		fields["emailNotifications"] = &gql.Field{Type: gql.NewNonNull(gql.Boolean), Description: "是否为新站内通知发送邮件，默认关闭。"}
+	}
+	prefs := gql.NewObject(gql.ObjectConfig{Name: "AccountPreferences", Fields: fields})
+	// Keep preferences out of authentication and subscription ticks.
+	scope := func(n int) string { return " WHERE id=" + b(n) + " AND tenant_id=" + b(n+1) + " AND status='active'" }
+	read := func(ctx context.Context, r engine.Runner, g engine.Grant, _ map[string]any) (any, error) {
+		rows, err := r.QueryContext(ctx, "SELECT ui_language,last_page,email_notifications FROM app_accounts"+scope(1), ctx.Value(identity{}).(session).id, g.Tenant)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			return nil, unavailable
+		}
+		var lang, path string
+		var enabled bool
+		if err = rows.Scan(&lang, &path, &enabled); err != nil {
+			return nil, err
+		}
+		return map[string]any{"language": lang, "lastPage": path, "emailNotifications": enabled}, nil
+	}
+	cfg.Queries["accountPreferences"] = engine.Action{Resource: "AppAccount", Description: "当前邮箱账号的工作台偏好。", Type: gql.NewNonNull(prefs), Run: read}
+	for _, field := range []struct {
+		action, key, column, description string
+		typ                              *gql.NonNull
+	}{
+		{"setAccountLanguage", "language", "ui_language", "设置当前邮箱账号的工作台语言。", language},
+		{"setEmailNotifications", "emailNotifications", "email_notifications", "仅设置当前邮箱账号的通知邮件，不影响站内收件箱。", gql.NewNonNull(gql.Boolean)},
+		{"setLastPage", "lastPage", "last_page", "记录当前邮箱账号的工作台路径，空字符串清除记录。", page},
+	} {
+		if field.key == "emailNotifications" && !mail {
+			continue
+		}
+		update := "UPDATE app_accounts SET " + field.column + "=" + b(1) + scope(2)
+		cfg.Actions[field.action] = engine.Action{Resource: "AppAccount", Description: field.description, Type: field.typ, Args: gql.FieldConfigArgument{field.key: {Type: field.typ}},
+			Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
+				value := a[field.key]
+				if path, ok := value.(string); ok && field.key == "lastPage" && path != "" && (len(path) > 512 || !workspacePage.MatchString(path)) {
+					return nil, unavailable
+				}
+				result, err := r.ExecContext(ctx, update, value, ctx.Value(identity{}).(session).id, g.Tenant)
+				if err != nil {
+					return nil, err
+				}
+				if n, err := result.RowsAffected(); err != nil {
+					return nil, err
+				} else if n == 0 {
+					// MySQL reports zero changed rows for an idempotent write.
+					current, err := read(ctx, r, g, nil)
+					if err != nil || current.(map[string]any)[field.key] != value {
+						return nil, unavailable
+					}
+				}
+				return value, nil
+			}}
+	}
 }

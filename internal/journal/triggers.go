@@ -2,7 +2,7 @@
 package journal
 
 // Rows emits separate triggers because the two databases accept one event per trigger.
-func Rows(quote func(string) string, table, clock, tenant, upsert string) []string {
+func Rows(quote func(string) string, table, clock, tenant, prefix, upsert string) []string {
 	var ddl []string
 	for _, event := range []string{"INSERT", "UPDATE", "DELETE"} {
 		body := "UPDATE " + quote(clock) + " SET version=version+1 WHERE slot='';"
@@ -18,7 +18,7 @@ func Rows(quote func(string) string, table, clock, tenant, upsert string) []stri
 				body += bump("NEW")
 			}
 		}
-		ddl = append(ddl, "CREATE TRIGGER "+quote(clock+"_"+event)+" AFTER "+event+" ON "+quote(table)+" FOR EACH ROW BEGIN "+body+" END")
+		ddl = append(ddl, "CREATE TRIGGER "+quote(prefix+"_"+event)+" AFTER "+event+" ON "+quote(table)+" FOR EACH ROW BEGIN "+body+" END")
 	}
 	return ddl
 }

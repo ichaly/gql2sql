@@ -21,31 +21,42 @@ func (my Dialect) Quote(s string) string {
 }
 func (my Dialect) Bind(int) string { return "?" }
 func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
-	return catalog.Read(ctx, db, `SELECT column_name, CASE WHEN data_type='int' AND column_type LIKE '%unsigned%' THEN 'bigint' ELSE data_type END,is_nullable='NO',column_default IS NOT NULL OR extra LIKE '%auto_increment%',column_key='PRI',generation_expression<>'' OR extra LIKE '%auto_increment%',t.table_type='VIEW'
+	// MySQL reports BOOL and BOOLEAN as signed tinyint(1). Keep other
+	// tinyints numeric, including unsigned flags and counters.
+	return catalog.Read(ctx, db, `SELECT column_name, CASE
+ WHEN column_type='tinyint(1)' THEN 'boolean'
+ WHEN data_type='int' AND column_type LIKE '%unsigned%' THEN 'bigint'
+ ELSE data_type END,is_nullable='NO',column_default IS NOT NULL OR extra LIKE '%auto_increment%',column_key='PRI',generation_expression<>'' OR extra LIKE '%auto_increment%',t.table_type='VIEW'
 FROM information_schema.columns c JOIN information_schema.tables t USING(table_schema,table_name) WHERE c.table_schema=DATABASE() AND c.table_name=? ORDER BY ordinal_position`, table)
 }
 
-func (my Dialect) Triggers(table, clock, tenant string) []string {
-	return journal.Rows(my.Quote, table, clock, tenant, "ON DUPLICATE KEY UPDATE version=version+1")
+func (my Dialect) Triggers(table, clock, tenant, prefix string) []string {
+	return journal.Rows(my.Quote, table, clock, tenant, prefix, "ON DUPLICATE KEY UPDATE version=version+1")
 }
 
-func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, error) {
-	return catalog.ReadRelations(ctx, db, `SELECT min(column_name),referenced_table_name,min(referenced_column_name)
+func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, [][]catalog.Relation, error) {
+	return catalog.ReadRelations(ctx, db, nil, `SELECT constraint_name,column_name,referenced_table_name,referenced_column_name,''
  FROM information_schema.key_column_usage WHERE table_schema=DATABASE() AND table_name=?
- AND referenced_table_schema=table_schema GROUP BY constraint_name,referenced_table_name HAVING count(*)=1`, table)
+ AND referenced_table_schema=table_schema ORDER BY constraint_name,ordinal_position`, table)
 }
 
 func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
 	return catalog.ReadTables(ctx, db, `SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name`)
 }
 
+func (my Dialect) RowEstimates(ctx context.Context, db *sql.DB) (map[string]int64, error) {
+	return catalog.ReadEstimates(ctx, db, `SELECT table_name,table_rows FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE'`)
+}
+
 func (my Dialect) DefaultInsert(table string) string {
 	return "INSERT INTO " + my.Quote(table) + " () VALUES ()"
 }
 
-func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, table string) ([][]string, error) {
-	return catalog.ReadKeys(ctx, db, `SELECT index_name,coalesce(column_name,'') FROM information_schema.statistics
- WHERE table_schema=DATABASE() AND table_name=? AND non_unique=0 ORDER BY index_name,seq_in_index`, table)
+func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, tables []string) (catalog.KeySets, error) {
+	return catalog.ReadKeys(ctx, db, `SELECT table_name,index_name,IF(sub_part IS NULL,coalesce(column_name,''),'') FROM information_schema.statistics
+ WHERE table_schema=DATABASE() AND non_unique=0 AND table_name IN
+ (SELECT n FROM JSON_TABLE(?, '$[*]' COLUMNS (n VARCHAR(64) PATH '$')) AS requested)
+ ORDER BY table_name,index_name,seq_in_index`, tables)
 }
 
 // LockRows supplies the suffix for a transactional membership read.
@@ -78,6 +89,10 @@ func (my Dialect) JSONRow(values []string) string {
 	return "JSON_ARRAY(" + strings.Join(values, ",") + ")"
 }
 func (my Dialect) JSONValue(expr string) string { return "CAST(" + expr + " AS JSON)" }
+
+// OFFSET requires LIMIT even when the caller requests all remaining rows.
+func (my Dialect) OffsetOnlyLimit() string { return " LIMIT 18446744073709551615" }
+
 func (my Dialect) JSONList(page string) string {
 	// Plain JSON_ARRAYAGG does not guarantee element order.
 	return "COALESCE((SELECT JSON_ARRAYAGG(CAST(_value AS JSON)) OVER (ORDER BY _key ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM (" + page + ") _page LIMIT 1),JSON_ARRAY())"
@@ -111,23 +126,42 @@ func (my Dialect) DecodeDate(kind string, v, probe any) any {
 
 // INSERT IGNORE would suppress unrelated constraints. ON DUPLICATE KEY
 // UPDATE could fire update triggers or affect a different unique index.
-func (my Dialect) ConflictGet(table, _ string) (string, func(error) bool) {
+func (my Dialect) ConflictGet(table string, key catalog.UniqueKey) (string, func(error) bool) {
+	index := key.Name
+	if index == "" {
+		index = "PRIMARY"
+	}
+	suffix := "'" + table + "." + index + "'"
 	return "", func(err error) bool {
 		duplicate, ok := errors.AsType[*driver.MySQLError](err)
-		return ok && duplicate.Number == 1062 && (strings.HasSuffix(duplicate.Message, "'"+table+".PRIMARY'") || strings.HasSuffix(duplicate.Message, "'PRIMARY'"))
+		return ok && duplicate.Number == 1062 && (strings.HasSuffix(duplicate.Message, suffix) || index == "PRIMARY" && strings.HasSuffix(duplicate.Message, "'PRIMARY'"))
 	}
 }
 
 func (my Dialect) JSONHas(column, key string) string {
 	return "COALESCE(JSON_CONTAINS_PATH(" + column + ",'one','$." + key + "'),0)=1"
 }
-func (my Dialect) JSONMember(column, key string, integer bool) string {
+
+// MySQL 8.4 cannot infer a primary key range from tuple IN when
+// another tuple component is a JSON extraction expression.
+func (my Dialect) NeedsJSONKeyRange() bool { return true }
+
+func (my Dialect) JSONMember(column, key, kind string) string {
 	v := "JSON_EXTRACT(" + column + ",'$." + key + "')"
-	if !integer {
+	if kind == "boolean" {
+		return "CASE WHEN JSON_TYPE(" + v + ")='BOOLEAN' THEN JSON_UNQUOTE(" + v + ")='true' END"
+	}
+	if kind == "double" {
+		return "CASE WHEN JSON_TYPE(" + v + ") IN ('INTEGER','DOUBLE','DECIMAL') THEN CAST(" + v + " AS DOUBLE) END"
+	}
+	if kind == "text" {
 		return "CASE WHEN JSON_TYPE(" + v + ")='STRING' THEN JSON_UNQUOTE(" + v + ") END"
 	}
 	n := "CAST(" + v + " AS DOUBLE)"
 	return "CASE WHEN JSON_TYPE(" + v + ") IN ('INTEGER','DOUBLE','DECIMAL') THEN CASE WHEN " + n + " BETWEEN -2147483648 AND 2147483647 AND FLOOR(" + n + ")=" + n + " THEN CAST(" + n + " AS SIGNED) END END"
+}
+func (my Dialect) JSONRemove(def catalog.Column, column string, keys []string) string {
+	return "JSON_REMOVE(" + column + ",'$." + strings.Join(keys, "','$.") + "')"
 }
 func (my Dialect) JSONMerge(def catalog.Column, column string, keys, values []string) string {
 	for i, k := range keys {
@@ -140,4 +174,56 @@ func (my Dialect) ArrayStorage(kind string) bool { return kind == "json" }
 func (my Dialect) ArrayOverlap(column, param string) string {
 	return "JSON_OVERLAPS(" + column + ",CAST(" + param + " AS JSON))"
 }
+func (my Dialect) ArrayContains(column, param string, inverse bool) string {
+	param = "CAST(" + param + " AS JSON)"
+	if inverse {
+		column, param = param, column
+	}
+	return "JSON_CONTAINS(" + column + "," + param + ")"
+}
+func (my Dialect) OrderNulls(expr, dir string, first bool) string {
+	nullOrder := "ASC"
+	if first {
+		nullOrder = "DESC"
+	}
+	return "(" + expr + " IS NULL) " + nullOrder + "," + expr + " " + dir
+}
+func (my Dialect) Regexp(column, param string, fold bool) string {
+	mode := "c"
+	if fold {
+		mode = "i"
+	}
+	return "REGEXP_LIKE(" + column + "," + param + ",'" + mode + "')"
+}
 func (my Dialect) ArrayMember(column, key string) string { return key + " MEMBER OF (" + column + ")" }
+
+func (my Dialect) TimeBucket(column catalog.Column, expr string, unit catalog.CalendarUnit, offset string) string {
+	if offset != "" {
+		expr = "TIMESTAMPADD(SECOND," + offset + "," + expr + ")"
+	}
+	switch unit {
+	case catalog.Week:
+		expr = "DATE_SUB(" + expr + ",INTERVAL WEEKDAY(" + expr + ") DAY)"
+	case catalog.Quarter:
+		return "CONCAT(DATE_FORMAT(" + expr + ",'%Y-Q'),QUARTER(" + expr + "))"
+	case catalog.Minute:
+		return "DATE_FORMAT(" + expr + ",'%Y-%m-%dT%H:%i')"
+	}
+	return "DATE_FORMAT(" + expr + ",'" + unit.Pattern() + "')"
+}
+
+func (my Dialect) JSONRows(column string, text bool) (string, string) {
+	array := "IF(JSON_TYPE(" + column + ")='ARRAY'," + column + ",JSON_ARRAY())"
+	if text {
+		array = "IF(JSON_VALID(" + column + ")," + array + ",JSON_ARRAY())"
+	}
+	return "JSON_TABLE(" + array + ",'$[*]' COLUMNS(_position FOR ORDINALITY,_item JSON PATH '$')) AS _entries", "JSON_TYPE(_item)='OBJECT'"
+}
+
+func (my Dialect) CatalogID() string { return "mysql" }
+
+func (my Dialect) CursorDate(expr string) string { return "CAST(" + expr + " AS CHAR)" }
+
+func (my Dialect) Statistic(function, operand string) (string, int) {
+	return function + "(" + operand + ")", 1
+}

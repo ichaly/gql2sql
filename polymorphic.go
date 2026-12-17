@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"gitee.com/ichaly/gql2sql/catalog"
 	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
 )
@@ -49,7 +50,7 @@ func (my *tableSchema) linkUnions(tables map[string]*tableSchema) error {
 	my.unions = make(map[string]unionField, len(m.Polymorphic))
 	for name, spec := range m.Polymorphic {
 		id, kind := spec.ID, spec.Kind
-		if !my.available(name) {
+		if !my.available(name) || name == "and" || name == "or" || name == "not" || name == "compare" || m.spatial(name) {
 			return fmt.Errorf("invalid or conflicting union field %s.%s", m.Table, name)
 		}
 		if id == kind || !identifier.MatchString(id) || !identifier.MatchString(kind) || m.types[kind] != gql.String || unionKeyType(m.columns[kind].Type) != "text" || m.types[id] == nil || len(spec.Targets) == 0 || slices.Contains(m.Writable, id) || slices.Contains(m.Writable, kind) {
@@ -79,19 +80,41 @@ func (my *tableSchema) linkUnions(tables map[string]*tableSchema) error {
 	return nil
 }
 
-// CASE prevents evaluation of unrelated target subqueries. Each branch goes
-// through the usual field selection, row policy, nested SQL and loader paths.
-func (my *tableCompiler) selectUnion(u unionField, name, alias string, p gql.ResolveParams, depth int, add func(querySlot, string, bool)) error {
-	my.branches += len(u.branches)
+// Filter by the target's public name. Only the server knows its stored tag.
+func (my unionField) filterBranch(name string, parent map[string]bool) (tableRelation, string) {
+	for _, b := range my.branches {
+		if b.target.model.PublicName == name {
+			parent[my.kind] = true
+			return tableRelation{target: b.target, keys: []joinKey{{my.id, b.target.model.key}}}, b.tag
+		}
+	}
+	return tableRelation{}, ""
+}
+
+func (my *tableCompiler) discriminator(alias, kind string) string {
+	return my.dialect.(catalog.NestedSQL).Discriminator(alias + "." + my.dialect.Quote(kind))
+}
+
+func (my *tableCompiler) countBranches(n int) error {
+	my.branches += n
 	if my.branches > 128 {
 		return errors.New("too many polymorphic branches")
 	}
-	kind := my.json.Discriminator(alias + "." + my.dialect.Quote(u.kind))
+	return nil
+}
+
+// CASE prevents evaluation of unrelated target subqueries. Each branch goes
+// through the usual field selection, row policy, nested SQL and loader paths.
+func (my *tableCompiler) selectUnion(u unionField, name, alias string, p gql.ResolveParams, depth int, add func(querySlot, string, bool)) error {
+	if err := my.countBranches(len(u.branches)); err != nil {
+		return err
+	}
+	kind := my.discriminator(alias, u.kind)
 	p.Info.ReturnType = u.typ
 	for _, b := range u.branches {
 		dest := b.target.model
 		test := kind + "=" + my.bind(b.tag)
-		child, err := my.selectRows(b.target, p, map[string]any{"limit": 1}, depth+1, func(child string, filters map[string]bool) (string, error) {
+		child, err := my.selectRows(b.target, p, map[string]any{"limit": 1}, depth+1, "", func(child string, filters map[string]bool, _ *cursorGrants) (string, error) {
 			filters[dest.key] = true
 			return child + "." + my.dialect.Quote(dest.key) + "=" + alias + "." + my.dialect.Quote(u.id), nil
 		})

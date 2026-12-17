@@ -29,9 +29,13 @@ type sample struct {
 
 func (my sample) location() string { return fmt.Sprintf("%s:%d", my.path, my.line) }
 
+type bulkRejection struct{ name, query, data string }
+
 type inventory struct {
-	samples   []sample
-	functions []string
+	contracts      map[string]string
+	bulkRejections []bulkRejection
+	samples        []sample
+	functions      []string
 }
 
 var operationStart = regexp.MustCompile(`^(?:(?:query|mutation|subscription|fragment)\b[^{;]*\{|\{\s*(?:[A-Za-z_][A-Za-z_0-9]*|\.\.\.))`)
@@ -115,6 +119,32 @@ func scanGo(path string, data []byte, out *inventory) error {
 		calls := 0
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
 			switch n := node.(type) {
+			case *ast.CompositeLit:
+				// Keep all variable sets for the same document without changing
+				// the corpus's per-document inventory or upstream assertion counts.
+				if name == "TestBulkUpdateRejectsUnmatchableRows" && n.Type == nil {
+					var tc bulkRejection
+					for _, item := range n.Elts {
+						pair, ok := item.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						key, ok := pair.Key.(*ast.Ident)
+						if !ok {
+							continue
+						}
+						value, _ := expressionString(pair.Value, bindings, 0)
+						switch key.Name {
+						case "name":
+							tc.name = value
+						case "gql":
+							tc.query = value
+						case "data":
+							tc.data = value
+						}
+					}
+					out.bulkRejections = append(out.bulkRejections, tc)
+				}
 			case *ast.AssignStmt:
 				if len(n.Lhs) == len(n.Rhs) {
 					for i, lhs := range n.Lhs {

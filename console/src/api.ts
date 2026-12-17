@@ -4,6 +4,7 @@ export const moduleName = import.meta.env.DEV
 const endpoint = new URL('../graphql', document.baseURI)
 export type Column = { name: string; comment: string; type: string; primary: boolean; required: boolean }
 export type Table = {
+  estimatedRows: string | null
   viewKey: string | null
   comment: string
   name: string
@@ -18,7 +19,7 @@ export type Join = { name: string; column: string; table: string }
 export type Ref = { name: string; column: string }
 export type End = { table: string; column: string; field?: string }
 export type Many = { table: string; from: End; to: End; set?: string; tenant?: string }
-export type Lists = 'fields' | 'writable' | 'groups' | 'sums' | 'operations' | 'loaders'
+export type Lists = 'fields' | 'conditional' | 'search' | 'writable' | 'groups' | 'sums' | 'operations' | 'loaders'
 export type Resource = {
   table: string
   name?: string
@@ -35,6 +36,7 @@ export type Bindings = {
   services: string[]
 }
 export type Config = {
+  readOnly?: boolean
   tables?: string[]
   errorSink?: string
   gateway?: { services?: string[]; relations?: { from: string; to: string }[] }
@@ -48,12 +50,19 @@ export type Config = {
   documents?: string[] | null
 }
 export type State = {
+  hostReadOnly: boolean
   locked: string[] | null
   bindings: Bindings
   resources: { table: string; name: string; tenant: string; fields: string[]; output: string[] }[]
   revision: string
   publishedRevision: string
   loadedRevision: string
+  loadedSources: string[]
+  loadedDocuments: {
+    sourceHash: string
+    operations: { name: string; operation: string; variables: string[] }[]
+    fragments: { name: string; typeCondition: string }[]
+  }[]
   document: string
   kind: string
   publishedDocument: string
@@ -75,6 +84,8 @@ export async function request<T>(query: string, variables: Record<string, unknow
   })
   if (!response.ok) throw new Error('请求失败（' + response.status + '）')
   const { data, errors } = await response.json()
+  if (errors?.[0]?.message === 'configuration preview expired or changed')
+    throw new Error('预览已过期或配置已变化，请取消后重新预览。')
   if (errors?.length)
     throw new Error(
       errors[0].extensions?.code === 'CONFIG_CONFLICT'
@@ -83,24 +94,41 @@ export async function request<T>(query: string, variables: Record<string, unknow
     )
   return data
 }
+const signatures = 'sourceHash operations{name operation variables} fragments{name typeCondition}'
+export type Diff = {
+  previewId: string
+  expiresAt: string
+  catalogRevision: string
+  added: string[] | null
+  removed: string[] | null
+  addedDocuments: State['loadedDocuments']
+  removedDocuments: State['loadedDocuments']
+}
 export const stateFields =
-  'revision publishedRevision loadedRevision document kind publishedDocument locked resources{table name tenant fields output} bindings{policies caches errors actions services}'
+  'revision publishedRevision loadedRevision loadedSources loadedDocuments{' + signatures + '} document kind publishedDocument hostReadOnly locked resources{table name tenant fields output} bindings{policies caches errors actions services}'
 export const versionFields = 'revision kind actor createdAt sourceRevision document'
 export const load = () =>
   request<{ engineConfig: State; engineCatalog: Table[] }>(
     'query($m:String!){engineConfig(module:$m){' +
       stateFields +
-      '} engineCatalog(module:$m){name comment viewKey locked lockedFields columns{name comment type primary required} foreignKeys{column table target} loaders uniqueKeys}}',
+      '} engineCatalog(module:$m){name comment estimatedRows viewKey locked lockedFields columns{name comment type primary required} foreignKeys{column table target} loaders uniqueKeys}}',
     { m: moduleName },
   )
+export type ConfigEvent = {
+  operation: 'saveEngineConfigDraft' | 'publishEngineConfig' | 'restoreEngineConfig' | 'previewEngineConfig'
+  createdAt: string
+  revision: string | null
+  changeCount: number
+  errorCount: number
+}
 export const history = (after?: string) =>
-  request<{ engineConfigHistory: Version[] }>(
-    'query($m:String!,$after:ID){engineConfigHistory(module:$m,first:20,after:$after){revision kind actor createdAt sourceRevision}}',
+  request<{ engineConfigHistory: Version[]; engineConfigEvents: ConfigEvent[] }>(
+    'query($m:String!,$after:ID){engineConfigHistory(module:$m,first:20,after:$after){revision kind actor createdAt sourceRevision} engineConfigEvents(module:$m,first:20){operation revision createdAt changeCount errorCount}}',
     { m: moduleName, after },
   )
 export const preview = (document: Config) =>
-  request<{ previewEngineConfig: { added: string[] | null; removed: string[] | null } }>(
-    'query($input:EngineAdminPreviewInput!){previewEngineConfig(input:$input){added removed}}',
+  request<{ previewEngineConfig: Diff }>(
+    `query($input:EngineAdminPreviewInput!){previewEngineConfig(input:$input){previewId expiresAt catalogRevision added removed addedDocuments{${signatures}} removedDocuments{${signatures}}}}`,
     { input: { module: moduleName, document } },
   )
 export function mutate(

@@ -9,15 +9,22 @@ import (
 	"slices"
 
 	"gitee.com/ichaly/gql2sql/catalog"
+	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
 )
 
-// TableFunction registers a trusted, read-only function returning the resource's
-// row type. Filters declares every column used internally to select rows.
+// TableFunction registers a trusted, read-only function in the resource's
+// schema. Filters lists the source columns used to select rows.
 type TableFunction struct {
 	Name, Description string
 	Args              []FunctionArgument
 	Filters           []string
+	// For a distinct result shape, Fields is the public allowlist and Key
+	// optionally identifies a unique, non-null column for cursor pagination.
+	Fields []string
+	Key    string
+	// JSONKeys registers typed members of independently declared result columns.
+	JSONKeys map[string]map[string]JSONKey
 }
 
 // FunctionArgument is required. Position matches the database signature.
@@ -33,7 +40,7 @@ type functionSource struct {
 	call    func([]string) string
 }
 
-func (my *tableSchema) functionRoot(ctx context.Context, db *sql.DB, d catalog.Dialect, name string, f TableFunction) (*tableSchema, error) {
+func (my *tableSchema) functionRoot(ctx context.Context, db *sql.DB, d catalog.Dialect, name string, f TableFunction, build func(*model, map[string]string) (*tableSchema, error)) (*tableSchema, error) {
 	dialect, ok := d.(catalog.TableFunctions)
 	if !ok || !my.model.allows("list") || !publicField(name) || !identifier.MatchString(f.Name) || f.Description == "" || f.Filters == nil {
 		return nil, fmt.Errorf("invalid or unsupported table function %q", name)
@@ -43,16 +50,10 @@ func (my *tableSchema) functionRoot(ctx context.Context, db *sql.DB, d catalog.D
 			return nil, fmt.Errorf("%s: unknown filter column %q", name, col)
 		}
 	}
-	root := *my
-	root.args = maps.Clone(my.args)
-	delete(root.args, "id")
 	types := make([]string, len(f.Args))
 	for i, a := range f.Args {
-		if !publicField(a.Name) || slices.Contains([]string{"id", "direction", "search", "after", "distinct"}, a.Name) || root.args[a.Name] != nil || a.Description == "" {
-			return nil, fmt.Errorf("%s: invalid argument %q", name, a.Name)
-		}
 		switch a.Type {
-		case gql.Int, gql.Float, gql.Boolean, gql.String:
+		case gql.ID, gql.Int, gql.Float, gql.Boolean, gql.String:
 			types[i] = a.Type.Name()
 		default:
 			if obj, ok := a.Type.(*gql.InputObject); !ok || obj == nil {
@@ -60,14 +61,65 @@ func (my *tableSchema) functionRoot(ctx context.Context, db *sql.DB, d catalog.D
 			}
 			types[i] = "Object"
 		}
-		root.args[a.Name] = inputArg(required(a.Type), a.Description)
 	}
-	call, err := dialect.TableFunction(ctx, db, my.model.Table, f.Name, types)
+	source, err := dialect.TableFunction(ctx, db, my.model.Table, f.Name, types)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	root.function = &functionSource{name, slices.Clone(f.Args), slices.Clone(f.Filters), call}
+	root := *my
+	if source.Columns != nil {
+		projected, err := my.functionResult(name, f, source.Columns)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		t, err := build(projected, nil)
+		if err != nil {
+			return nil, err
+		}
+		root = *t
+	} else {
+		if f.Fields != nil || f.Key != "" || f.JSONKeys != nil {
+			return nil, fmt.Errorf("%s: table rows use the registered resource fields", name)
+		}
+		root.args = maps.Clone(my.args)
+	}
+	delete(root.args, "id")
+	for _, a := range f.Args {
+		if !publicField(a.Name) || slices.Contains([]string{"id", "direction", "search", "after", "before", "distinct", "bucket", "timeZone", "follow", "unrestricted"}, a.Name) || root.args[a.Name] != nil || a.Description == "" {
+			return nil, fmt.Errorf("%s: invalid argument %q", name, a.Name)
+		}
+		root.args[a.Name] = inputArg(required(a.Type), a.Description)
+	}
+	root.function = &functionSource{name, slices.Clone(f.Args), slices.Clone(f.Filters), source.Call}
 	return &root, nil
+}
+
+func (my *tableSchema) functionResult(name string, f TableFunction, cols []catalog.Column) (*model, error) {
+	base := my.model
+	r := Resource{Name: base.Name, Table: base.Table, PublicName: name, Fields: f.Fields, JSONKeys: f.JSONKeys, View: &View{Key: f.Key}, Tenant: base.Tenant, PartitionKey: base.PartitionKey}
+	for _, op := range []string{"list", "stats", "count"} {
+		if base.allows(op) {
+			r.Operations = append(r.Operations, op)
+		}
+	}
+	for _, field := range f.Fields {
+		if base.columns[field].Name != "" && (base.types[field] == nil || base.TextInputs[field].Key != nil) {
+			return nil, fmt.Errorf("unavailable source column %s", field)
+		}
+	}
+	if err := r.checkView(cols); err != nil {
+		return nil, err
+	}
+	if err := infer(&r, cols, nil); err != nil {
+		return nil, err
+	}
+	m, err := describe(cols, r, base.analytics, false)
+	if err != nil {
+		return nil, err
+	}
+	m.typeName = strcase.ToPascal(name)
+	m.implicitPartition = m.implicitPartition || base.implicitPartition
+	return m, nil
 }
 
 func (my *functionSource) values(args map[string]any) ([]any, error) {
