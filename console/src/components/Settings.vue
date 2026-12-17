@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import FieldHelp from './FieldHelp.vue'
 import SelectionTags from './SelectionTags.vue'
 import RemoveAction from './RemoveAction.vue'
 import type { tableScope } from '../tableScope'
@@ -15,6 +16,32 @@ const props = defineProps<{
   scope: ReturnType<typeof tableScope>
 }>()
 const emit = defineEmits<{ patch: [value: Partial<Config>]; replace: [value: Config] }>()
+const bindingFields = [
+  {
+    key: 'policy',
+    options: 'policies',
+    label: '权限策略',
+    usage:
+      '在后端基础权限上增加访问限制。例如，销售人员只能查看自己负责的订单。选「默认」时只沿用基础策略。',
+    empty: '后端尚未注册额外策略，基础权限仍然生效。',
+  },
+  {
+    key: 'cache',
+    options: 'caches',
+    label: '缓存修订源',
+    usage:
+      '选择提供数据版本号的服务。比如商品价格更新后，版本号随之改变，引擎就不会复用旧的查询结果。',
+    empty: '后端尚未注册可选修订源。默认沿用后端配置，未配置时不缓存 SQL 查询结果。',
+  },
+  {
+    key: 'errorSink',
+    options: 'errors',
+    label: '错误接收器',
+    usage:
+      '选择由哪个服务接收数据库或外部服务的错误详情，例如把查询失败的原因发送到日志系统。详情不会直接返回给客户端。',
+    empty: '后端尚未注册可选接收器，默认沿用后端的错误处理方式。',
+  },
+] as const
 const tableLabel = computed(() => (props.scope.specified ? '表清单' : '排除表清单'))
 const gateway = computed(() => props.doc.gateway ?? { services: [], relations: [] })
 const from = ref(''),
@@ -75,18 +102,25 @@ function link() {
 </script>
 <template>
   <section class="panel">
-    <h2>
-      <UIcon name="i-lucide-sliders-horizontal" />
-      模块配置
-    </h2>
-    <UCheckbox
-      label="数据源只读"
-      :description="
-        hostReadOnly ? '宿主已锁定只读。' : '停用本数据源的业务写入，保留读取、订阅和配置管理。'
-      "
-      :model-value="hostReadOnly || !!doc.readOnly"
-      :disabled="hostReadOnly"
-      @update:model-value="emit('patch', { readOnly: $event === true || undefined })" />
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <h2>
+        <UIcon name="i-lucide-sliders-horizontal" />
+        模块配置
+      </h2>
+      <div class="ms-auto flex items-center gap-3">
+        <FieldHelp
+          class="min-h-8"
+          label="数据源只读"
+          usage="开启并发布后，所有用户都无法通过此数据源新增、修改或删除业务数据，也无法执行业务动作。"
+          note="查询、订阅和配置管理仍可使用。" />
+        <span v-if="hostReadOnly" class="text-xs text-muted">宿主已锁定</span>
+        <USwitch
+          aria-label="数据源只读"
+          :model-value="hostReadOnly || !!doc.readOnly"
+          :disabled="hostReadOnly"
+          @update:model-value="emit('patch', { readOnly: $event || undefined })" />
+      </div>
+    </div>
     <div class="form-grid module-grid">
       <label>
         表发现模式
@@ -99,52 +133,7 @@ function link() {
           ]"
           @update:model-value="emit('patch', scope.switchMode($event === 'select'))" />
       </label>
-      <label>
-        订阅刷新间隔（毫秒）
-        <UInput
-          type="number"
-          min="0"
-          :model-value="doc.refreshMs"
-          placeholder="继承"
-          @change="
-            emit('patch', {
-              refreshMs:
-                ($event.target as HTMLInputElement).value === ''
-                  ? undefined
-                  : Number(($event.target as HTMLInputElement).value),
-            })
-          " />
-      </label>
-      <label
-        v-for="b in [
-          ['policy', '权限策略', 'policies'],
-          ['cache', '缓存修订源', 'caches'],
-          ['errorSink', '错误接收器', 'errors'],
-        ] as const"
-        :key="b[0]">
-        {{ b[1] }}
-        <USelect
-          :aria-label="b[1]"
-          :model-value="doc[b[0]] || 0"
-          :items="[
-            { label: '继承', value: 0 },
-            ...(bindings[b[2]] ?? []).map((v) => ({ label: v, value: v })),
-          ]"
-          @update:model-value="
-            emit('patch', { [b[0]]: typeof $event === 'string' ? $event : '' })
-          " />
-      </label>
-      <label>
-        业务动作绑定
-        <USelectMenu
-          multiple
-          aria-label="业务动作绑定"
-          :placeholder="bindings.actions?.length ? '选择业务动作' : '暂无可用动作'"
-          :model-value="doc.actions ?? []"
-          :items="bindings.actions ?? []"
-          @update:model-value="emit('patch', { actions: $event })" />
-      </label>
-      <label class="wide">
+      <label class="expanded">
         {{ tableLabel }}
         <USelectMenu
           multiple
@@ -158,22 +147,72 @@ function link() {
           </template>
         </USelectMenu>
       </label>
+      <div v-for="b in bindingFields" :key="b.key" class="help-field">
+        <FieldHelp
+          :label="b.label"
+          :usage="b.usage"
+          :note="
+            bindings[b.options]?.length ? '选择后发布生效，选「默认」可恢复后端配置。' : b.empty
+          " />
+        <USelect
+          :aria-label="b.label"
+          :disabled="!bindings[b.options]?.length && !doc[b.key]"
+          :model-value="doc[b.key] || 0"
+          :items="[
+            { label: '默认', value: 0 },
+            ...(bindings[b.options] ?? []).map((v) => ({ label: v, value: v })),
+          ]"
+          @update:model-value="
+            emit('patch', { [b.key]: typeof $event === 'string' ? $event : '' })
+          " />
+      </div>
+      <div class="help-field">
+        <label for="refresh-ms" class="font-medium">订阅刷新间隔（毫秒）</label>
+        <UInputNumber
+          id="refresh-ms"
+          :min="0"
+          :max="86400000"
+          :format-options="{ useGrouping: false }"
+          disable-wheel-change
+          :model-value="doc.refreshMs ?? null"
+          placeholder="默认"
+          @update:model-value="emit('patch', { refreshMs: $event ?? undefined })" />
+      </div>
+      <div class="expanded help-field">
+        <FieldHelp
+          label="业务动作绑定"
+          usage="勾选要通过 GraphQL 提供的自定义操作，例如取消订单或审批退款。可以多选，发布后生效。"
+          :note="
+            bindings.actions?.length
+              ? '取消勾选可移除对应绑定。数据源只读时不能执行业务动作。'
+              : '后端尚未注册可绑定的动作。需要先在后端实现并注册，再回到这里选择。'
+          " />
+        <USelectMenu
+          multiple
+          aria-label="业务动作绑定"
+          :disabled="!bindings.actions?.length && !doc.actions?.length"
+          :placeholder="bindings.actions?.length ? '选择业务动作' : '暂无可用动作'"
+          :model-value="doc.actions ?? []"
+          :items="bindings.actions ?? []"
+          @update:model-value="emit('patch', { actions: $event })" />
+      </div>
     </div>
   </section>
   <section class="panel secondary">
     <h2>
       <UIcon name="i-lucide-file-code-2" />
-      GraphQL 文档
+      GraphQL 操作白名单
     </h2>
+    <p>粘贴客户端发送的 GraphQL 原文。白名单生效后，只有列入清单的业务查询、写入和订阅才能执行。</p>
     <details v-if="loadedDocuments.length" class="mb-4">
-      <summary class="cursor-pointer">当前生效的文档 · {{ loadedDocuments.length }}</summary>
+      <summary class="cursor-pointer">当前生效的白名单 · {{ loadedDocuments.length }}</summary>
       <DocumentSignatures :documents="loadedDocuments" />
     </details>
     <div class="entry removable" v-for="(d, i) in doc.documents">
       <code>{{ d }}</code>
       <RemoveAction
-        subject="文档"
-        :label="'GraphQL 文档 ' + (i + 1)"
+        subject="白名单条目"
+        :label="'白名单第 ' + (i + 1) + ' 条操作'"
         @confirm="emit('patch', { documents: doc.documents?.filter((_, j) => i !== j) })" />
     </div>
     <form class="mt-4" @submit.prevent="addDocument">
@@ -183,15 +222,15 @@ function link() {
         :rows="3"
         v-model="clientDoc"
         required
-        placeholder="query { … }"
-        aria-label="注册文档" />
+        placeholder="query GetProducts { products { id name } }"
+        aria-label="GraphQL 操作原文" />
       <div class="action-bar mt-4">
         <UButton
           variant="outline"
           color="neutral"
           type="submit"
           icon="i-lucide-plus"
-          label="添加文档" />
+          label="加入白名单" />
       </div>
     </form>
   </section>
@@ -292,6 +331,14 @@ function link() {
 @container (min-width: 56rem) {
   .module-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .module-grid .expanded {
+    grid-column: span 2;
+  }
+}
+@container (600px < width < 56rem) {
+  .module-grid .expanded:last-child {
+    grid-column: 1 / -1;
   }
 }
 </style>

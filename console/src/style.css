@@ -308,7 +308,8 @@ footer > span,
   gap: 16px 24px;
   margin-top: 16px;
 }
-.form-grid > label {
+.form-grid > label,
+.form-grid > .help-field {
   font-weight: 500;
   display: grid;
   min-width: 0;

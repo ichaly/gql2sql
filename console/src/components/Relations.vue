@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import FieldHelp from './FieldHelp.vue'
 import RemoveAction from './RemoveAction.vue'
 import type { Table, Resource, Many, Config } from '../api'
 const props = defineProps<{
@@ -9,7 +10,27 @@ const props = defineProps<{
   resource: Resource | undefined
 }>()
 const emit = defineEmits<{ resource: [value: Partial<Resource>]; many: [value: Many[]] }>()
-const mode = ref('对象关联'),
+const modes = {
+  对象关联: {
+    usage: '用当前表的一列关联另一张表的主键，适合没有物理外键的情况。',
+    example: '商品关联分类时，目标表选 categories，来源列选 category_id，公开字段名填 category。',
+  },
+  多对多: {
+    usage: '通过中间表关联两张表，一条记录可对应多条目标记录。',
+    example:
+      '从 products 关联 tags 时，中间表选 product_tags，来源列选 product_id，目标列选 tag_id，公开字段名填 tags。',
+  },
+  外键别名: {
+    usage: '为已有的单列外键指定 GraphQL 关联名称，目标表由外键确定。',
+    example: '如果 category_id 已指向 categories.id，来源列选 category_id，公开字段名填 category。',
+  },
+  跨模块引用: {
+    usage: '把本表中的编号作为跨模块关联键，还需在网关组合中配置目标字段。',
+    example:
+      '订单关联客户时，来源列选 customer_id，公开字段名填 customer，引擎会生成 customerKey。',
+  },
+}
+const mode = ref<keyof typeof modes>('对象关联'),
   name = ref(''),
   column = ref(''),
   target = ref(''),
@@ -18,6 +39,7 @@ const mode = ref('对象关联'),
   reverse = ref(''),
   set = ref(''),
   tenant = ref('')
+const modeNames = Object.keys(modes) as (keyof typeof modes)[]
 const names = computed(() => props.tables.map((t) => t.name))
 const cols = computed(
   () =>
@@ -154,39 +176,40 @@ function add() {
         " />
     </div>
   </section>
-  <h2>
-    <UIcon name="i-lucide-workflow" />
-    关系声明
-  </h2>
   <form
+    aria-label="关系声明"
     class="form-grid relation-form"
     :class="{ 'object-form': mode === '对象关联' }"
     @submit.prevent="add">
-    <label>
-      关系类型
+    <div class="help-field">
+      <FieldHelp label="关系类型" :usage="modes[mode].usage" :example="modes[mode].example" />
       <USelect
         v-model="mode"
         aria-label="关系类型"
-        :items="['对象关联', '多对多', '外键别名', '跨模块引用']"
+        :items="modeNames"
         @update:model-value="column = ''" />
-    </label>
-    <label>
-      公开字段名
+    </div>
+    <div class="help-field">
+      <FieldHelp
+        label="公开字段名"
+        usage="填写客户端查询时使用的名称，以英文字母开头，可包含数字和下划线。"
+        :example="modes[mode].example" />
       <UInput
         v-model="name"
+        aria-label="公开字段名"
         placeholder="输入公开字段名"
         required
         pattern="[A-Za-z][A-Za-z0-9_]*" />
-    </label>
-    <label v-if="mode === '对象关联' || mode === '多对多'">
-      目标表
+    </div>
+    <div class="help-field" v-if="mode === '对象关联' || mode === '多对多'">
+      <FieldHelp label="目标表" usage="选择要关联的数据所在的表。" :example="modes[mode].example" />
       <USelect
         v-model="target"
         aria-label="目标表"
         placeholder="选择目标表"
         :items="names"
         required />
-    </label>
+    </div>
     <label v-if="mode === '多对多'">
       中间表
       <USelect
@@ -197,8 +220,13 @@ function add() {
         required
         @update:model-value="column = dst = tenant = ''" />
     </label>
-    <label>
-      {{ mode === '多对多' ? '中间表来源列' : '来源列' }}
+    <div class="help-field">
+      <FieldHelp
+        :label="mode === '多对多' ? '中间表来源列' : '来源列'"
+        :usage="
+          mode === '多对多' ? '选择中间表中指向当前表的列。' : '选择当前表中保存关联编号的列。'
+        "
+        :example="modes[mode].example" />
       <USelect
         v-model="column"
         :aria-label="mode === '多对多' ? '中间表来源列' : '来源列'"
@@ -206,7 +234,7 @@ function add() {
         :disabled="mode === '多对多' && !bridge"
         :items="cols"
         required />
-    </label>
+    </div>
     <template v-if="mode === '多对多'">
       <label>
         中间表目标列
@@ -252,7 +280,10 @@ function add() {
   background: var(--canvas);
   border-radius: 8px;
   padding: 4px 16px;
-  margin-bottom: 22px;
+}
+.relation-form {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 16px;
 }
 .relation-row {
   display: grid;

@@ -491,7 +491,7 @@ onMounted(() =>
         </section>
         <section v-for="k in ['addedDocuments', 'removedDocuments'] as const" :key="k">
           <template v-if="diff?.[k].length">
-            <h3>{{ k === 'addedDocuments' ? '新增注册文档' : '移除注册文档' }}</h3>
+            <h3>{{ k === 'addedDocuments' ? '白名单新增条目' : '白名单移除条目' }}</h3>
             <DocumentSignatures :documents="diff[k]" />
           </template>
         </section>

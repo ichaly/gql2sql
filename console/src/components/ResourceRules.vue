@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FieldHelp from './FieldHelp.vue'
 import SelectionTags from './SelectionTags.vue'
 import type { Lists, Resource, Table } from '../api'
 const props = defineProps<{ current: Table; resource?: Resource }>()
@@ -9,15 +10,56 @@ function operations(table: Table) {
   return reads
 }
 const emit = defineEmits<{ patch: [value: Partial<Resource>] }>()
-const caps: Record<Lists, { label: string; icon: string }> = {
-  fields: { label: '公开字段', icon: 'i-lucide-eye' },
-  writable: { label: '可写字段', icon: 'i-lucide-pencil-line' },
-  conditional: { label: '条件投影字段（可空）', icon: 'i-lucide-filter' },
-  search: { label: '跨字段搜索列', icon: 'i-lucide-search' },
-  groups: { label: '分组字段', icon: 'i-lucide-layers' },
-  sums: { label: '求和字段', icon: 'i-lucide-sigma' },
-  operations: { label: '开放操作', icon: 'i-lucide-zap' },
-  loaders: { label: '计算字段', icon: 'i-lucide-calculator' },
+const caps: Record<Lists, { label: string; icon: string; usage: string; example: string }> = {
+  fields: {
+    label: '公开字段',
+    icon: 'i-lucide-eye',
+    usage: '选择客户端可以查询的字段。实际可读范围还受服务端权限限制。',
+    example: '只选 id 和 name，客户端就不能直接查询 price。',
+  },
+  writable: {
+    label: '可写字段',
+    icon: 'i-lucide-pencil-line',
+    usage: '选择新增或修改记录时允许客户端提交的字段。还需要开放相应的写入操作。',
+    example: '允许修改商品名称和价格，就选 name 和 price。',
+  },
+  conditional: {
+    label: '条件投影',
+    icon: 'i-lucide-filter',
+    usage:
+      '允许查询时给字段加 where 条件。条件不满足时保留记录，字段返回 null。客户端可省略条件，不能用它控制权限。',
+    example: '选中 price 后，查询 price(where: { stock: { gt: 0 } }) 只在有库存时返回价格。',
+  },
+  search: {
+    label: '搜索字段',
+    icon: 'i-lucide-search',
+    usage: '选择用同一个关键词搜索的字段，任一字段匹配就会返回该记录。',
+    example: '选中 name 和 id 后，search: "42" 能找到名称包含 42 或编号等于 42 的商品。',
+  },
+  groups: {
+    label: '分组字段',
+    icon: 'i-lucide-layers',
+    usage: '选择可以用来分组统计的字段。查询时将分组字段和统计指标一起返回。',
+    example: '选中 category_id 后，查询 products { categoryId countRows } 可统计每个分类的商品数。',
+  },
+  sums: {
+    label: '求和字段',
+    icon: 'i-lucide-sigma',
+    usage: '选择允许求和的数值字段。可以统计总和，也可以配合分组字段分别求和。',
+    example: '选中 stock 后，查询 products { sumStock } 可统计商品总库存。',
+  },
+  operations: {
+    label: '开放操作',
+    icon: 'i-lucide-zap',
+    usage: '选择允许客户端对这张表执行的操作。服务端仍会检查调用权限。',
+    example: '只需查询单条记录和列表时，选择 get 和 list，不开放新增、修改或删除。',
+  },
+  loaders: {
+    label: '计算字段',
+    icon: 'i-lucide-calculator',
+    usage: '选择由服务端批量计算的额外字段。没有可选项时，需要先在服务端为这张表注册加载器。',
+    example: '服务端注册了折后价 discountedPrice 后，选中它就可以在查询中读取折后价。',
+  },
 }
 </script>
 <template>
@@ -41,20 +83,19 @@ const caps: Record<Lists, { label: string; icon: string }> = {
         @update:model-value="emit('patch', { tenant: typeof $event === 'string' ? $event : '' })" />
     </label>
   </div>
-  <h2>
-    <UIcon name="i-lucide-list-filter" />
-    资源规则
-  </h2>
-  <div class="rules">
+  <div role="group" aria-label="资源规则">
     <div
-      v-for="({ label, icon }, k) in caps"
+      v-for="({ label, icon, usage, example }, k) in caps"
       :key="k"
       v-show="k !== 'writable' || current.viewKey == null"
       class="rule">
-      <span class="flex items-center gap-2.5 font-medium">
-        <UIcon :name="icon" class="size-4.5 text-muted" />
-        {{ label }}
-      </span>
+      <FieldHelp
+        class="min-h-9"
+        :label="label"
+        :icon="icon"
+        :usage="usage"
+        :example="example"
+        note="「默认」沿用引擎配置，「指定」手动勾选。" />
       <div class="modes" role="radiogroup" :aria-label="label + '模式'">
         <label v-for="custom in [false, true]" :key="String(custom)">
           <input
@@ -63,7 +104,7 @@ const caps: Record<Lists, { label: string; icon: string }> = {
             :name="k"
             :checked="Array.isArray(resource?.[k]) === custom"
             @change="emit('patch', { [k]: custom ? [] : undefined })" />
-          {{ custom ? '指定' : '继承' }}
+          {{ custom ? '指定' : '默认' }}
         </label>
       </div>
       <USelectMenu
@@ -72,7 +113,6 @@ const caps: Record<Lists, { label: string; icon: string }> = {
         class="options"
         variant="ghost"
         trailing-icon="i-lucide-chevron-down"
-        :ui="{ content: 'min-w-56 max-w-sm' }"
         multiple
         :model-value="resource?.[k] ?? []"
         :items="
@@ -93,12 +133,9 @@ const caps: Record<Lists, { label: string; icon: string }> = {
 
 <style scoped>
 .basics {
-  margin-block: 0 18px;
+  margin-block: 0 8px;
   padding-bottom: 20px;
   border-bottom: 1px solid var(--line);
-}
-.rules {
-  margin-top: 8px;
 }
 .rule {
   display: grid;
@@ -148,7 +185,6 @@ const caps: Record<Lists, { label: string; icon: string }> = {
 @container (max-width: 600px) {
   .basics {
     padding-block: 12px;
-    margin-bottom: 18px;
   }
   .rule {
     grid-template-columns: 1fr 7rem;
