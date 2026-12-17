@@ -34,6 +34,8 @@ run_adventureworks() {
     sleep 1
   done
   python3 adventureworks.py "$GRAPHJIN_UPSTREAM" "$work" "$GRAPHJIN_REPORT" "$aw" "$@"
+  GRAPHJIN_TEST_ADVENTUREWORKS="postgres://postgres@$(docker port "$aw" 5432/tcp)/aw_rebuilt?sslmode=disable" \
+    go test -count=1 -run '^TestAdventureWorksDiscovery$' .
 }
 export GOWORK=off
 if [ "${1:-}" = "--adventureworks" ]; then

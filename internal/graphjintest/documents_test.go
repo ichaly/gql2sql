@@ -118,6 +118,31 @@ func checkDocumentNamespaces(t *testing.T, db *sql.DB, d catalog.Dialect, cases 
 	if _, err := client.GraphQLByName(ctx, "Lookup", nil, nil); err == nil {
 		t.Fatal("unbound namespace")
 	}
+	t.Run("TestDisableProdSecurity", func(t *testing.T) {
+		locked, err := dev.WithDocuments([]string{"query Registered{products(id:1){id}}"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := []int{2, 2, 3}
+		for _, op := range cases.samples {
+			if op.function != "TestDisableProdSecurity" {
+				continue
+			}
+			if len(ids) == 0 {
+				t.Fatal("unexpected production document")
+			}
+			counter := &queryCounter{Runner: db}
+			r := locked.ExecuteOn(ctx, counter, op.query, "", nil)
+			if len(r.Errors) != 1 || r.Errors[0].Message != "unregistered document" || r.Data != nil || counter.statements != 0 {
+				t.Fatal(r, counter.statements)
+			}
+			checkListResult(t, db, dev, op.function, op.query, nil, map[string]any{"products": []map[string]int{{"id": ids[0]}}})
+			ids = ids[1:]
+		}
+		if len(ids) != 0 {
+			t.Fatal("missing production documents", ids)
+		}
+	})
 	const fn = "TestAllowList"
 	var docs []string
 	for _, op := range cases.samples {

@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 )
 
@@ -94,4 +97,44 @@ func TestCompilerIdentifiers(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAdventureWorksDiscovery(t *testing.T) {
+	dsn := os.Getenv("GRAPHJIN_TEST_ADVENTUREWORKS")
+	if dsn == "" {
+		t.Skip("requires the rebuilt AdventureWorks fixture")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	d, err := postgres.WithSchemas(ctx, db, "sales", "person", "production", "humanresources", "purchasing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := (engine.Config{}).CatalogTables(ctx, db, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range names {
+		names[i] = d.QuoteTable(name)
+	}
+	slices.Sort(names)
+	want, err := catalog.ReadTables(ctx, db, `SELECT format('"%s"."%s"', table_schema, table_name)
+ FROM information_schema.tables WHERE table_type='BASE TABLE'
+ AND table_schema IN ('sales','person','production','humanresources','purchasing')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Fatalf("catalog %v, want %v", names, want)
+	}
+	for _, table := range []string{`"sales"."salesorderheader"`, `"sales"."salesorderdetail"`, `"production"."product"`, `"humanresources"."employee"`, `"purchasing"."vendor"`, `"person"."person"`} {
+		if !slices.Contains(names, table) {
+			t.Fatal("missing", table)
+		}
+	}
 }

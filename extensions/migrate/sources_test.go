@@ -65,6 +65,21 @@ func TestMigrateSources(t *testing.T) {
 		}
 		return out
 	}
+	values := query(`{__type(name:"SchemaSource"){enumValues{name}}}`, nil)["__type"]["enumValues"].([]any)
+	seen := map[string]bool{}
+	for _, v := range values {
+		name := v.(row)["name"].(string)
+		if _, ok := sources[name]; !ok || seen[name] {
+			t.Fatal("unexpected schema source", values)
+		}
+		seen[name] = true
+	}
+	if len(seen) != len(sources) {
+		t.Fatal("incomplete schema sources", values)
+	}
+	if r := api.Execute(ctx, `{schemaSnapshot(source:mongodb){vendor}}`, "", nil); len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Message, "mongodb") || r.Data != nil {
+		t.Fatal("unregistered source", r)
+	}
 	var snapshots, diffs strings.Builder
 	for name := range sources {
 		fmt.Fprintf(&snapshots, "%s:schemaSnapshot(source:%s){document vendor} ", name, name)

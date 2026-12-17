@@ -57,6 +57,10 @@ func TestMultiDBDashboard(t *testing.T) {
 		}
 		cfg.Services = append(cfg.Services, gateway.Service{Name: source.driver, Local: e})
 	}
+	first := cfg.Services[0]
+	if h, err := gateway.Compose(t.Context(), gateway.Config{Services: []gateway.Service{first, first}}); h != nil || err == nil || err.Error() != "invalid or duplicate service "+strconv.Quote(first.Name) {
+		t.Fatalf("duplicate service: %v", err)
+	}
 	h, err := gateway.Compose(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -83,11 +87,25 @@ func TestMultiDBDashboard(t *testing.T) {
  events(where:{type:$pattern}){id}
  }`
 	got := request(t, h, "staff", mixed, map[string]any{"pattern": map[string]any{"regex": "^(User 1|page_view)$"}, "literal": map[string]any{"eq": "CREATE"}})
-	if strings.Contains(got, "errors") || strings.Count(got, `"id":"1"`) != 3 || strings.Contains(got, `"id":"2"`) {
+	var result struct {
+		Data   map[string][]map[string]string
+		Errors []struct{ Message string }
+	}
+	wantMixed := map[string][]map[string]string{
+		"users": {{"id": "1"}}, "auditLogs": {{"id": "1"}}, "events": {{"id": "1"}},
+	}
+	if err := json.Unmarshal([]byte(got), &result); err != nil || len(result.Errors) != 0 || !reflect.DeepEqual(result.Data, wantMixed) {
 		t.Fatal(got)
 	}
-	if got = request(t, h, "staff", `{auditLogs(where:{action:{regex:"CREATE"}}){id}}`, nil); !strings.Contains(got, "errors") {
-		t.Fatal(got)
+	var pages atomic.Int32
+	rejected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := engine.WithQueryObserver(r.Context(), engine.QueryObserver{Page: func(engine.PageInfo) { pages.Add(1) }})
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
+	got = request(t, rejected, "staff", `{users{id} auditLogs(where:{action:{regex:"CREATE"}}){id}}`, nil)
+	result.Data = nil
+	if err := json.Unmarshal([]byte(got), &result); err != nil || result.Data != nil || len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "regex") || pages.Load() != 0 {
+		t.Fatalf("%s, pages %d", got, pages.Load())
 	}
 	const usersDetail = `query Latest{users(limit:1,orderBy:{id:asc}){id fullName email}}`
 	const logsDetail = `query Latest{auditLogs(limit:1,orderBy:{id:asc}){id action entityType}}`

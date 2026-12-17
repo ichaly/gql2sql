@@ -19,40 +19,41 @@ POSTGRES_NOTES = {
 }
 
 # Routing an entry to a separate test never grants it a SQL pass.
-REVIEWS = {
-    "adventureworks": "单独核对：样本建库与目录发现见 adventureworks.py，不计入业务查询",
-    "cache_invalidation_sources": "单独核对：跨来源缓存失效见 TestServiceCombinedSources",
-    "catalog_control_plane": "单独核对：控制面目录、流程与变更见 22-compatibility 的目录与流程分组回归",
-    "codesql_live": "单独核对：索引监听和跨来源引用见 TestLiveCodeIndex",
-    "container_retry": "排除：上游测试容器镜像拉取和重试，不经过引擎",
-    "dbint": "排除：TestMain 仅初始化上游测试环境",
-    "discovery": "单独核对：数据库发现、行数和目录缓存见 admin/workspace_test.go",
-    "fstable_toplevel": "单独核对：文件字段、别名与混合查询见 checkFileRoots",
-    "mock": "单独核对：上游 TestMockDB 从 DDL 模拟嵌套结果，需区分模拟器和真实查询",
-    "multidb": "单独核对：多源映射、连接与隔离见 gateway/multidb_test.go",
-    "query": "单独核对：远程关联和别名见 checkRemoteJoin",
-    "schema_diff": "单独核对：结构差异、约束和多源计划见 extensions/migrate",
-    "workflows": "单独核对：GraphQL 工作流变量见 TestWorkflowVariables，上游 REST 封装不属于业务接口",
-}
-FUNCTIONS = {
-    "TestReadInConfigWithEnvVars": "单独核对：宿主配置加载和环境变量，不属于表查询",
-    "TestConfigRoleManagement": "单独核对：角色配置与实际授权，不能用自省替代",
-    "TestDisableProdSecurity": "单独核对：生产权限策略及拒绝行为，不使用上游配置开关",
-    "Example_multiDBQueryMongoDB": "排除：MongoDB 不在三库 SQL 方言内",
-    "TestSchemaDiffMultiDB_SkipMongoDB": "单独核对：迁移只处理登记的 SQL 来源，见 TestMigrateSources",
-}
-
-
-def review_note(source, function):
-    if function in FUNCTIONS:
-        return FUNCTIONS[function]
-    name = source.removeprefix("tests/").removesuffix("_test.go")
-    if name.startswith("openapi"):
-        return "单独核对：OpenAPI 投影、错误和关联见 remote_test.go 及 extensions/openapi"
-    if name.startswith(("bigquery", "clickhouse", "databricks", "hostedemu",
-                        "mssql", "redshift", "snowflake")):
-        return f"排除：{name} 专属后端或模拟器不在三库内，共用查询语义仍需核对"
-    return REVIEWS[name]
+def review_notes(cases):
+    index = Path(__file__).resolve().parents[2] / "docs/spec/v1-graphjin.md"
+    notes = {}
+    for line in index.read_text().splitlines():
+        if not line.startswith(("| Test", "| Example_")):
+            continue
+        name, original, contract = map(str.strip, line.strip("|").split("|"))
+        if name in notes or not original or not contract:
+            raise ValueError(f"invalid independent review: {name}")
+        notes[name] = f"单独核对：{original} → {contract}"
+    if len(notes) != 57:
+        raise ValueError(f"expected 57 independent reviews, got {len(notes)}")
+    reviews = {}
+    for case in cases:
+        if case["scope"] != "inventory":
+            continue
+        source, function = case["source"], case["function"]
+        name = source.removeprefix("tests/").removesuffix("_test.go")
+        if function == "Example_multiDBQueryMongoDB":
+            note = "排除：MongoDB 不在三库 SQL 方言内"
+        elif name == "container_retry":
+            note = "排除：上游测试容器镜像拉取和重试，不经过引擎"
+        elif name == "dbint":
+            note = "排除：TestMain 仅初始化上游测试环境"
+        elif name.startswith(("bigquery", "clickhouse", "databricks", "hostedemu",
+                              "mssql", "redshift", "snowflake")):
+            note = f"排除：{name} 专属后端或模拟器不在三库内，共用查询语义仍需核对"
+        else:
+            if function not in notes:
+                raise ValueError(f"missing independent review: {source}#{function}")
+            note = notes.pop(function)
+        reviews[source, function] = note
+    if notes:
+        raise ValueError(f"unknown independent reviews: {list(notes)}")
+    return reviews
 
 
 def declarations(report):
@@ -158,6 +159,7 @@ def project_results(report):
 
 def summarize(report, require_all):
     cases = declarations(report)
+    notes = review_notes(cases)
     observed = {}
     for db in DATABASES:
         with (report / f"assertions-{db}.tsv").open() as data:
@@ -183,7 +185,7 @@ def summarize(report, require_all):
         writer.writerow(columns)
         for case in cases:
             source, function, kind = case["source"], case["function"], case["scope"]
-            note = review_note(source, function) if kind == "inventory" else POSTGRES_NOTES.get(source, "")
+            note = notes[source, function] if kind == "inventory" else POSTGRES_NOTES.get(source, "")
             row = [source, function, kind, note]
             for db in DATABASES:
                 applies = kind == "sql" and (source not in PG_ONLY or db == "postgres")

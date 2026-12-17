@@ -133,6 +133,17 @@ func checkQueryRelations(t *testing.T, db *sql.DB, d catalog.Dialect, cases inve
 			}
 			return engine.Grant{}, nil
 		}})
+		t.Run("TestMockDB", func(t *testing.T) {
+			// Execute the upstream projection against deterministic rows, including empty child lists.
+			doc := names.Replace(cases.original(t, "TestMockDB").query)
+			doc = strings.NewReplacer("users {", "users(orderBy:{id:asc}) {", "products {", "products(orderBy:{id:asc}) {").Replace(doc)
+			checkListResult(t, db, api, "TestMockDB", doc, nil, row{"users": []row{
+				{"id": 1, "fullName": "Ada", "email": "http", "products": []row{{"name": "beta", "price": 2}}},
+				{"id": 2, "fullName": "Bo", "email": ".com", "products": []row{{"name": "alpha", "price": 11}, {"name": "delta", "price": 14}}},
+				{"id": 3, "fullName": "Cy", "email": "test@test.com", "products": []row{}},
+				{"id": 4, "fullName": "Di", "email": nil, "products": []row{}},
+			}})
+		})
 		translate, check := bind(t, api, schema, 34)
 		// Independent relational controls. Scalar inputs stay numeric on all
 		// dialects and a missing single-valued edge must be JSON null.
