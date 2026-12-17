@@ -85,6 +85,25 @@ mutation AskPDF($prompt: String!, $file: ID!) {
 
 附件仅供本轮使用。每次向模型发送请求前，宿主重新读取授权字段。记录不存在或权限不足时停止本轮。对话历史不保存附件快照，模型的回复仍可能引用这些内容。
 
+### 审批通知
+
+本人需要决定的操作进入通知收件箱。在「AI 操作待确认」上点击可打开仍在运行的对应对话，核对参数后再决定。标记已读不会代为批准，仍可从助手的待办查看。没有关联对话的固定任务通过 Pending 和 Review 处理。决定、取消或过期回收时，数据库同时将该任务的未读通知标记为已读。通知不含模型参数或回答，不投递到邮箱。
+
+```graphql
+query ReviewNotice($run: String!) {
+  notifications(where: {reviewRun: {eq: $run}}, orderBy: {id: asc}) {
+    id reviewRun subject state
+  }
+}
+```
+
+已有示例库升级前先停止所有写入，处理完旧待办。旧通知保留，升级不补发历史审批。执行以下变更后，按[示例初始化](../examples/cms/main.go)和[三库触发器生成](../examples/cms/activity.go)安装 settle_review，并按[邮件队列](../examples/cms/notification_mail.go)重建 queue_notification。PostgreSQL 同步替换对应触发函数。缺少 settle_review 会导致决定后通知仍为未读，沿用原邮件触发器会错误地发送审批邮件。
+
+```sql
+ALTER TABLE app_notifications ADD COLUMN review_run VARCHAR(40);
+CREATE INDEX notification_review ON app_notifications(review_run);
+```
+
 ### 库存查询审批
 
 提问前可在「本次向模型提供库存」选择「每次询问」或「本轮自动允许」。默认禁用，每轮结束后恢复禁用。允许时会向模型提供该账号可读的商品编号和库存量，后续问答也可能引用回复里的库存信息。模型只能指定一个商品编号，不能提供查询文档。

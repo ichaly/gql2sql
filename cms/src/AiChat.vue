@@ -64,17 +64,28 @@ function clear() {
   confirming.value = failed.value = false
 }
 onUnmounted(clear)
+const unavailable = ref(false)
+let requested = ''
+defineExpose({
+  review(run: string) {
+    requested = run
+    open.value = true
+  },
+})
 watch(open, (value) => {
-  if (value) void load(selected.value)
-  else clear()
+  if (value) {
+    void load(selected.value, requested)
+    requested = ''
+  } else clear()
 })
 async function bottom() {
   await nextTick()
   end.value?.scrollIntoView({ block: 'nearest' })
 }
 const history = `query History($id:ID!,$before:Int){aiMessages(threadId:$id,before:$before,limit:20){role body status runId turn}}`
-async function load(id: string) {
+async function load(id: string, run = '') {
   clear()
+  unavailable.value = false
   const ticket = version
   loading.value = true
   messages.value = []
@@ -82,9 +93,13 @@ async function load(id: string) {
     const { aiThreads } = await request('{aiThreads{id title activeRunId}}')
     if (ticket !== version) return
     threads.value = aiThreads
-    const thread = threads.value.find((t) => t.id === id)
+    const thread = threads.value.find((t) => run ? t.activeRunId === run : t.id === id)
     if (selected.value !== (thread?.id ?? '')) prompt.value = ''
     selected.value = thread?.id ?? ''
+    if (run && !thread) {
+      unavailable.value = true
+      return
+    }
     if (!thread) {
       if (threads.value.some((t) => t.activeRunId)) {
         const { aiPendingTools } = await request('{aiPendingTools(limit:3){runId}}')
@@ -95,6 +110,7 @@ async function load(id: string) {
       }
       return
     }
+    id = thread.id
     const { aiMessages } = await request(history, { id })
     if (ticket !== version) return
     messages.value = aiMessages
@@ -233,6 +249,9 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
           </UButton>
         </div>
       </div>
+      <p v-if="unavailable" role="status" class="my-3">
+        {{ tr('此审批已结束或不可用。', 'This approval has ended or is unavailable.') }}
+      </p>
       <div v-if="failed" role="alert" class="my-3">
         {{
           tr('对话操作未完成，请刷新。', 'Could not complete the action. Refresh the conversation.')

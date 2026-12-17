@@ -14921,15 +14921,26 @@ test('AI 工具跨刷新审批只发送已授权的库存，拒绝时不读取',
       await button(p, '发送').click()
       await expect(button(p, '允许一次')).toBeVisible()
       expect(results).toHaveLength(allow ? 0 : 1)
+      const pending = () => sql(
+        "SELECT n.tenant_id,n.recipient,n.subject,r.state FROM app_notifications n JOIN __gql2sql_ai_runs r ON r.id=n.review_run WHERE n.state='unread' ORDER BY n.id",
+      )
+      expect(pending()).toBe('A|editor|AI 操作待确认|asking')
       if (allow) {
         await p.reload()
         await button(p, 'AI 助手').click()
         await expect(p.getByLabel('选择对话').locator('option')).toHaveText(['新对话', '商品库存'])
         await button(p, '待确认 · 商品库存').click()
         await expect(p.getByText('{"id":"1"}', { exact: true })).toBeVisible()
+      } else {
+        await p.goto(new URL('/#/notifications', p.url()).href)
+        await p.reload()
+        await button(p, 'AI 操作待确认').click()
+        await expect(p.getByText('{"id":"1"}', { exact: true })).toBeVisible()
       }
       await button(p, allow ? '允许一次' : '拒绝').click()
       await expect(p.getByText(allow ? '已查看库存' : '未查看库存', { exact: true })).toBeVisible()
+      expect(pending()).toBe('')
+      expect(sql("SELECT count(*) FROM app_notifications WHERE review_run IS NOT NULL AND state='read' AND recipient='editor'")).toBe(allow ? '1' : '2')
     }
     expect(results).toHaveLength(2)
     expect(JSON.parse(results[0]!)).toEqual({

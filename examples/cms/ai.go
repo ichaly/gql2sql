@@ -47,9 +47,35 @@ type generation struct {
 	transport            http.RoundTripper
 }
 
+func reviewStore(db *sql.DB, d catalog.Dialect) *runs.Store {
+	store := runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events")
+	b := d.Bind
+	// Never include arguments or model output in the inbox.
+	insert := `INSERT INTO app_notifications(tenant_id,recipient,review_run,subject)
+ SELECT a.tenant_id,a.id,r.id,CASE WHEN a.ui_language='en-US' THEN 'AI approval requested' ELSE 'AI 操作待确认' END
+ FROM app_accounts a JOIN __gql2sql_ai_runs r ON r.owner_ref=` + b(1) + `
+ WHERE r.id=` + b(2) + " AND a.id=" + b(3) + " AND a.tenant_id=" + b(4) + " AND a.status='active'"
+	store.OnReview = func(ctx context.Context, tx *sql.Tx, id string) error {
+		owner, err := aiOwner(ctx)
+		if err != nil {
+			return err
+		}
+		who := ctx.Value(identity{}).(session)
+		result, err := tx.ExecContext(ctx, insert, owner, id, who.id, who.tenant)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return unavailable
+		}
+		return nil
+	}
+	return store
+}
+
 func (my *generation) register(lifetime context.Context, cfg *engine.Config, db *sql.DB, d catalog.Dialect) error {
 	const ttl = 15 * time.Second
-	store := runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events")
+	store := reviewStore(db, d)
 	threads, err := store.Threads("__gql2sql_ai_threads", 3)
 	if err != nil {
 		return err
@@ -166,6 +192,7 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 				mode := p.Args["stockTool"].(string)
 				who, _ := p.Context.Value(identity{}).(session)
 				actor := session{id: who.id, hash: who.hash}
+				issuer := session{id: who.id, tenant: who.tenant, read: who.read}
 				if file, ok := p.Args["file"].(string); ok {
 					req.FileID, err = bindFile(actor, owner, file)
 					if err != nil {
@@ -192,7 +219,7 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 					if mode != "disabled" {
 						req.Tools = []ai.Tool{my.stockTool(actor, owner, mode)}
 						req.Approve = func(ctx context.Context, c ai.Call) (bool, error) {
-							return store.Ask(ctx, turn.RunID, c.Arguments)
+							return store.Ask(issuer.context(ctx), turn.RunID, c.Arguments)
 						}
 					}
 					previous, err := threads.Messages(ctx, db, owner, turn.ThreadID, 0, 20, true)

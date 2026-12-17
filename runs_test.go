@@ -356,3 +356,41 @@ func TestPendingReviews(t *testing.T) {
 		}
 	})
 }
+
+func TestReviewTransaction(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		runTables(t, db)
+		ctx := t.Context()
+		store := runs.New(db, d, "tasks", "task_events")
+		abort := errors.New("abort review")
+		store.OnReview = func(ctx context.Context, tx *sql.Tx, id string) error {
+			var n int
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM task_events WHERE kind='asking' AND run_id="+d.Bind(1), id).Scan(&n); err != nil {
+				return err
+			}
+			if n != 1 {
+				return fmt.Errorf("questions: %d", n)
+			}
+			return abort
+		}
+		if id, err := store.Propose(ctx, "owner", "one", "save", "preview", time.Minute, nil); id != "" || !errors.Is(err, abort) {
+			t.Fatal(id, err)
+		}
+		id, err := store.Start(ctx, "owner", "one", "save", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Work(ctx, id, time.Minute, func(ctx context.Context, _ func(string) error) (string, error) {
+			if ok, err := store.Ask(ctx, id, "question"); ok || !errors.Is(err, abort) {
+				return "", fmt.Errorf("question: %t %v", ok, err)
+			}
+			return "ok", nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var tasks, events, questions int
+		if err := db.QueryRow("SELECT (SELECT count(*) FROM tasks),count(*),count(CASE WHEN kind='asking' THEN 1 END) FROM task_events").Scan(&tasks, &events, &questions); err != nil || tasks != 1 || events != 2 || questions != 0 {
+			t.Fatal(tasks, events, questions, err)
+		}
+	})
+}

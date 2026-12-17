@@ -22,6 +22,7 @@ import Papa from 'papaparse'
 import {
   invitations,
   notificationPreference,
+  chatEnabled,
   stockWatchEnabled,
   generationEnabled,
   registration,
@@ -109,7 +110,7 @@ const ManualFlows = defineAsyncComponent(() => import('./ManualFlows.vue'))
 const FlowTrace = defineAsyncComponent(() => import('./FlowTrace.vue'))
 const ActivityChanges = defineAsyncComponent(() => import('./ActivityChanges.vue'))
 const HistoryPanel = defineAsyncComponent(() => import('./HistoryPanel.vue'))
-const emit = defineEmits<{ saved: [resource: string] }>()
+const emit = defineEmits<{ saved: [resource: string]; review: [run: string] }>()
 const { c, all } = defineProps<{ c: Collection; all: Collection[] }>()
 const createRules = c.actions.includes('createAccessRules')
 const editRules = c.actions.includes('updateAccessRules')
@@ -170,7 +171,7 @@ const storage = 'cms:' + c.name
 const visible = ref<string[]>(
   JSON.parse(sessionStorage.getItem(storage + ':columns') || 'null') ||
     c.fields
-      .filter((f) => !['textarea', 'file', 'fileVersion', 'commentAnchor'].includes(f.control) && f.name !== c.key)
+      .filter((f) => !['textarea', 'file', 'fileVersion', 'commentAnchor', 'reviewAnchor'].includes(f.control) && f.name !== c.key)
       .slice(0, role ? undefined : 6)
       .map((f) => f.name),
 )
@@ -441,6 +442,8 @@ function show(row: Row, f: Field, child?: Field) {
   }
   const dest = target(f)
   const v = dest ? row[f.relation]?.[dest.display] : row[f.name]
+  if (f.control === 'notificationSubject' && row.reviewRun)
+    return tr('AI 操作待确认', 'AI approval requested')
   if (f.control === 'notificationSubject' && row.articleId != null && v != null)
     return display(v, f.control)
   return fieldText(v, f)
@@ -645,6 +648,7 @@ const listSelection = computed(() =>
               f === version ||
               f === folder ||
               f === parentLink ||
+              (inbox && ['reviewRun', 'state'].includes(f.name)) ||
               (role &&
                 invitations.value &&
                 layout.value === 'list' &&
@@ -2024,6 +2028,14 @@ const menus = computed(() => [
                 class="thumb"
                 alt="" />
               <UIcon v-else-if="['file', 'thumbnail'].includes(f.control)" name="i-lucide-file" />
+              <UButton
+                v-else-if="chatEnabled && f.control === 'notificationSubject' && row.reviewRun && row.state === 'unread'"
+                variant="link"
+                color="warning"
+                icon="i-lucide-clock"
+                @click.stop="emit('review', row.reviewRun)">
+                {{ show(row, f) }}
+              </UButton>
               <RouterLink
                 v-else-if="itemLink(row, f)"
                 :to="itemLink(row, f)!.to"

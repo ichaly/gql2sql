@@ -9,13 +9,34 @@ import (
 	"time"
 )
 
+func (my *Store) commitReview(ctx context.Context, tx *sql.Tx, id string) error {
+	if my.OnReview != nil {
+		if err := my.OnReview(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (my *Store) askWorker(ctx context.Context, id, body string) error {
+	tx, err := my.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := my.append(ctx, tx, id, body, my.ask, id, time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	return my.commitReview(ctx, tx, id)
+}
+
 // Ask pauses one running worker. The heartbeat continues while waiting for
 // a decision, without holding a connection or transaction across polls.
 func (my *Store) Ask(ctx context.Context, id, body string) (bool, error) {
 	if body == "" {
 		return false, ErrInactive
 	}
-	if err := my.write(ctx, id, body, my.ask, id, time.Now().UnixMilli()); err != nil {
+	if err := my.askWorker(ctx, id, body); err != nil {
 		return false, err
 	}
 	delay := 100 * time.Millisecond
@@ -133,7 +154,7 @@ func (my *Store) propose(ctx context.Context, threads *Threads, owner, slot, lab
 	if _, err := tx.ExecContext(ctx, my.firstPair, id, kind, label, id, "asking", preview); err != nil {
 		return "", err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := my.commitReview(ctx, tx, id); err != nil {
 		return "", err
 	}
 	return id, nil

@@ -18,6 +18,9 @@ var ErrInactive = errors.New("run unavailable")
 type workSQL struct{ claim, renew, finish string }
 
 type Store struct {
+	// OnReview runs after a new question is recorded, before commit. Set it
+	// before sharing the store. Return an error to roll back the question.
+	OnReview func(context.Context, *sql.Tx, string) error
 	workSQL
 	d                                                 catalog.Dialect
 	runs, events                                      string

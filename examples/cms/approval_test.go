@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -39,16 +40,17 @@ func TestHeldFlow(t *testing.T) {
 		}
 		return api
 	}
-	store := func() *runs.Store { return runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events") }
+	store := func() *runs.Store { return reviewStore(db, d) }
 	actor := session{id: "editor"}
 	user := actor.context(ctx)
-	owner, err := aiOwner(session{id: "editor", tenant: "A", read: true}.context(ctx))
+	issuer := session{id: "editor", tenant: "A", read: true}.context(ctx)
+	owner, err := aiOwner(issuer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const label = "submitReview"
 	const preview = `{"id":"981009","from":"draft","to":"review"}`
-	id, err := store().Propose(ctx, owner, "submit:981009", label, preview, time.Minute, nil)
+	id, err := store().Propose(issuer, owner, "submit:981009", label, preview, time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,4 +132,80 @@ func TestHeldFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("review", 1)
+}
+
+func TestReviewInbox(t *testing.T) {
+	db, d := storageDB(t)
+	ctx := t.Context()
+	if _, err := db.Exec(`INSERT INTO app_accounts(id,tenant_id,name,role,email,password_hash,email_notifications,ui_language) VALUES('reviewer','A','Reviewer','editor','reviewer@example.invalid','unused',TRUE,'en-US')`); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DELETE FROM app_accounts WHERE id='reviewer'")
+	user := session{id: "reviewer", tenant: "A", read: true}.context(ctx)
+	owner, err := aiOwner(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, peer := reviewStore(db, d), reviewStore(db, d)
+	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row = map[string]any
+	propose := func(ctx context.Context, slot string) (string, error) {
+		return producer.Propose(ctx, owner, slot, "submitReview", "private preview", time.Minute, nil)
+	}
+	if id, err := propose(session{id: "publisher", tenant: "A", read: true}.context(ctx), "reject"); err == nil || id != "" {
+		t.Fatal(id, err)
+	}
+	for _, action := range []string{"reject", "approve", "cancel", "expire"} {
+		id, err := propose(user, action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(actor string, want []any) {
+			t.Helper()
+			result := api.Execute(session{id: actor}.context(ctx), `query($id:String!){notifications(where:{reviewRun:{eq:$id}}){reviewRun subject state message}}`, "", row{"id": id})
+			if len(result.Errors) != 0 || !reflect.DeepEqual(result.Data, row{"notifications": want}) {
+				t.Fatal(action, actor, result.Errors, result.Data)
+			}
+		}
+		note := row{"reviewRun": id, "subject": "AI approval requested", "state": "unread", "message": nil}
+		check("reviewer", []any{note})
+		check("publisher", []any{})
+		check("other", []any{})
+		if err := peer.Decide(ctx, owner, id, 1, false); !errors.Is(err, runs.ErrInactive) {
+			t.Fatal(err)
+		}
+		check("reviewer", []any{note})
+		switch action {
+		case "reject", "approve":
+			err = peer.Decide(ctx, owner, id, 2, action == "approve")
+		case "cancel":
+			err = peer.Cancel(ctx, owner, id)
+		case "expire":
+			if _, err = db.Exec("UPDATE __gql2sql_ai_runs SET lease_until=0 WHERE id="+d.Bind(1), id); err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			if n, err = peer.Sweep(ctx); n != 1 {
+				t.Fatal(n, err)
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		note["state"] = "read"
+		check("reviewer", []any{note})
+		var count, queued int
+		if err := db.QueryRow("SELECT count(*),count(m.notification_id) FROM app_notifications n LEFT JOIN app_notification_mail m ON m.notification_id=n.id WHERE n.review_run="+d.Bind(1)+" AND tenant_id='A' AND recipient='reviewer' AND state='read' AND message IS NULL AND sender IS NULL", id).Scan(&count, &queued); err != nil || count != 1 || queued != 0 {
+			t.Fatal(action, count, queued, err)
+		}
+		if _, err := db.Exec("DELETE FROM app_notifications WHERE review_run="+d.Bind(1), id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("DELETE FROM __gql2sql_ai_runs WHERE id="+d.Bind(1), id); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

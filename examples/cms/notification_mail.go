@@ -15,7 +15,7 @@ import (
 // Each notification source uses the same outbox. Store only keys, never a
 // second copy of a message or an address that could become stale.
 const queueNotification = `INSERT INTO app_notification_mail(notification_id,account_id)
- SELECT NEW.id,id FROM app_accounts WHERE id=NEW.recipient AND tenant_id=NEW.tenant_id
+ SELECT NEW.id,id FROM app_accounts WHERE NEW.review_run IS NULL AND id=NEW.recipient AND tenant_id=NEW.tenant_id
  AND status='active' AND email IS NOT NULL AND email_notifications`
 
 const cancelNotification = `(OLD.email_notifications AND NOT NEW.email_notifications)
