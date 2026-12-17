@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { graphqlSync, parse, validate, printSchema, getNamedType, isObjectType } from 'graphql'
-import { checked, discover, send } from './client.mjs'
+import { checked, discover, send, types, execute } from './client.mjs'
 
 const schema = await discover('/graphql')
 const read = await discover('/read')
@@ -13,7 +13,6 @@ assert.equal(off.getMutationType().getFields().publishPost, undefined)
 const { cms, cmsItemPermissions } = schema.getQueryType().getFields()
 assert.equal(String(cms.type), '[CmsCollection!]!')
 assert.equal(String(cmsItemPermissions.type), 'CmsItemPermissions')
-const types = (fields) => Object.fromEntries(Object.values(fields).map((f) => [f.name, String(f.type)]))
 assert.deepEqual(types(cmsItemPermissions.args), { collection: 'CmsCollectionName!', id: 'ID!' })
 assert.deepEqual(types(cmsItemPermissions.type.getFields()), {
   update: '[String!]!',
@@ -31,12 +30,7 @@ assert.deepEqual(
 const publish = schema.getMutationType().getFields().publishPost
 assert.equal(String(publish.type), 'Boolean!')
 assert.deepEqual(types(publish.args), { id: 'ID!' })
-async function run(doc, vars = {}, tenant = 'A', path = '/graphql') {
-  checked(path === '/read' ? read : schema, doc, vars)
-  const result = await send(doc, vars, tenant, path)
-  assert.equal(result.errors, undefined)
-  return result.data
-}
+const run = (doc, vars, tenant, path) => execute(path === '/read' ? read : schema, doc, vars, tenant, path)
 // Select every metadata field discovered by the client, including nested descriptors.
 function selection(type) {
   return Object.values(type.getFields())

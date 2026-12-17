@@ -34,7 +34,7 @@ func enableCollections(cfg *engine.Config) {
 1. 构建时调用 `store := runs.New(db, dialect, runsTable, eventsTable)`，追加 `store.Events("taskEvents", owner)` 到 Config.Extensions。owner 在每轮读取时重新鉴权。跨实例续读需配置相同的专用 CursorKey。
 2. 在已授权的独立操作中调用 `store.Start(ctx, ownerID, group, publicLabel, ttl)`。任务编号由服务器生成，首个 run 事件只保存公开标签。宿主在租约到期前调用 `store.Work(ctx, id, ttl, work)`，执行上下文应有截止时间。工作函数响应取消，用 emit 依次提交 action 事件，结束前停止发送。
 3. `store.Cancel(ctx, ownerID, id)` 直接取消排队任务，执行中的任务进入停止中。工作实例每隔租期的三分之一续约，间隔最长一秒。工作函数退出后提交终态并释放任务组。回收器定期调用 `store.Sweep(ctx)`，每次最多处理 200 个到期任务。普通失联任务记为失败，已请求停止的记为取消。仅[审批后的无副作用生成](#批准后的对话)允许一次失联恢复。外部系统自己的写入仍需独立保证幂等。
-4. 事件按修订号递增。result 携带最终结果，failed 和 cancelled 不保存错误正文。action 可含部分输出，宿主需决定哪些内容允许保留。单页一次查询同时获得任务状态与事件。已结束的末页交付后自动关闭，末尾重连先返回空列表再关闭。
+4. 查询和订阅的事件行均不可空，默认示例的返回类型为 `[TaskEventsItem!]`。根字段可空，便于单独报告读取错误。事件按修订号递增。result 携带最终结果，failed 和 cancelled 不保存错误正文。action 可含部分输出，宿主需决定哪些内容允许保留。单页一次查询同时获得任务状态与事件。已结束的末页交付后自动关闭，末尾重连先返回空列表再关闭。
 
 [Store.Threads](../extensions/runs/threads.go) 给任务增加按所有者隔离的有序轮次。注册服务时构建一次并复用，避免每次生成都重建查询。宿主指定表和每人上限。对话表在 (owner_ref, slot) 上建立名为 `<表名>_slot` 的唯一约束。任务表为 (thread_id, turn_no) 建立唯一约束，删除从对话级联到任务和事件。Start 在同一事务占位或递增轮次、预约任务、写首条事件。Delete 先锁定同一行，忙碌时回滚。Messages 先取最近的若干轮，再按任务和版本读取首尾事件。limit 为 1 至 200，before 为 0 时从最新开始，正数为排他上界。completed 为真时只取成功问答。
 

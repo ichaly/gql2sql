@@ -28,7 +28,7 @@ func (my *measuredCatalog) UniqueKeys(ctx context.Context, db *sql.DB, names []s
 	return my.Dialect.UniqueKeys(ctx, db, names)
 }
 
-func catalogFixture(t testing.TB) (*Server, *measuredCatalog) {
+func catalogFixture(t testing.TB) (*directory, *measuredCatalog) {
 	t.Helper()
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -42,7 +42,7 @@ func catalogFixture(t testing.TB) (*Server, *measuredCatalog) {
 		}
 	}
 	d := &measuredCatalog{}
-	return &Server{db: db, dialect: d}, d
+	return &directory{db: db, dialect: d}, d
 }
 
 func TestCatalogProjection(t *testing.T) {

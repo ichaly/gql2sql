@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { parse, validate } from 'graphql'
 import { createClient } from 'graphql-sse'
-import { checked, discover, send } from './client.mjs'
+import { checked, discover, send, execute } from './client.mjs'
 
 const schema = await discover('/graphql')
 const labels = schema.getQueryType().getFields().labels
@@ -52,18 +52,14 @@ for (const doc of [
   assert.ok((await send(doc)).errors?.length)
 }
 const base = 'key:"a/b",orderBy:{fullName:asc},limit:1'
-async function execute(doc, vars = {}) {
-  checked(schema, doc, vars)
-  const { data, errors } = await send(doc, vars)
-  assert.equal(errors, undefined)
-  return data
-}
-const first = await execute(`{labels(${base}){fullName display cursor}}`)
+
+const first = await execute(schema, `{labels(${base}){fullName display cursor}}`)
 const cursor = first.labels[0].cursor
 assert.ok(cursor)
 assert.deepEqual(first, { labels: [{ fullName: 'A', display: false, cursor }] })
 assert.deepEqual(
   await execute(
+    schema,
     `query($p:String!){labels(${base},after:$p){fullName display} total:labels(key:"a/b"){countRows countDisplay}}`,
     { p: cursor },
   ),
@@ -121,7 +117,7 @@ for (const [operationId, statusCode] of [
     statusCode === 204
       ? `mutation{${remove}}`
       : `mutation${create ? '($body:ExternalMutationCreateWidgetInput!)' : ''}{${operationId}(${input}){operationId statusCode requestId data{id name enabled}}}`
-  const data = await execute(query, vars)
+  const data = await execute(schema, query, vars)
   const requestId = data[operationId].requestId
   assert.ok(requestId)
   ids.add(requestId)

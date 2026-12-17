@@ -366,7 +366,7 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 		}
 		return data, nil
 	case "engineCatalog", "engineNamespace":
-		srv := Server{db: my.store.db, dialect: my.store.d, base: my.options.Base}
+		srv := directory{db: my.store.db, dialect: my.store.d, base: my.options.Base}
 		srv.base.Catalog = my.live.Load().catalog
 		selected := engine.Projection(p.Info)
 		if name == "engineNamespace" {
@@ -490,6 +490,7 @@ func (my *Workspace) configure(name, actor string, args map[string]any, p gql.Re
 	event := configEvent{Operation: name}
 	defer func() {
 		if err != nil {
+			result = nil
 			event.ErrorCount = 1
 			event.ChangeCount = 0
 		} else if version, ok := result.(Version); ok {

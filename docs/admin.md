@@ -1,72 +1,64 @@
-# 关系配置管理接口
+# 通过 GraphQL 发布关系配置
 
-内置 Vue 控制台的接入见[可视化配置控制台](console.md)。本页说明独立的旧版关系文件接口。
+已有管理端可以直接使用 [GraphQL 配置工作区](config-storage.md)。宿主按[控制台接入步骤](console.md#挂载到已有应用)创建 `admin.OpenWorkspace` 并挂载其 GraphQL 处理器。使用自己的前端时无需挂载控制台页面。宿主的 `Identify` 从认证上下文获取有权管理整个模块的操作人，业务 `Policy` 独立授权。
 
-已有管理端可以通过 HTTP 选择数据库表和列，保存本地多对一、中间表多对多，以及可选的集合写操作。物理外键和符合条件的中间表继续由引擎自动发现。此接口保存的是发现规则的补充，发布期间不会执行 DDL 或修改业务数据。
+## 从旧关系接口迁移
 
-## 在 Go 服务中挂载
+本次移除 `admin.Open`、`Server.Settings`、`Relations` 和 `ImportRelations`。删除宿主上的 `/admin/relations` 路由。旧文件只包含关系，不能直接作为工作区版本历史打开。保留原件，在配置控制台的设置页导入，核对转换后的资源和中间表，预览后再发布。导入会替换当前编辑内容，已有配置请先导出并合并要保留的设置。直接接入的前端可按下述结构构造完整文档。
 
-```go
-// pool 是宿主的 *sql.DB，base 包含业务 Policy 和原有的屏蔽、扩展等配置。
-// isSchemaAdmin 从已验证的 context 判断当前用户是否有管理整个模块的权限。
-server, err := admin.Open(ctx, pool, postgres.Dialect{}, base, "/var/lib/app/relations.json", isSchemaAdmin)
-if err != nil { return err }
-mux.Handle("/graphql", authenticate(server))
-mux.Handle("/admin/relations", authenticate(http.HandlerFunc(server.Settings)))
+| 原操作 | 工作区操作 |
+|---|---|
+| 读取物理表与约束 | engineCatalog，可按表名搜索和分页 |
+| 读取关系 JSON 和 ETag | engineConfig 的 document 和 revision |
+| 带 If-Match 写入并热加载 | saveEngineConfigDraft 保存完整文档，previewEngineConfig 预览，publishEngineConfig 发布 |
+| 恢复历史关系 | engineConfigHistory 读取已发布版本，预览该文档后调用 restoreEngineConfig |
+
+## 配置一个没有物理外键的关联
+
+假设 shop 模块中 items.label_id 指向 labels.id。先读取编辑版本、运行版本和物理目录。管理目录可能包含业务 API 不公开的表和字段。
+
+```graphql
+query {
+  engineConfig(module: "shop") { revision document loadedRevision }
+  engineCatalog(module: "shop", search: "items") {
+    name columns { name } foreignKeys { column table target }
+  }
+}
 ```
 
-导入 `gitee.com/ichaly/gql2sql/admin`。配置目录由宿主准备并持久化，首次启动时可以没有文件。重启时加载已保存的 JSON，文件无效会阻止启动。Settings 要求宿主提供管理员检查，所有方法均检查权限。这个角色可以查看物理元数据并修改整个模块的 schema，应与普通租户管理员分开授予。
-
-## 前端读写顺序
-
-| 请求 | 结果 |
-|---|---|
-| `GET /admin/relations?catalog` | 按物理表名返回 columns、foreignKeys 和 uniqueKeys。列信息包括物理列名、类型、主键、是否必填和生成列；外键给出来源列、目标表和目标列。会返回未公开为 GraphQL 资源的表和列，跳过内部修订时钟表 |
-| `GET /admin/relations` | 当前保存的配置，响应头 ETag 标识这个版本。已推断的关联可从业务 GraphQL 自省查看 |
-| `PUT /admin/relations` | 发送完整 JSON、Content-Type: application/json 和上一次读取的 If-Match。验证并保存后返回 204 和新 ETag；提交空对象可移除全部通过此接口添加的关系 |
-
-例如，商品表没有分类外键，标签关联由中间表保存，可以提交：
+以下示例从空配置开始。将旧文件 joins 中每张表的映射转换成对应资源的 joins 列表。已有 many 配置仍放在文档顶层，字段含义见[多对多关联](many.md)。保存的是完整文档，请保留其他配置。
 
 ```json
 {
-  "joins": {
-    "products": {"category": {"column": "category_id", "table": "categories"}}
-  },
-  "many": [{
-    "table": "product_tags",
-    "from": {"table": "products", "column": "product_id", "field": "tags"},
-    "to": {"table": "tags", "column": "tag_id", "field": "products"},
-    "set": "setProductTags"
+  "resources": [{
+    "table": "items",
+    "joins": [{"name": "label", "column": "label_id", "table": "labels"}]
   }]
 }
 ```
 
-这里的 `from.column` 和 `to.column` 都在中间表上。`set` 是可选的写操作名，只替换 from 一端的集合。省略它仍可双向查询。发布成功后，前端重新读取业务自省，即可看到新的关系字段和已启用的 mutation。
+把下列操作作为独立请求依次提交。第一个请求的 input 传入 module、expectedRevision 和 document，初始版本为字符串 "0"。第二个请求传入相同的 module 和 document。
 
-下面的请求适用于已登录的同源浏览器。使用 Bearer 身份时在宿主统一的请求客户端里携带令牌，使用 cookie 身份时复用宿主的 CSRF 保护。
+```graphql
+mutation Save($input: EngineAdminDraftInput!) {
+  saveEngineConfigDraft(input: $input) { revision kind actor }
+}
 
-```js
-const endpoint = '/admin/relations'
-const current = await fetch(endpoint)
-if (!current.ok) throw new Error('读取关系配置失败')
-const config = await current.json()
-config.joins ??= {}
-config.joins.products ??= {}
-config.joins.products.category = { column: 'category_id', table: 'categories' }
+query Preview($input: EngineAdminPreviewInput!) {
+  previewEngineConfig(input: $input) { previewId added removed }
+}
 
-const saved = await fetch(endpoint, {
-  method: 'PUT',
-  headers: { 'Content-Type': 'application/json', 'If-Match': current.headers.get('ETag') },
-  body: JSON.stringify(config)
-})
-if (!saved.ok) throw new Error(await saved.text())
+mutation Publish($input: EngineAdminPublishInput!) {
+  publishEngineConfig(input: $input) { revision sourceRevision kind actor }
+}
 ```
 
-## 校验、冲突与部署
+核对 added 中的 Items.label 和其他受影响字段。发布 input 的 expectedRevision 与 sourceRevision 均为刚保存的草稿版本，previewId 使用当前操作人的预览结果。出现 CONFIG_CONFLICT 时，失败字段为 null，按错误扩展里的 latestRevision 重新读取并合并文档。持久化失败时仍可使用原运行版本。
 
-- 管理接口只接受本地关系声明。租户身份、业务 Policy、Casbin、动作回调以及基础配置仍由宿主控制。显式资源模式下只允许向已登记的资源添加关联。
-- 未授权返回 403，缺少 If-Match 返回 428，版本冲突返回 412。遇到 412 先重新读取并合并更改。未知字段、无效表或列、冲突的关系名、不可编辑的中间表等返回 422。
-- 保存时按原有引擎规则构建候选 schema，成功后原子替换本地配置文件，再切换业务 handler。构建或保存失败时继续服务原版本。已经开始的请求和订阅继续使用原引擎，新请求使用新 schema。
-- 一个配置文件由一个写进程管理。多副本部署需由宿主发布已校验的配置并重载各实例；组合网关也要重新组合下游 schema。跨域部署的宿主需开放 If-Match 请求头，并向浏览器暴露 ETag 响应头。
+发布成功后重新自省并校验业务查询。示例数据中 items.id 为 1 的记录对应 labels.id 为 5，结果是单元素列表。
 
-[集合读写](many.md) · [接口端到端测试](../admin/admin_test.go) · [返回模块目录](../README.md)
+```graphql
+query { items(id: 1) { label { id } } }
+```
+
+[标准客户端用例](../cms/tests/management.mjs)覆盖目录、授权、版本冲突、发布、移除、恢复和订阅。[文件存储测试](../admin/admin_test.go)检查重启及持久化失败后的运行版本。

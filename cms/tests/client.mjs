@@ -36,3 +36,13 @@ export function checked(schema, query, variables = {}) {
   )
   return doc
 }
+
+export const types = (fields) =>
+  Object.fromEntries(Object.values(fields).map((f) => [f.name, String(f.type)]))
+
+export async function execute(schema, query, variables, tenant, path) {
+  checked(schema, query, variables)
+  const result = await send(query, variables, tenant, path)
+  assert.equal(result.errors, undefined, JSON.stringify(result.errors))
+  return result.data
+}

@@ -327,17 +327,3 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 	}
 	return cfg, nil
 }
-
-// ImportRelations converts legacy settings to an editable draft without publishing.
-func ImportRelations(r Relations) Document {
-	doc := Document{Many: r.Many}
-	for _, table := range slices.Sorted(maps.Keys(r.Joins)) {
-		row := Resource{Table: table}
-		for _, name := range slices.Sorted(maps.Keys(r.Joins[table])) {
-			j := r.Joins[table][name]
-			row.Joins = append(row.Joins, LocalJoin{Name: name, Table: j.Table, Column: j.Column})
-		}
-		doc.Resources = append(doc.Resources, row)
-	}
-	return doc
-}

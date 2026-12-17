@@ -81,12 +81,12 @@ func checkGraphQLClient(t *testing.T, db *sql.DB, d catalog.Dialect) {
 	}
 }
 
-func runClient(t *testing.T, endpoints map[string]*engine.Engine, name string, args ...string) {
+func runClient[T http.Handler](t *testing.T, endpoints map[string]T, name string, args ...string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tenant := r.Header.Get("X-Tenant")
-		e := endpoints[r.URL.Path]
-		if e == nil || tenant != "A" && tenant != "B" {
+		e, ok := endpoints[r.URL.Path]
+		if !ok || tenant != "A" && tenant != "B" {
 			http.NotFound(w, r)
 			return
 		}

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../cms"
 pnpm install --frozen-lockfile
 pnpm build
 node --test tests/search.mjs tests/contract.mjs
-(cd .. && go test -tags graphql_client -race -count=1 -run "^(TestGraphQLClient|TestFileClient|TestCMSClient)$" .)
+(cd .. && go test -tags graphql_client -race -count=1 -run "^(TestGraphQLClient|TestFileClient|TestCMSClient|TestServicesClient|TestManagementClient)$" .)
 (cd ../gateway && go test -tags graphql_client -race -count=1 -run "^TestGatewayClient$" .)
 (cd ../extensions/openapi && go test -tags graphql_client -race -count=1 -run "^TestOpenAPIClient$" .)
 pnpm exec playwright install chromium

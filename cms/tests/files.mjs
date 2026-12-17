@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { parse, validate } from 'graphql'
-import { checked, discover, send } from './client.mjs'
+import { checked, discover, send, types, execute } from './client.mjs'
 
 const [, , , data, version, mimeType] = process.argv
 const schema = await discover('/graphql')
 const direct = await discover('/direct')
 const off = await discover('/off')
-const types = (fields) => Object.fromEntries(Object.values(fields).map((f) => [f.name, String(f.type)]))
 const fields = {
   key: 'String!',
   size: 'Int!',
@@ -74,12 +73,8 @@ for (const [s, path, queries] of [
     assert.ok((await send(doc, {}, 'A', path)).errors?.length)
   }
 }
-async function run(query, vars = {}, tenant = 'A', path = '/graphql') {
-  checked(path === '/direct' ? direct : schema, query, vars)
-  const result = await send(query, vars, tenant, path)
-  assert.equal(result.errors, undefined)
-  return result.data
-}
+const run = (doc, vars, tenant, path) =>
+  execute(path === '/direct' ? direct : schema, doc, vars, tenant, path)
 const [file] = samples.get(direct)
 const [list, indexedFile] = samples.get(schema)
 const one = { key: 'A/one', text: 'abc', data, contentType: 'application/octet-stream' }
