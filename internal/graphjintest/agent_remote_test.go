@@ -14,7 +14,9 @@ import (
 // A loader is reachable only from its parent. A standalone resource requires
 // its own schema registration and policy, independent of any previous query.
 func TestAgentRemotePath(t *testing.T) {
-	compilerDatabases(t, checkedInventory(t), "agent/remote_join_path_test.go", 10, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+	cases := checkedInventory(t)
+	demo := compilerDocuments(t, cases, "cmd/demo_catalog_evidence_test.go", 4)
+	compilerDatabases(t, cases, "agent/remote_join_path_test.go", 10, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 		type row = map[string]any
 		for _, tc := range []compositeTable{
 			{"path_accounts", "name VARCHAR(30),plan VARCHAR(10),status VARCHAR(10)", "(1,'A','Meridian Robotics','pro','active'),(2,'B','Meridian Robotics','pro','active'),(3,'A','a: b','basic','active')"},
@@ -48,7 +50,7 @@ func TestAgentRemotePath(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer api.Retire()
-		names := strings.NewReplacer("account_health", "accountHealth", "account_id", "accountId", "open_risk_count", "openRiskCount")
+		names := strings.NewReplacer("account_health", "accountHealth", "account_id", "accountId", "open_risk_count", "openRiskCount", "open_risks", "openRisks", "health_color", "healthColor")
 		for _, line := range []int{103, 140, 241} {
 			msg := rejectDocument(t, db, api, names.Replace(docs[line]))
 			if line == 103 && !strings.Contains(msg, "Syntax Error") || line != 103 && !strings.Contains(msg, `Cannot query field "accountHealth"`) {
@@ -73,6 +75,19 @@ func TestAgentRemotePath(t *testing.T) {
 		check(108, row{"id": 1, "name": "Meridian Robotics", "accountHealth": row{"health": 82}})
 		check(169, row{"name": "Meridian Robotics", "accountHealth": row{"health": 82, "openRiskCount": 3}})
 		if loads != 2 {
+			t.Fatal(loads)
+		}
+		counter := &queryCounter{Runner: db}
+		r := api.ExecuteOn(t.Context(), counter, names.Replace(demo[345]), "", nil)
+		if len(r.Errors) != 2 || r.Data != nil || counter.statements != 0 || loads != 2 {
+			t.Fatal(r.Errors, r.Data, counter.statements, loads)
+		}
+		if r.Errors[0].Message != `Cannot query field "openRisks" on type "HealthReport". Did you mean "openRiskCount"?` || r.Errors[0].Extensions != nil ||
+			r.Errors[1].Message != `Cannot query field "healthColor" on type "HealthReport". Did you mean "health"?` || r.Errors[1].Extensions != nil {
+			t.Fatalf("%+v %v SQL=%d loads=%d", r.Errors, r.Errors[0].Extensions, counter.statements, loads)
+		}
+		checkListResult(t, db, api, demo[336], names.Replace(demo[336]), nil, row{"accounts": []row{{"id": 1, "name": "Meridian Robotics", "accountHealth": row{"health": 82, "openRiskCount": 3}}}})
+		if loads != 3 {
 			t.Fatal(loads)
 		}
 		cfg.Resources = []engine.Resource{{Table: "path_health", PublicName: "accountHealth", Tenant: "tenant", Fields: []string{"id", "health"}}}

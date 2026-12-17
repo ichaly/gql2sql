@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -290,6 +291,75 @@ func TestWatchWorkflow(t *testing.T) {
 		var receipt string
 		if err := db.QueryRow("SELECT receipt_json FROM delivery_events e JOIN workflow_log l ON e.id=l.id AND l.actor=e.owner_ref WHERE e.delivery_status='delivered' AND e.delivery_attempts=1 AND e.retry_at IS NULL").Scan(&receipt); err != nil || receipt != `{"event":"evt1","role":"analyst","user":"user_1"}` {
 			t.Fatal(receipt, err)
+		}
+	})
+}
+
+// The host stores watch definitions. The engine must preserve the difference
+// between an empty list of records and a single aggregate row containing zero.
+func TestWatchStoredFilter(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "cmd/watch_oracle_contract_test.go", 5, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		if _, err := db.Exec("CREATE TABLE gj_watch(id INTEGER PRIMARY KEY,owner_ref VARCHAR(16),name VARCHAR(64),query TEXT,delivery_json JSON,status VARCHAR(16) DEFAULT 'active',enabled BOOLEAN DEFAULT TRUE)"); err != nil {
+			t.Fatal(err)
+		}
+		defer db.Exec("DROP TABLE gj_watch")
+		api, err := engine.New(t.Context(), db, d.dialect, engine.Config{
+			NumericScalars: true,
+			Resources: []engine.Resource{{
+				Table: "gj_watch", Tenant: "owner_ref",
+				Fields:   []string{"id", "name", "query", "delivery_json", "status", "enabled"},
+				Writable: []string{"name", "query", "delivery_json"},
+			}},
+			Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{Tenant: "A"}, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := strings.NewReplacer("gj_watch", "gjWatch", "delivery_json", "deliveryJson", "is_null", "isNull", "count_id", "countId", "insert: {", "insert: {id: 1,")
+		defer api.Retire()
+		write := api.Execute(t.Context(), names.Replace(docs[89]), "", nil)
+		got, err := json.Marshal(write.Data)
+		const name = "accounting_hourly_payments"
+		const sub = "subscription hourly_payments { payments(first: 25, after: $cursor) { id amount_cents reference recorded_at } payments_cursor }"
+		delivery := row{"kind": "inbox", "digest": row{"window": "1h"}}
+		want, _ := json.Marshal(row{"gjWatch": []row{{"id": 1, "name": name, "status": "active", "enabled": true, "deliveryJson": delivery}}})
+		if v := result(got, err, want); len(write.Errors) > 0 || v.status != "matched" {
+			t.Fatal(write.Errors, v, string(got), string(want))
+		}
+		var stored, raw string
+		if err := db.QueryRow("SELECT query,delivery_json FROM gj_watch WHERE id=1 AND owner_ref='A'").Scan(&stored, &raw); err != nil || stored != sub {
+			t.Fatal(err, stored)
+		}
+		var value row
+		if err := json.Unmarshal([]byte(raw), &value); err != nil || !reflect.DeepEqual(value, delivery) {
+			t.Fatal(err, raw)
+		}
+		if _, err := db.Exec("INSERT INTO gj_watch(id,owner_ref,name,query,delivery_json) SELECT 2,'B',name,query,delivery_json FROM gj_watch WHERE id=1"); err != nil {
+			t.Fatal(err)
+		}
+		control := compilerRows(t, db)
+		for _, tc := range []struct {
+			line, count int
+			where       string
+		}{
+			{91, 1, "query LIKE '%payments_cursor%' AND delivery_json IS NOT NULL"},
+			{105, 0, "query LIKE '%no_such_cursor%'"},
+			{100, 0, "delivery_json IS NULL"},
+			{114, 1, "query LIKE '%payments_cursor%'"},
+		} {
+			from := " FROM gj_watch WHERE owner_ref='A' AND " + tc.where
+			var rows []row
+			if tc.line == 91 || tc.line == 105 {
+				var count int
+				if err := db.QueryRow("SELECT COUNT(id)" + from).Scan(&count); err != nil || count != tc.count {
+					t.Fatal(err, count)
+				}
+				rows = []row{{"countId": count}}
+			} else {
+				rows = control("SELECT id,name"+from, tc.count, "id", "name")
+			}
+			checkListResult(t, db, api, docs[tc.line], names.Replace(docs[tc.line]), nil, row{"gjWatch": rows})
 		}
 	})
 }

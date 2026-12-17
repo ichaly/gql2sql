@@ -364,3 +364,32 @@ coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别�
 | 991、1026、1054、1073、1099、1113、1114、1116、1126、1142、1160、1179、1206、1227、1245、1290、1303 | 角色默认过滤、匿名及自定义角色的系统根可见性、运行时开关 | 角色模板与运行时报告排除。TestWorkspaceVersions 用宿主 Identify 逐请求鉴权，拒绝发布后修订不变。TestWorkspaceComposition 区分主模块与远端，未授权的管理接口不由远端补入 |
 | 1672、1686、1704、1717、1731 | 只读及执行权限矩阵、缺失脚本、拒绝改写执行记录 | 无通用脚本执行表。宿主自行定义执行权限及错误语义，不将执行请求当成普通 CRUD。项目发布权限验证不能替代脚本验收 |
 | 1800、2267、2377 | 当前配置、过期预览修订和目录修订 | TestWorkspaceVersions 的 publicationGuards、businessCoordinates 和 documentPublication 分别验证并发修订、预览与生效目录。预览绑定配置及目录，发布另校验草稿和当前版本，未采用上游补丁协议 |
+
+## 其他服务与工具 {#surface-tools}
+
+最后 58 个 other-surface 位置。行号指向冻结版本，省略文件名末尾的 _test.go。排除针对特定产品的行为仍保留来源。下表区分重放、通用行为对照和未实现的宿主功能。
+
+| 文件与行号 | 上游预期与项目处理 |
+|---|---|
+| agent/eval/generate 268、397、401、404、408、412 | TestAgentEvaluation 三库验证无效字段拒绝、根与结果别名、必要变量、操作名不改变聚合意图、普通列。缺变量零 SQL，提供变量后按租户和状态对照发票总额。自动选取评估样本属于宿主 |
+| agent/eval/oracle 34、35、64、93 | 锚点提取、匿名文档内联及客户端取最大值属于评估器。TestAgentRecovery 和 TestAgentMeasures 用显式范围与排序核对日期锚点、计数和最大项，不做文本插值 |
+| agent/eval/runner 94、436，task 56、63 | 隐藏答案、调用代理前终止和评估文件只读约束归宿主。引擎按选中操作执行，TestHeldWrites 区分同一文档的读和写。只读数据源由 TestServiceSavedQueryOwner/read_only 验证，不提供评分器 |
+| agent/remote_join_path 140、169、186、200、241，cmd/demo_catalog_evidence 336、345 | 上游可重定向独立查询。项目关系只从父级访问，独立根必须另外登记。TestAgentRemotePath 验证非法根、授权及撤权、单独登记、同名跨租户父项、一次批载入与精确结果。两个错误子字段分别提示 openRiskCount 和 health，无数据、无 SQL、无远程调用 |
+| cmd/watch_oracle_contract 89、91、100、105、114 | TestWatchStoredFilter 以显式主键写入订阅定义，直接查库核对原文、嵌套 JSON 和所有者。宿主提供状态默认值。插入另一租户相同记录后用独立 SQL 核对 LIKE、非空、反向空值、无匹配计数、普通列表。每次读一条 SQL。开启 NumericScalars 后空集计数严格为 `[{"countId":0}]`，未命中记录为 `[]`。此处只存储文本，运行订阅另测 |
+| serv/artifact_overlay 221、244 | 上游工作流不能越过写入禁令或审批。TestServiceSavedQueryOwner 按原文验证只读拒绝。可写实例补项目要求的主键条件，按登记名称调用，挂起时只返回审批错误且零 SQL。解除限制后事务内只删除 1，返回单元素列表，SQL 确认只剩 2，回滚后继续读取两条原记录 |
+| codesql/indexer 203，serv/metadata 60，serv/codesql 320、325、816、838 | TestLiveCodeIndex 与 checkCatalogLinks 核对引用目标、独立索引和变更监听。Markdown 围栏解析、上游缓存失效协议归源码服务，未声明支持 |
+| serv/codesql 231、396、453、479、489、515、547、566、571、615、666、699、708、771 | 只读文件、源码预览与应用、锁定释放、文件生命周期和禁止修改内部表均属源码编辑服务。引擎不发布源码写入或锁操作。索引读取不能替代文件变更验收 |
+| serv/agent_openapi 213、231、630 | 两条路径对象和一条审批响应示例是代理 HTTP 协议夹具，排除其事件、取消和审批响应格式 |
+| serv/openapi_request_headers 99、100、198 | 上游允许按请求配置数据源请求头。项目由宿主 Authorize 决定出站参数，TestSource、TestJoin 和 TestOpenAPIWrites 核对读取、关联和写入。上游专用 HTTP 头转发与订阅传递协议不公开 |
+| serv/bigquery_core 119、cassandra_e2e 76、89、warehouse_source 93 | 排除 BigQuery、Cassandra、Databricks 连接和方言。过滤、参数化新增和分组由三库集成及 TestCompilerWarehouseReads 对照，未运行云端驱动 |
+
+## 查询依据与错误恢复 {#suite-grounding}
+
+agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代理的回答评分、对话状态及重试调度由宿主决定。项目检查实际公开字段、权限、执行成本与结果，保留原始文档。
+
+| 行号 | 项目证据 |
+|---|---|
+| 64、87、140、183、212、240、276、311、328、351、374、389、404、542、562、648、665、829、855 | TestAgentRecovery 验证未知根、列和聚合提示，重复失败不产生隐藏查询。新版本才允许新表，正确查询对照 SQL，拒绝访问零 SQL。按日期锚点核对后续计数 |
+| 108、504、593、594、621、681 | TestAgentDocuments 对照动态文档与登记文档、多根投影、不同条件的缓存隔离和撤权。命中不能越过授权 |
+| 415、421、429、437、445、451、461、474、805、806、807、814、948、949、950、956 | TestAgentMeasures 将兼容聚合与列参数映射至公开字段，逐次检查 list、stats、count 权限，分组、排序、别名及筛选与 SQL 一致。拒绝不支持的语法，无授权调用和 SQL |
+| 881、888、893、898、906、922、926、929、938 | TestAgentStoredCount 区分真实计数和存储列，按实际读取列鉴权。别名不能使关联计数列变成聚合或规避拒绝，核对跨租户不可见的关联 |

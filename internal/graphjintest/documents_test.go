@@ -416,7 +416,7 @@ func TestServiceSavedQueryOwner(t *testing.T) {
 			}
 			defer api.Retire()
 			const blocked = "mutation blocked on read-only data source"
-			for _, doc := range []string{runner[733], docs[201], docs[267]} {
+			for _, doc := range []string{runner[733], docs[201], docs[221], docs[267]} {
 				if msg := rejectDocument(t, db, api, doc); msg != blocked {
 					t.Fatal(doc, msg)
 				}
@@ -430,6 +430,40 @@ func TestServiceSavedQueryOwner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Run("held_saved_write", func(t *testing.T) {
+			write := cfg
+			write.Resources = []engine.Resource{cfg.Resources[0]}
+			write.Resources[0].Delete = true
+			api, err := engine.New(t.Context(), db, d.dialect, write)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer api.Retire()
+			doc := strings.Replace(docs[244], "delete: true", "id: 1, delete: true", 1)
+			saved, err := api.WithDocuments([]string{doc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			counter := &queryCounter{Runner: db}
+			const op = "held_workflow_write"
+			r := saved.ExecuteOn(engine.WithWritesHeld(t.Context()), counter, "", op, nil)
+			if len(r.Errors) != 1 || r.Errors[0].Message != "mutation requires approval" || r.Data != nil || counter.statements != 0 {
+				t.Fatal(r.Errors, r.Data, counter.statements)
+			}
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			r = saved.ExecuteOn(t.Context(), tx, "", op, nil)
+			if got, _ := json.Marshal(r.Data); len(r.Errors) != 0 || string(got) != `{"users":[{"id":1}]}` {
+				t.Fatal(r.Errors, string(got))
+			}
+			var count, id int
+			if err := tx.QueryRow("SELECT COUNT(*),MIN(id) FROM registered_users").Scan(&count, &id); err != nil || count != 1 || id != 2 {
+				t.Fatal(count, id, err)
+			}
+		})
 		global, err := base.WithDocuments([]string{docs[173], docs[328]})
 		if err != nil {
 			t.Fatal(err)
