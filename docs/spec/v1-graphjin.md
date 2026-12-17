@@ -218,3 +218,55 @@
 | cross_database_mutation 9 | 78、87、102、139、149、168、213、234、238 涉及跨库调度、失败及独占动作 | [TestServiceMutations](../../gateway/mutation_test.go) 按文档顺序提交各服务。首服务失败无数据，后续失败明确返回已提交的列表、failedService 和 completedServices。独占动作混用在写入前拒绝。核对两库的工单状态和备注数，未承诺分布式回滚 |
 
 同一引擎的多根突变另测事务原子性。嵌套写入已暂存子表和父表通知，第二根批改条件失配时只返回 edited 路径的错误，两个表还原且无提交通知。更正条件后两个通知各一次，重复冲突回读不再通知。独立 SQL 逐次检查邮箱、名称、父子键和总数。
+
+## 分析与空间查询 {#compiler-analysis}
+
+本组 86 个位置，累计 584/702。路径相对 core，qcode、psql 位于 internal 内。动态调用和方言排除仍保留在分母。
+
+| 来源与位置数 | 上游预期 | 项目契约和验证 |
+| --- | --- | --- |
+| qcode/window 15、psql/window 4 | 指令解析、窗口帧、方言 SQL 和错误 | [windows](../../internal/graphjintest/window_test.go) 在 100 行重复排序键上对照手写窗口 SQL，前后翻页都核对第 4–6 行，单次读取一条 SQL。30、76、191 映射显式计算字段，271 用 TestWindowColumnNames 验证物理列。209、302–312、333–363 拒绝未发布的指令或字段。psql 13、39、70 核对运行值，120 的旧版或其他引擎版本诊断不在支持矩阵 |
+| date_window 5 | SQLite 多条件日期边界、变量和包装计数 | 同文件 date_windows 对照租户内闭区间 3 行、开区间 1 行。39–42 是四份请求，45 是循环调用 |
+| qcode/hasura_aggregate 16、psql/hasura_aggregate 7 | 包装、浅层和原生聚合等价，推断计数列，处理真实表重名 | [aggregate_forms](../../internal/graphjintest/compiler_test.go) 按表根列表核对别名、数量、金额与日期。81、99、110 验证错误，125、142 不以非空列替代主键，158 保留真实表，173–180 拒绝未发布的包装，另测去重、别名、最大值和订阅计数 |
+| qcode/column_agg 4、queryshape/aggregate 10 | 解析列参数及文本中的聚合，检查可用列 | 66 由 column_policy 拒绝越权，89、94、106 覆盖错误字段和禁用聚合。[TestAggregateSelections](../../internal/graphjintest/queryshape_test.go) 将表达式实际读取列传入 stats，按租户 SQL 对照，拒绝时不执行查询。字段别名与普通字符串不触发聚合，21 未发布的包装在授权前拒绝 |
+| qcode/geo 13、psql/geo 12 | 空间运算和距离单位的编译结果 | [点查询](../../internal/graphjintest/point_test.go) 7+6 个位置，显式经纬度、米制半径、英里换算、矩形与名称条件组合。[多边形](../../internal/graphjintest/polygon_test.go) 6+6 个位置，分别验证包含、相交、接触、重叠、被覆盖和覆盖。三库有序结果逐项对照独立 PostGIS 查询 |
+
+## 投影与模式发布 {#compiler-projection}
+
+本组 50 个位置，累计 634/702。
+
+| 来源与位置数 | 上游预期 | 项目契约和验证 |
+| --- | --- | --- |
+| psql/colref 7、colref_dialects 2、in_variable_dialects 4 | 列比较和文本、数字集合的 SQL 表达 | [column_references](../../internal/graphjintest/compiler_test.go) 根据列类型声明操作数，核对实际匹配行及不支持的列引用错误 |
+| psql/psql 4、through_column 1、array_column 1 | 配置过滤片段、复合外键和数组关系 | 38、39、51 是 TestMain 的价格上下界和用户范围配置，非独立请求。范围与角色见 range_predicates、role_union。241 和 through_column 40 用 composite_offering、shipment_paths 核对完整联合键，每条关系仅一个公开字段。array_slugs 按文本键核对关联 |
+| psql/identifier_mapping 4、sqlite 2、warehouse_read 2 | 物理名称映射、SQLite 投影、仓库读取 | TestCompilerIdentifiers 按所属表解析，archive 模式仅 PostgreSQL。TestCompilerSQLiteProjection 只在 SQLite 核对空关联和隐藏列。TestCompilerWarehouseReads 在三库先过滤明细再核对独立汇总，不声明支持外部仓库方言 |
+| qcode/duplicate_selection 6、queryshape/root 3、statistical_aggregate 3、result_columns 3 | 拒绝重复表，识别根、统计选项和返回列 | documents 按标准合并兼容选择，冲突需别名。TestCompilerRootSelections、statistics 验证实际读写、统计结果与普通别名。[TestCompilerResultColumns](../../internal/graphjintest/result_columns_test.go) 只在声明 @columns 时返回列信息 |
+| null_literal 4、watcher 3、runtime_schema_snapshot 1 | 空值写入、表变化和目录快照 | [TestCompilerNullLiteral、TestCompilerSchemaPublication、TestCompilerCatalogReload](../../internal/graphjintest/dynamic_test.go) 逐次读取已提交值，41 为动态调用。按已发布修订切换，核对第二个工作区与实际物理 SQL，排除上游定时监听实现 |
+
+## 宿主和订阅 {#compiler-host}
+
+本组 68 个位置。按 inventory.tsv 的 source 与 column 去重，八组分别为 127、121、95、67、88、86、50、68，共 702 个位置，无重叠或遗漏。这个数字包含排除项，不表示执行了 702 份独立请求。
+
+| 来源与位置数 | 上游预期 | 项目契约和验证 |
+| --- | --- | --- |
+| nanodb_search 9、nanodb_exec 8 | 内存数据库目录检索、范围与翻页 | [TestCompilerNano](../../internal/graphjintest/nano_test.go) 在三库验证全文检索、所有者范围、文本标识和分页，对照 SQL，排除 NanoDB 存储实现 |
+| federation 5、federation_dispatch 7 | 根据联邦操作分派请求 | [TestCompilerFederation](../../internal/graphjintest/federation_test.go) 核对实体、服务 SDL、协议调用次数、普通同名字段和禁用时的错误，名称子串不触发分派 |
+| qcode/remote_toplevel 7、managed_query_cursor 7、managed_query_aggregate 3 | 远程根字段、托管列表和计数 | [TestCompilerRemoteRoots、TestCompilerManagedCursor、TestCompilerManagedCounts](../../internal/graphjintest/remote_test.go) 由宿主声明远程操作，引擎对无序列表执行过滤、排序、游标定位及计数，另测订阅新增行 |
+| role_query_graphql 7、repro_sub 4、role_union 1 | 角色查询、组合模式与身份相关的订阅 | [TestCompilerRoleLookup](../../internal/graphjintest/role_lookup_test.go) 将角色查询留在私有 schema，按身份验证历史和新增行。role_union 38 是宿主配置验证，排除上游模式字符串。TestCompilerUnionRole 和 role_union 验证实际授权范围 |
+| system_subs 6、crypt 4 | 系统流游标、多个流与结果中的游标标记 | [TestCompilerSystemSubscriptions](../../internal/graphjintest/system_subs_test.go) 按身份隔离快照和续读，225 由托管列表订阅覆盖，282 按单根规则拆为独立订阅。TestCursorLiterals 验证普通文本原样返回，仅已声明的游标字段具有分页语义 |
+
+## 集成来源与声明 {#integration-sources}
+
+按固定上游的文件和函数连接 inventory.tsv 和 coverage.tsv。276 个 integration 位置中，259 个直接落在 191 个 SQL 声明内，包括静态 229、变量动态 19、动态调用或参数 11。另 5 个位置落在 TestCombinedCacheInvalidationSources、TestDisableProdSecurity 和 TestMockDB 三个独立声明内，分别为 1、3、1。剩余 12 个位置见下表。
+
+| tests 下的来源 | 上游用途 | 项目证据或排除理由 |
+| --- | --- | --- |
+| analytics_mode_test.go 15 | runUsersQuery 共用查询 | OffReturns20、ExplicitFalseReturns20、CustomDefaultLimit、OnReturnsAll 四个调用者分别验 20、20、7、100 行，见 [partitions](../../internal/graphjintest/analytics_test.go) |
+| cache_invalidation_sources_test.go 165、250 | CombinedSources 常量及其执行函数 | 与 108 的写入共属 TestCombinedCacheInvalidationSources，由 TestServiceCombinedSources 验证失效，不重复计数 |
+| core_test.go 431、499 | benchGQL 及 BenchmarkCompile 循环 | 上游编译微基准，无业务结果断言，排除出 SQL 声明。项目性能单独按[固定基准](v1-performance.md)验收 |
+| readonly_test.go 26、41、50、65、86 | 三种突变与读写辅助函数 | TestReadOnlyDB 的 AnonRole、NoRolesNoTables、RolesButNoTableConfig、WithRolesAndTables 四种配置核对写入拒绝与允许读取。可写正例另有 TestWritableDB_MutationsAllowed |
+| role_union_test.go 16、23 | finance 和 sales 两份行范围配置 | 合并、首角色和角色查询示例复用的过滤条件。按身份验行范围和可读字段，不当成独立查询 |
+
+另三个 SQL 声明无同名 integration 位置。UnrestrictedBypassesImplicitTemporal 在 review-fixture 的 analytics_mode_partition_test.go 96，PerDBOverride 检查数据库覆盖和继承配置，两项均有三库 partitions 项目证据。TestIntrospection 检查生成文件非空，原夹具只记 PostgreSQL，项目标准自省另验。共 191 + 4 + 4 + 3 = 202 个 SQL 声明。
+
+从 coverage.tsv 仅取 scope 为 sql 且对应数据库 explicit 非 not-applicable 的数据库、函数对。与 project.tsv 的 passed 键集严格相等，526 行无重复，双向差集为空。上游 skipped 仍要求项目证据。另 130 个 inventory 声明按[独立验收入口](#graphjin-独立验收入口)核对，不能用此连接推断其通过。
