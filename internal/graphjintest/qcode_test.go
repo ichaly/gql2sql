@@ -41,15 +41,19 @@ func compilerDocuments(t *testing.T, cases inventory, source string, count int) 
 	return docs
 }
 
+func (my database) testDSN() string {
+	if my.name == "sqlite" {
+		return ":memory:"
+	}
+	return os.Getenv("GRAPHJIN_TEST_" + strings.ToUpper(my.name))
+}
+
 func compilerDatabases(t *testing.T, cases inventory, source string, count int, check func(*testing.T, *sql.DB, database, map[int]string)) {
 	t.Helper()
 	docs := compilerDocuments(t, cases, source, count)
 	for _, d := range replayDatabases {
 		t.Run(d.name, func(t *testing.T) {
-			dsn := os.Getenv("GRAPHJIN_TEST_" + strings.ToUpper(d.name))
-			if d.name == "sqlite" {
-				dsn = ":memory:"
-			}
+			dsn := d.testDSN()
 			if dsn == "" {
 				t.Skip("requires disposable upstream database")
 			}

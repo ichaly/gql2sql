@@ -26,7 +26,7 @@
 
 ## 当前交接
 
-已复核[文档与关系](v1-graphjin.md#compiler-documents)、[条件与分页](v1-graphjin.md#compiler-predicates)、[外键与数据源权限](v1-graphjin.md#compiler-sources)，共 343/702 个 compiler 位置。关联继承与隐藏表从 SQLite 扩到三库。本批三库专项 21/21，另验配置转换。下一批核对 cache_key 和 swr 共 25 个位置，检查跨身份缓存隔离及修订变化。
+已复核[文档与关系](v1-graphjin.md#compiler-documents)、[条件与分页](v1-graphjin.md#compiler-predicates)、[外键与数据源权限](v1-graphjin.md#compiler-sources)、[缓存与登记文档](v1-graphjin.md#compiler-cache)，共 410/702 个 compiler 位置。本批三库专项 33/33。下一批核对写入、冲突回读与批量更新，重点验证实际持久值、错误、回滚和通知。
 
 引擎基准复核版本 1418cdc。严格项目 SQL 526/526，新增 0、回退 0。通过自省生成两个租户共 894 个根选择，修复多根和嵌套表达式升序排序。三层写入冲突、取消与通知、共享订阅计划已跑三库专项。[性能报告](v1-performance.md)给出 17 个子场景与 60000 次订阅资源诊断，嵌套分页每页少 210 次分配。CMS 分阶段全量与后续修复的首次失败、复测、代码范围分别见[验收记录](v1.md#分阶段证据)。
 

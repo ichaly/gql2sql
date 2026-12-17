@@ -3,40 +3,81 @@ package graphjintest
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"github.com/mattn/go-sqlite3"
 )
+
+// ExecuteOn bypasses the result cache. Observe QueryContext on the pooled
+// connection instead, counting a driver.ErrSkip prepare fallback only once.
+type readConnector struct {
+	base  driver.Driver
+	dsn   string
+	reads atomic.Int64
+}
+
+func (my *readConnector) Driver() driver.Driver { return my.base }
+func (my *readConnector) Connect(_ context.Context) (driver.Conn, error) {
+	conn, err := my.base.Open(my.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &readConn{conn, &my.reads}, nil
+}
+
+type readConn struct {
+	driver.Conn
+	reads *atomic.Int64
+}
+
+func (my *readConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	my.reads.Add(1)
+	return my.Conn.(driver.QueryerContext).QueryContext(ctx, q, args)
+}
+
+func observeReads(t *testing.T, base *sql.DB, d database) (*sql.DB, *atomic.Int64) {
+	t.Helper()
+	c := &readConnector{base: base.Driver(), dsn: d.testDSN()}
+	db := sql.OpenDB(c)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	return db, &c.reads
+}
+
+func checkReads(t *testing.T, reads *atomic.Int64, line int, miss bool) {
+	t.Helper()
+	var want int64
+	if miss {
+		want = 1
+	}
+	if got := reads.Load(); got != want {
+		t.Fatalf("line %d: %d SQL queries, want %d", line, got, want)
+	}
+}
 
 // Verify observable hits and row isolation instead of a private key encoding.
 // ExecuteOn deliberately bypasses the cache. Use Execute and the HTTP APQ path.
 func TestSourceCacheScope(t *testing.T) {
-	docs := compilerDocuments(t, checkedInventory(t), "core/cache_key_test.go", 18)
+	compilerDatabases(t, checkedInventory(t), "core/cache_key_test.go", 18, checkCacheScope)
+}
+
+func checkCacheScope(t *testing.T, base *sql.DB, d database, docs map[int]string) {
 	type actor struct{}
 	type row = map[string]any
 	fixture := func(first int) func(int, string, row, string, bool) {
-		db, err := sql.Open("sqlite3", ":memory:")
-		if err != nil {
-			t.Fatal(err)
+		db, reads := observeReads(t, base, d)
+		prefix := "ck_"
+		if first != 1 && d.name != "sqlite" {
+			prefix = "other_ck_"
 		}
-		db.SetMaxOpenConns(1)
-		t.Cleanup(func() { db.Close() })
-		for _, table := range []string{"users", "user", "orders", "profile", "items"} {
-			if _, err = db.Exec("CREATE TABLE "+table+"(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO "+table+" VALUES(?, 'one'),(2,'two'),(3,'admin/super'),(4,'admin:super'),(5,'admin super')", first); err != nil {
-				t.Fatal(err)
-			}
-		}
-		api, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{
-			// The two upstream documents target distinct user and users tables.
-			// Assign separate policy identifiers without renaming their public roots.
-			Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "user", Name: "UserRecord"}}},
-			Revision:  func(context.Context, engine.Runner, string, string) (string, error) { return "same", nil },
+		cfg := engine.Config{StripTablePrefixes: []string{prefix},
+			Revision: func(context.Context, engine.Runner, string, string) (string, error) { return "same", nil },
 			Policy: func(ctx context.Context, _ engine.Access) (engine.Grant, error) {
 				key, _ := ctx.Value(actor{}).(string)
 				if key == "denied" {
@@ -49,39 +90,52 @@ func TestSourceCacheScope(t *testing.T) {
 					return engine.Grant{}, nil
 				}
 				return engine.Grant{Match: row{"name": key}}, nil
-			}})
+			}}
+		values := fmt.Sprintf("(%d,'one'),(2,'two'),(3,'admin/super'),(4,'admin:super'),(5,'admin super')", first)
+		for _, name := range []string{"users", "user", "orders", "profile", "items"} {
+			addAgentTables(t, db, &cfg, agentFixture{name, "id INTEGER PRIMARY KEY,name VARCHAR(50)", values, "id name"})
+		}
+		// Keep user and users as separate upstream tables and public names.
+		for i, r := range cfg.Resources {
+			if r.Table == prefix+"user" {
+				cfg.Resources[i].Name = "UserRecord"
+			}
+		}
+		api, err := engine.New(t.Context(), db, d.dialect, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		read := watchReads(t, db)
 		client := candidate{api: api}
 		return func(line int, scope string, vars row, want string, miss bool) {
 			t.Helper()
 			doc := strings.Replace(docs[line], "$id: Int!", "$id: ID!", 1)
-			read.Store(false)
 			ctx := context.WithValue(t.Context(), actor{}, scope)
 			if line == 12 {
-				for _, q := range []string{doc, ""} {
+				for i, q := range []string{doc, ""} {
+					reads.Store(0)
 					r, err := client.persisted(ctx, "getUser", q, nil)
+					checkReads(t, reads, line, i == 0 && miss)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if v := result(r.Data, nil, []byte(want)); v.status != "matched" || read.Load() != miss {
-						t.Fatal(line, v, read.Load())
+					if v := result(r.Data, nil, []byte(want)); v.status != "matched" {
+						t.Fatal(line, v)
 					}
 				}
 				return
 			}
+			reads.Store(0)
 			r := api.Execute(ctx, doc, "", vars)
+			checkReads(t, reads, line, miss)
 			if scope == "denied" {
-				if len(r.Errors) != 1 || r.Errors[0].Message != "access denied" || r.Data != nil || read.Load() {
-					t.Fatal(line, r, read.Load())
+				if len(r.Errors) != 1 || r.Errors[0].Message != "access denied" || r.Data != nil {
+					t.Fatal(line, r)
 				}
 				return
 			}
 			raw, err := json.Marshal(r.Data)
-			if len(r.Errors) != 0 || err != nil || string(raw) != want || read.Load() != miss {
-				t.Fatalf("line %d %v %s read=%t, want %s read=%t", line, r.Errors, raw, read.Load(), want, miss)
+			if len(r.Errors) != 0 || err != nil || string(raw) != want {
+				t.Fatalf("line %d %v %s, want %s", line, r.Errors, raw, want)
 			}
 		}
 	}
@@ -112,6 +166,8 @@ func TestSourceCacheScope(t *testing.T) {
 	check(56, "one", nil, `{"user":[{"id":"1"}]}`, true)
 	check(56, "one", nil, `{"user":[{"id":"1"}]}`, false)
 	check(12, "one", nil, `{"user":[{"id":"1"}]}`, false)
+	check(12, "two", nil, `{"user":[{"id":"2"}]}`, true)
+	check(12, "one", nil, `{"user":[{"id":"1"}]}`, false)
 	for i, key := range []any{12345, "12345"} {
 		check(225, fmt.Sprint(key), nil, `{"profile":[{"id":"1"}]}`, i == 0)
 	}
@@ -128,34 +184,15 @@ func TestSourceCacheScope(t *testing.T) {
 	other(352, "one", nil, `{"users":[{"id":"9"}]}`, false)
 }
 
-func watchReads(t *testing.T, db *sql.DB) *atomic.Bool {
-	t.Helper()
-	var read atomic.Bool
-	conn, err := db.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = conn.Raw(func(v any) error {
-		v.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(code int, table, column, source string) int {
-			if code == sqlite3.SQLITE_READ {
-				read.Store(true)
-			}
-			return sqlite3.SQLITE_OK
-		})
-		return nil
-	})
-	defer conn.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &read
-}
-
 // SQL result caching follows the committed resource version even for unnamed
 // documents. Unlike the upstream SWR provider it cannot return stale rows.
 func TestSourceCacheRevision(t *testing.T) {
 	compilerDatabases(t, checkedInventory(t), "core/swr_test.go", 7, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		db, reads := observeReads(t, db, d)
 		version := "1"
+		offline := errors.New("revision unavailable")
+		var failure error
+		var reports []error
 		exec := func(q string) {
 			t.Helper()
 			if _, err := db.Exec(q); err != nil {
@@ -167,30 +204,36 @@ func TestSourceCacheRevision(t *testing.T) {
 			t.Cleanup(func() { exec("DROP TABLE " + table) })
 		}
 		exec("INSERT INTO swr_files VALUES('one','a')")
-		api, err := engine.New(t.Context(), db, d.dialect, engine.Config{
+		cfg := engine.Config{
 			Resources: []engine.Resource{
 				{Table: "swr_users", PublicName: "users", Fields: []string{"id"}},
 				{Table: "swr_files", PublicName: "files", Fields: []string{"key", "url"}},
 			},
 			Policy:   func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
-			Revision: func(context.Context, engine.Runner, string, string) (string, error) { return version, nil },
-		})
-		if err != nil {
-			t.Fatal(err)
+			Revision: func(context.Context, engine.Runner, string, string) (string, error) { return version, failure },
+			OnError:  func(_ context.Context, err error) { reports = append(reports, err) },
 		}
-		var read *atomic.Bool
-		if d.name == "sqlite" {
-			read = watchReads(t, db)
+		open := func() *engine.Engine {
+			t.Helper()
+			api, err := engine.New(t.Context(), db, d.dialect, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return api
 		}
+		api := open()
 		check := func(line int, want string, miss bool) {
 			t.Helper()
-			if read != nil {
-				read.Store(false)
-			}
+			reports = nil
+			reads.Store(0)
 			res := api.Execute(t.Context(), docs[line], "", nil)
+			checkReads(t, reads, line, miss)
+			if failure == nil && len(reports) != 0 || failure != nil && (len(reports) != 1 || reports[0] != failure) {
+				t.Fatalf("line %d: revision failure %v, reports %v", line, failure, reports)
+			}
 			data, err := json.Marshal(res.Data)
-			if err != nil || len(res.Errors) != 0 || string(data) != want || read != nil && read.Load() != miss {
-				t.Fatalf("line %d: %s %v, want %s read=%v", line, data, res.Errors, want, miss)
+			if err != nil || len(res.Errors) != 0 || string(data) != want {
+				t.Fatalf("line %d: %s %v, want %s", line, data, res.Errors, want)
 			}
 		}
 		const empty = `{"users":[]}`
@@ -198,14 +241,24 @@ func TestSourceCacheRevision(t *testing.T) {
 		check(115, empty, false)
 		check(135, empty, false)
 		exec("INSERT INTO swr_users VALUES(7)")
-		version = "2"
 		var id string
 		if err := db.QueryRow("SELECT id FROM swr_users").Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		current := fmt.Sprintf(`{"users":[{"id":%q}]}`, id)
+		// A failed version lookup may return the previous token. It must
+		// neither serve the old empty page nor populate a replacement.
+		failure = offline
+		check(84, current, true)
+		check(115, current, true)
+		failure = nil
+		version = "2"
 		check(84, current, true)
 		check(170, current, false)
+		// Same physical SQL, grant, version and pool. A new engine is cold.
+		api = open()
+		check(84, current, true)
+		check(115, current, false)
 		version = ""
 		check(157, current, true)
 		check(157, current, true)
@@ -214,6 +267,9 @@ func TestSourceCacheRevision(t *testing.T) {
 		check(234, file, true)
 		check(202, file, false)
 		exec("DELETE FROM swr_files")
+		failure = offline
+		check(202, `{"files":[]}`, true)
+		failure = nil
 		version = "4"
 		check(202, `{"files":[]}`, true)
 		check(234, `{"files":[]}`, false)

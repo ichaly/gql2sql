@@ -9,7 +9,6 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	up "github.com/dosco/graphjin/core/v3"
 )
 
@@ -26,21 +25,18 @@ func (my *learnedFiles) Put(path string, data []byte) error {
 // Learning is an explicit host choice. A subscription is saved only after
 // its first successful snapshot, regardless of how often it refreshes.
 func TestCompilerLearning(t *testing.T) {
-	docs := compilerDocuments(t, checkedInventory(t), "core/learning_mode_test.go", 2)
+	compilerDatabases(t, checkedInventory(t), "core/learning_mode_test.go", 2, checkLearning)
+}
+
+func checkLearning(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 	for _, mode := range []string{"dev", "agentic"} {
 		t.Run(mode, func(t *testing.T) {
-			db, err := sql.Open("sqlite3", ":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			db.SetMaxOpenConns(1)
-			if _, err := db.Exec("CREATE TABLE records(id INTEGER PRIMARY KEY);INSERT INTO records VALUES(1)"); err != nil {
-				t.Fatal(err)
-			}
+			cfg := documentConfig(t, db, map[string]int{"records": 1})
+			cfg.NumericScalars = false
+			cfg.Refresh = 10 * time.Millisecond
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			api, err := engine.New(ctx, db, sqlite.Dialect{}, engine.Config{Refresh: 10 * time.Millisecond, Discovery: &engine.Discovery{}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+			api, err := engine.New(ctx, db, d.dialect, cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -50,22 +46,38 @@ func TestCompilerLearning(t *testing.T) {
 			if mode == "dev" {
 				c.record = &files
 			}
-			check := func(raw []byte) {
+			expected := func(count int) map[string]any {
 				t.Helper()
-				var expected string
-				if err := db.QueryRow("SELECT json_group_array(json_object('id',CAST(id AS TEXT))) FROM (SELECT id FROM records ORDER BY id)").Scan(&expected); err != nil {
+				rows, err := db.QueryContext(ctx, "SELECT id FROM registered_records ORDER BY id")
+				if err != nil {
 					t.Fatal(err)
 				}
-				got, err := json.Marshal(json.RawMessage(raw))
-				if err != nil || string(got) != `{"records":`+expected+"}" {
-					t.Fatal(string(got), expected, err)
+				defer rows.Close()
+				want := make([]map[string]string, 0, count)
+				for rows.Next() {
+					var id string
+					if err := rows.Scan(&id); err != nil {
+						t.Fatal(err)
+					}
+					want = append(want, map[string]string{"id": id})
+				}
+				if rows.Err() != nil || len(want) != count {
+					t.Fatal(rows.Err(), want)
+				}
+				return map[string]any{"records": want}
+			}
+			check := func(raw []byte, count int) {
+				t.Helper()
+				want, _ := json.Marshal(expected(count))
+				if v := result(raw, nil, want); v.status != "matched" {
+					t.Fatal(v, string(raw), string(want))
 				}
 			}
 			res, err := c.GraphQL(ctx, docs[45], nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			check(res.Data)
+			check(res.Data, 1)
 			if _, err := c.GraphQL(ctx, `query Invalid {records{missing}}`, nil, nil); err == nil {
 				t.Fatal("invalid selection")
 			}
@@ -80,7 +92,7 @@ func TestCompilerLearning(t *testing.T) {
 			defer stream.Unsubscribe()
 			for i := range 2 {
 				if i == 1 {
-					if _, err := db.Exec("INSERT INTO records VALUES(2)"); err != nil {
+					if _, err := db.Exec("INSERT INTO registered_records VALUES(2)"); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -88,7 +100,7 @@ func TestCompilerLearning(t *testing.T) {
 				if item == nil {
 					t.Fatal("missing snapshot", ctx.Err())
 				}
-				check(item.Data)
+				check(item.Data, i+1)
 			}
 			stream.Unsubscribe()
 			for range stream.Result {
@@ -107,28 +119,13 @@ func TestCompilerLearning(t *testing.T) {
 				t.Fatal(err)
 			}
 			view := views["demo"]
-			result := view.Execute(ctx, "", "learned_query", nil)
-			if len(result.Errors) != 0 {
-				t.Fatal(result.Errors)
-			}
-			raw, err := json.Marshal(result.Data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			check(raw)
+			checkOperationResult(t, db, view, "learned query", "", "learned_query", nil, expected(2))
 			replay, err := view.Subscribe(ctx, "", "learned_subscription", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			snapshot := <-replay
-			if snapshot == nil || len(snapshot.Errors) != 0 {
-				t.Fatal(snapshot)
-			}
-			raw, err = json.Marshal(snapshot.Data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			check(raw)
+			checkFrame(t, ctx, replay, expected(2))
+			stopStream(t, cancel, replay)
 		})
 	}
 }

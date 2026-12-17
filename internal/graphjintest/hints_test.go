@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
@@ -238,6 +237,7 @@ func TestAgentRecovery(t *testing.T) {
 
 func TestAgentDocuments(t *testing.T) {
 	compilerDatabases(t, checkedInventory(t), "agent/grounding_test.go", 50, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		db, reads := observeReads(t, db, d)
 		type row = map[string]any
 		deny := false
 		cfg := engine.Config{NumericScalars: true, StripTablePrefixes: []string{"evidence_"},
@@ -273,10 +273,6 @@ func TestAgentDocuments(t *testing.T) {
 		if err := db.QueryRow("SELECT a.id,b.id,a.status FROM evidence_invoices a CROSS JOIN evidence_invoices b WHERE a.id='A' AND b.id='B'").Scan(&a, &b, &status); err != nil || a != "A" || b != "B" || status != "paid" {
 			t.Fatal(err, a, b, status)
 		}
-		observed := new(atomic.Bool)
-		if d.name == "sqlite" {
-			observed = watchReads(t, db)
-		}
 		for _, tc := range []struct {
 			line int
 			want []row
@@ -286,18 +282,20 @@ func TestAgentDocuments(t *testing.T) {
 			{504, []row{{"id": a}, {"id": b}}, true}, {504, []row{{"id": a}, {"id": b}}, false},
 			{621, []row{{"id": a, "status": status}}, true},
 		} {
-			observed.Store(false)
+			reads.Store(0)
 			res := api.Execute(t.Context(), docs[tc.line], "", nil)
+			checkReads(t, reads, tc.line, tc.miss)
 			got, err := json.Marshal(res.Data)
 			want, _ := json.Marshal(row{"invoices": tc.want})
-			if len(res.Errors) != 0 || result(got, err, want).status != "matched" || d.name == "sqlite" && observed.Load() != tc.miss {
+			if len(res.Errors) != 0 || result(got, err, want).status != "matched" {
 				t.Fatal(tc.line, res.Errors, string(got), tc.miss)
 			}
 		}
 		deny = true
-		observed.Store(false)
+		reads.Store(0)
 		res := api.Execute(t.Context(), docs[593], "", nil)
-		if len(res.Errors) != 1 || res.Errors[0].Message != "access denied" || res.Data != nil || observed.Load() {
+		checkReads(t, reads, 593, false)
+		if len(res.Errors) != 1 || res.Errors[0].Message != "access denied" || res.Data != nil {
 			t.Fatal(res.Errors)
 		}
 	})
@@ -307,6 +305,7 @@ func TestAgentDocuments(t *testing.T) {
 // rewrite attempts and exhaustion handling are not database assertions.
 func TestAgentEvidence(t *testing.T) {
 	compilerDatabases(t, checkedInventory(t), "agent/agent_test.go", 43, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		db, reads := observeReads(t, db, d)
 		type row = map[string]any
 		deny := false
 		revision := "1"
@@ -331,10 +330,6 @@ func TestAgentEvidence(t *testing.T) {
 		orders := row{"productionOrders": []row{{"productName": name}}}
 		invoices := []row{{"id": a, "status": paid}, {"id": b, "status": open}}
 		ids := row{"invoices": []row{{"id": a}, {"id": b}}}
-		observed := new(atomic.Bool)
-		if d.name == "sqlite" {
-			observed = watchReads(t, db)
-		}
 		public := strings.NewReplacer("production_orders", "productionOrders", "product_name", "productName", "invoices(limit:", "invoices(orderBy:{id:asc},limit:", "invoices {", "invoices(orderBy:{id:asc}) {")
 		run := func(line int, vars, want row, miss bool) {
 			t.Helper()
@@ -342,18 +337,19 @@ func TestAgentEvidence(t *testing.T) {
 			if vars != nil {
 				doc = strings.Replace(doc, "query", "query($id:ID!)", 1)
 			}
-			observed.Store(false)
+			reads.Store(0)
 			r := api.Execute(t.Context(), doc, "", vars)
+			checkReads(t, reads, line, miss)
 			if deny {
-				if len(r.Errors) != 1 || r.Errors[0].Message != "access denied" || r.Data != nil || observed.Load() {
+				if len(r.Errors) != 1 || r.Errors[0].Message != "access denied" || r.Data != nil {
 					t.Fatal(line, r.Errors, r.Data)
 				}
 				return
 			}
 			got, err := json.Marshal(r.Data)
 			expected, _ := json.Marshal(want)
-			if len(r.Errors) != 0 || result(got, err, expected).status != "matched" || d.name == "sqlite" && observed.Load() != miss {
-				t.Fatal(line, doc, r.Errors, string(got), string(expected), observed.Load())
+			if len(r.Errors) != 0 || result(got, err, expected).status != "matched" {
+				t.Fatal(line, doc, r.Errors, string(got), string(expected))
 			}
 		}
 		run(1108, nil, orders, true)

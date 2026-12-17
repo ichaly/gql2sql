@@ -248,12 +248,34 @@ func TestCompilerDocumentVersions(t *testing.T) {
 			t.Helper()
 			checkOperationResult(t, db, api, "root", "", "getProducts", input, want)
 		}
+		// Imports are comments. A separate fragment cannot satisfy a spread
+		// in a registered operation, even if the host has it in storage.
+		if docs[97] != docs[70] {
+			t.Fatal(docs[97])
+		}
+		external := strings.Replace(docs[99], "on users", "on Users", 1)
+		files := documentFiles{fs: up.NewOsFS(t.TempDir())}
+		if err := files.fs.Put("secret.gql", []byte(external)); err != nil {
+			t.Fatal(err)
+		}
+		partial := `#import "../secret"` + "\n" + strings.Replace(docs[71], "{ id }", "{ ...Secret }", 1)
+		if err := files.save(partial); err != nil {
+			t.Fatal(err)
+		}
+		if view, err := files.load(base); view != nil || err == nil || !strings.Contains(err.Error(), "Secret") {
+			t.Fatal(view, err)
+		}
+		inline, err := base.WithDocuments([]string{partial + "\n" + external})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkOperationResult(t, db, inline, "inline", "", "user_fields", nil, users)
 		first := load(docs[70])
 		check(first, nil, products)
 		withID := load(typed)
 		check(withID, map[string]any{"id": 4}, products)
 		missing := rows("SELECT id FROM registered_products WHERE id=5", 0, "id")
-		check(withID, map[string]any{"id": 5}, map[string]any{"products": append([]map[string]any{}, missing...)})
+		check(withID, map[string]any{"id": 5}, map[string]any{"products": missing})
 		check(load(vars[58]), nil, products)
 		next := load(docs[130])
 		check(next, nil, users)
