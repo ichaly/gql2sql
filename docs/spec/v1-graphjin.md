@@ -507,3 +507,28 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 | serv/config_mutation_deadline 14–18、52，serv/config 56 | 上游识别配置突变以延长时限，并解析来源授权过滤文本。项目沿用调用方 context，无按根改时限的分支。宿主用类型化 IDSet 表达允许集合，TestServiceRoleScopes 核对交集，无独立过滤字符串配置语言 |
 | serv/agent_profiles 126，serv/agent_selection 60、98，serv/service_identity 31、64 | 上游按账号隔离代理资料、过滤代理索引、限制服务身份委派。资料、代理索引和代用户运行属于宿主。项目登记文档按宿主显式选集隔离，见[服务端登记文档](#suite-service-docs)，不从文档推断服务身份 |
 | serv/routes_security 42 | 上游在受保护的 OpenAPI 文档路由预置 listUsers。项目 OpenAPI 扩展消费远端规范，不提供该路由。入口认证由宿主负责，不计为扩展操作通过 |
+
+## 跨服务关系、写入和订阅 {#suite-service-stream}
+
+下表列出固定上游的 114 个来源位置。路径省略 `_test.go`。来源包括同一文档的定义、动态调用、片段和宿主行为，不按位置累加 SQL 通过数。新增验证使用[跨服务测试](../../internal/graphjintest/combined_test.go)、[订阅测试](../../internal/graphjintest/service_stream_test.go)和[操作测试](../../internal/graphjintest/service_operations_test.go)。
+
+| 文件及行 | 上游原预期、项目契约与证据 |
+|---|---|
+| serv/relationship_config 63–66、68 | 上游同时接受表名和关系别名。项目只发布 category 和 item。TestServiceRelations 在没有物理外键的表上配置 Join，以独立 SQL 核对 Cables。另一 SQLite 服务通过网关批量取 item，指向外租户时为 null。两种未登记的旧名均报错且无数据。[单值关系](../gateway.md)的目标主键必须公开为 ID |
+| cmd/eval_cross_database_mutation 72、75、77、96 | 上游评估器拒绝内部任务与工单混写，报错点名两根并建议拆分，单独更新成功。项目业务网关不发布内部任务根，标准校验指明未知字段，拒绝前后查询都严格等于 SQL 的 open 和空备注。单独更新返回一行 resolved，SQL 确认备注仍为空。已发布的管理根混写由 TestWorkspaceComposition 另验，未仿制评估器提示 |
+| serv/cross_database_lock 66 | 上游正常业务跨库写入后重开连接不得挂起。[TestServiceMutationReopen](../../gateway/mutation_test.go) 检查两库重开和再写。TestServiceMutations 按文档顺序检查独立提交、部分失败、预校验和两库结果，未承诺分布式事务 |
+| cmd/subscribe_live 133，cmd/subscribe 80、140、167 | 上游 CLI 读取实时聊天、两帧用户列表、取消和 HTTP 错误。TestServiceStream 真实 POST SSE，严格比较 next 事件与独立 SQL，外租户更高编号不影响最新聊天。用户从 1 变 2，实例撤回后 complete 和 EOF。聊天流取消后两秒内处理结束。上游取消用占位根 x，改用可持续的合法订阅。无效 x 验证 HTTP 400 和字段错误。命令行参数和模拟服务的 ping 不适用 |
+| serv/metric_watch 217、267、269、279，serv/watch_routine 26、145、243、392、396 | 上游定时指标只接收普通查询，游标监控拒绝聚合订阅。项目区分快照与续读。TestServiceMetric 按 SQL 核对四次未结订单数。Execute 拒绝订阅，Subscribe 对总量返回 2、0、1 三个单元素列表。未知根零 SQL。用户游标变量显式声明，删除旁路游标根，PrepareSubscription 返回 users。阈值、代理回答和对话归属由宿主处理 |
+| serv/schedule_runner 584、616 | 上游保存工作日时区表达式并回读下次触发时间。cron 计算和任务表属于调度宿主，未将快照或重试当作定时器验证 |
+| serv/watch_first_wave 164，serv/watch_seed 170，serv/watches 32、122、132、500、691、795 | 上游要求有效的游标订阅、按所有者隔离、恢复位置和事件分页。TestWatchSeed、TestWatchOwner、TestWatchResume、TestWatchReconnect、TestCompilerSystemSubscriptions 分别核对安装、身份、持久位置、重连及独立流。普通查询不作订阅，非游标快照可用，追加流显式 follow，位置随行返回，见[订阅规格](16-subscription.md) |
+| serv/watches 343、2713、2719、2725、2731、2784、2908、2940 | 上游防止跨页依赖环、自引用和同名查询漂移。按[定义与依赖](22-compatibility.md#订阅定义与事件依赖)验证受限条件、已存集合和原事务回滚。TestWatchDependencies、TestWatchPause、TestWatchActive 复核依赖、暂停和实例切换 |
+| serv/watches 1090、1095、1100 | 上游清理孤立自动文档，保留用户订阅和普通查询。TestWatchArtifacts 和 TestWatchCascade 直接检查归属、共享引用与删除后状态，见[投递与清理](22-compatibility.md#订阅投递与清理) |
+| serv/notifications 69、77、83、86，serv/watches 2987 | 上游仅准标记已读，写错编号或他人的事件均提示不存在。TestServiceEventRead 只开放 seen 更新，拒绝直接插入和改标题。操作要求 expectedCount 为 1，未命中或不可见均为 change target unavailable，逐次查库确认另一租户未改，成功只回一行。普通无数量约束的未命中仍返回空列表。另见[通知重试与归属](22-compatibility.md#通知重试与归属) |
+| serv/watch_review 85、125、144 | 上游统一审核入口返回预览及决定。TestWatchFlowReview、TestWatchActionReview、TestWatchRevise、TestWatchFlowOutcome 按公开动作核对单键、修订和完成状态。代理补充说明和私有证据结构不进入引擎 |
+| serv/approvals 18、95、188、192、196、461、582、599、626 | 上游预演失败不得进入待审，限制审批根写入，验证决定、允许自动写和观察规则变更。项目用固定写入、版本和动作授权。TestApprovedMutation、TestAgentApproval、TestReviewTransaction、TestWatchProposal 验证预演、拒绝、恢复和归属。宿主决定自动执行限额，见[审批来源](22-compatibility.md#审批来源逐组复核) |
+| serv/mcp 114、171、190、482、488 | 上游可禁用原始查询和突变，游标缓存缺失时报错。TestServiceOperations 以文档白名单拒绝原文，以待审上下文阻止插入和删除。普通用户查询显式发布后可读，工具开关和游标编号缓存不适用 |
+| serv/mcp 518、521–524、527–531、538–546、636 | 上游按文本识别操作类型。项目以标准文档决定授权，映射至唯一表突变，片段类型改用 Users 并显式引用。注释、换行、片段前置时仍零 SQL 拒绝待审写入。操作名 mutation、普通字符串和块字符串均按查询执行。无效变量类型、非法片段、未发布字段和错误语法校验失败。636 为工具处理损坏 JSON，项目另测相同文本不能作为 GraphQL 文档执行，未模拟工具响应处理 |
+| serv/mcp_contract 124，serv/mcp_recorder 61、87、95，serv/experience 48、65、66，serv/managed_artifacts 157 | 上游验证用户条件、记录调用失败、按身份复用历史查询和保存订单。项目把条件放入完整查询，按本实例的数据源和授权执行。TestServiceOperations 比较 Ada、订单状态、账户和订单计数，非法列零 SQL。查询历史挖掘、调用日志和工件路径由宿主处理 |
+| serv/internal_store_graphql 17、28、40、78、85、88、132、133、137、144 | 上游内部角色可读受限表并按文本主键写入。项目业务实例无内部根，直接提交均拒绝。另在显式资源上用有类型变量、宿主预置所有者和同一文本主键完成插入、更新、删除，每次严格核对返回列表和数据库内容及数量，不创建内部角色 |
+| serv/discovery_coordination 519、520、530，serv/execute_truncation 30、37、62 | 上游刷新后发现新增 email 和改名列 full_name，满页提示可能截断。TestCompilerSchemaPublication 已验证相同 DDL、独立 SQL、发布和第二实例读取 fullName，自动刷新属于宿主。满页提示复用 [PageInfo](22-compatibility.md#执行结果的页长提示) |
+| serv/metadata 299、319、337、501 | 上游流程增改删同步目录镜像。工作流是宿主数据，沿用[流程发现](22-compatibility.md#工作流目录发现)对照。未把示例目录搜索计成上游脚本执行或源码镜像 |

@@ -201,3 +201,87 @@ func gatewayCheck(t *testing.T, ctx context.Context, h http.Handler) func(string
 		}
 	}
 }
+
+// The configured public name is the only relation field. A private task
+// store is never part of the business gateway's mutation schema.
+func TestServiceRelations(t *testing.T) {
+	cases := checkedInventory(t)
+	writes := compilerDocuments(t, cases, "cmd/eval_cross_database_mutation_test.go", 4)
+	compilerDatabases(t, cases, "serv/relationship_config_test.go", 5, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		cfg := exampleConfig("rel_")
+		cfg.NumericScalars = false // The target must publish an ID field for gateway batch lookup.
+		const head = "id INTEGER PRIMARY KEY,tenant VARCHAR(2),"
+		addAgentTables(t, db, &cfg,
+			agentFixture{"categories", "catid INTEGER PRIMARY KEY,tenant VARCHAR(2),name VARCHAR(16)", "(7,'A','Cables'),(8,'B','Other')", "catid name"},
+			agentFixture{"items", head + "categoryid INTEGER", "(1,'A',7),(2,'B',8)", "id categoryid"},
+			agentFixture{"support_tickets", head + "status VARCHAR(16),resolution_note VARCHAR(16)", "(3,'A','open',NULL),(4,'B','open',NULL)", "id status resolution_note"})
+		cfg.Resources[1].Joins = map[string]engine.Join{"category": {Column: "categoryid", Table: "rel_categories"}}
+		cfg.Resources[2].Writable = []string{"status", "resolution_note"}
+		app := exampleEngine(t, db, d, cfg)
+		defer app.Retire()
+		local := replayDatabases[0]
+		other, err := sql.Open(local.driver, local.testDSN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { other.Close() })
+		other.SetMaxOpenConns(1)
+		details := exampleConfig("rel_")
+		addAgentTables(t, other, &details, agentFixture{"details", head + "itemid INTEGER", "(100,'A',1),(101,'B',2)", "id"})
+		details.Resources[0].References = map[string]string{"item": "itemid"}
+		second := exampleEngine(t, other, local, details)
+		defer second.Retire()
+		h, err := gateway.Compose(t.Context(), gateway.Config{Services: []gateway.Service{{Name: "a", Local: app}, {Name: "b", Local: second}}, Relations: map[string]string{"b.Details.item": "a.Items.id"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := gatewayCheck(t, t.Context(), h)
+		items := exampleRows(t, db, "id category.name", "rel_items r JOIN rel_categories category ON category.catid=r.categoryid AND category.tenant=r.tenant WHERE r.tenant='A'", 1)
+		items[0]["id"] = fmt.Sprint(items[0]["id"])
+		want, _ := json.Marshal(map[string]any{"data": map[string]any{"items": items}})
+		check(docs[64], string(want))
+		check(docs[66], `{"data":{"details":[{"id":100,"item":{"id":"1"}}]}}`)
+		reject := func(doc, field string) {
+			t.Helper()
+			w := gatewayResponse(t.Context(), h, doc)
+			var response struct {
+				Errors []struct{ Message string }
+				Data   any
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || len(response.Errors) != 1 || response.Data != nil || !strings.Contains(response.Errors[0].Message, field) {
+				t.Fatal(doc, w.Code, w.Body.String(), err)
+			}
+		}
+		reject(docs[63], "categories")
+		reject(docs[65], "items")
+		// Cross-tenant references must not load the target.
+		if _, err := other.Exec("UPDATE rel_details SET itemid=2 WHERE id=100"); err != nil {
+			t.Fatal(err)
+		}
+		check(docs[66], `{"data":{"details":[{"id":100,"item":null}]}}`)
+		schema, err := discover(t.Context(), app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := schema.explicit(writes[72], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify := func(status string) {
+			t.Helper()
+			want := exampleRows(t, db, "id status resolution_note", "rel_support_tickets r WHERE tenant='A' AND id=3 AND status='"+status+"' AND resolution_note IS NULL", 1)
+			want[0]["id"] = fmt.Sprint(want[0]["id"])
+			checkListResult(t, db, app, writes[72], read, nil, map[string]any{"support_tickets": want})
+		}
+		verify("open")
+		mixed := writes[75] + `supportTickets(where:{id:{eq:3}},update:{status:"resolved",resolutionNote:"sorted out"}) ` + strings.Replace(writes[77], "resolution_note", "resolutionNote", 1)
+		reject(mixed, "gj_task_entry")
+		verify("open")
+		alone, err := schema.explicit(writes[96], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(alone, `{"data":{"support_tickets":[{"id":"3","status":"resolved"}]}}`)
+		verify("resolved")
+	})
+}
