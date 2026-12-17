@@ -620,3 +620,53 @@ func TestServiceDocumentLimit(t *testing.T) {
 		}
 	})
 }
+
+// A registered name selects a version only when the client omits the text.
+// Submitting a different selection under that name must fail before SQL.
+func TestServicePublishedSelection(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "serv/api_service_test.go", 5, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		cfg := exampleConfig("published_")
+		addAgentTables(t, db, &cfg,
+			agentFixture{"orders", "id INTEGER PRIMARY KEY,tenant VARCHAR(2),total INTEGER,user_id INTEGER", "(1,'A',30,7),(2,'B',50,8),(3,'A',10,7)", "id total user_id"},
+			agentFixture{"notes", "id INTEGER PRIMARY KEY,tenant VARCHAR(2),body VARCHAR(12)", "(1,'A','hello'),(2,'B','hidden')", "id body"})
+		api := exampleEngine(t, db, d, cfg)
+		defer api.Retire()
+		schema, err := discover(t.Context(), api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		published := map[int]string{}
+		for _, line := range []int{127, 131, 148, 160, 164} {
+			q, err := schema.explicit(docs[line], nil)
+			if err != nil {
+				t.Fatal(line, err)
+			}
+			published[line] = q
+		}
+		orders := func(fields string) row {
+			return row{"orders": exampleRows(t, db, fields, "published_orders r WHERE tenant='A' ORDER BY id", 2)}
+		}
+		notes := row{"notes": exampleRows(t, db, "id body", "published_notes r WHERE tenant='A'", 1)}
+		old, current := orders("id total"), orders("id")
+		checkListResult(t, db, api, "development", published[160], nil, orders("id total user_id"))
+		for _, version := range []struct {
+			line, other int
+			want        row
+		}{{127, 148, old}, {148, 127, current}} {
+			saved, err := api.WithDocuments([]string{published[version.line], published[131]})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, line := range []int{version.other, 160, 164} {
+				if msg := rejectDocument(t, db, saved, published[line]); msg != "unregistered document" {
+					t.Fatal(line, msg)
+				}
+			}
+			checkOperationResult(t, db, saved, "published", "", "myOrders", nil, version.want)
+			checkOperationResult(t, db, saved, "published", "", "myNotes", nil, notes)
+			checkDenied(t, saved, context.WithValue(t.Context(), exampleDenied{}, "orders"), db, published[version.line], nil, 0)
+		}
+	})
+}
