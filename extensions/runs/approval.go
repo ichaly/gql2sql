@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -63,19 +64,20 @@ type BindOrigin func(context.Context, *sql.Tx, string, string) (Origin, error)
 type CheckOrigin func(context.Context, *sql.Tx, string, string, Origin) error
 
 type record struct {
-	Label  string
-	Origin Origin
+	Label    string
+	ThreadID string  `json:",omitempty"`
+	Origin   *Origin `json:",omitempty"`
 }
 
-func source(kind, body string) (string, *Origin, error) {
+func source(kind, body string) (record, error) {
 	if kind == "run" {
-		return body, nil, nil
+		return record{Label: body}, nil
 	}
 	var r record
-	if kind != "origin" || json.Unmarshal([]byte(body), &r) != nil || r.Label == "" || !r.Origin.valid() {
-		return "", nil, ErrInactive
+	if kind != "origin" || json.Unmarshal([]byte(body), &r) != nil || r.Label == "" || r.Origin == nil && r.ThreadID == "" || r.Origin != nil && !r.Origin.valid() {
+		return record{}, ErrInactive
 	}
-	return r.Label, &r.Origin, nil
+	return r, nil
 }
 
 func (my Origin) valid() bool {
@@ -86,6 +88,10 @@ func (my Origin) valid() bool {
 // Label and preview are public, immutable event bodies. The deadline includes
 // the time needed to process the decision. No heartbeat extends it.
 func (my *Store) Propose(ctx context.Context, owner, slot, label, preview string, ttl time.Duration, bind BindOrigin) (string, error) {
+	return my.propose(ctx, nil, owner, slot, label, preview, ttl, bind)
+}
+
+func (my *Store) propose(ctx context.Context, threads *Threads, owner, slot, label, preview string, ttl time.Duration, bind BindOrigin) (string, error) {
 	if owner == "" || slot == "" || label == "" || preview == "" || ttl < time.Second {
 		return "", ErrInactive
 	}
@@ -95,7 +101,15 @@ func (my *Store) Propose(ctx context.Context, owner, slot, label, preview string
 	}
 	defer tx.Rollback()
 	id := rand.Text()
-	if err := changed(tx.ExecContext(ctx, my.hold, id, owner, slot, time.Now().Add(ttl).UnixMilli())); err != nil {
+	r := record{Label: label}
+	until := time.Now().Add(ttl).UnixMilli()
+	if threads != nil {
+		r.ThreadID = slot
+		err = changed(tx.ExecContext(ctx, threads.hold, id, until, owner, slot))
+	} else {
+		err = changed(tx.ExecContext(ctx, my.hold, id, owner, slot, until))
+	}
+	if err != nil {
 		return "", err
 	}
 	kind := "run"
@@ -107,7 +121,10 @@ func (my *Store) Propose(ctx context.Context, owner, slot, label, preview string
 		if !origin.valid() {
 			return "", ErrInactive
 		}
-		raw, err := json.Marshal(record{label, origin})
+		r.Origin = &origin
+	}
+	if threads != nil || bind != nil {
+		raw, err := json.Marshal(r)
 		if err != nil {
 			return "", err
 		}
@@ -140,6 +157,10 @@ type Proposal struct {
 // apply. Reauthorize inside the callback and use the given transaction for
 // all effects. Errors roll back the claim and writes together for retry.
 func (my *Store) Apply(ctx context.Context, id string, check CheckOrigin, apply func(context.Context, *sql.Tx, Proposal) (string, error)) error {
+	return my.apply(ctx, nil, id, 0, check, apply)
+}
+
+func (my *Store) apply(ctx context.Context, threads *Threads, id string, ttl time.Duration, check CheckOrigin, apply func(context.Context, *sql.Tx, Proposal) (string, error)) error {
 	if apply == nil {
 		return ErrInactive
 	}
@@ -152,16 +173,17 @@ func (my *Store) Apply(ctx context.Context, id string, check CheckOrigin, apply 
 		return err
 	}
 	var p Proposal
-	var kind, decision, body string
-	if err := tx.QueryRowContext(ctx, my.proposal, id).Scan(&p.Owner, &kind, &p.Label, &p.Preview, &decision); err != nil {
+	var kind, decision, body, slot string
+	if err := tx.QueryRowContext(ctx, my.proposal, id).Scan(&p.Owner, &kind, &p.Label, &p.Preview, &decision, &slot); err != nil {
 		return err
 	}
+	r, err := source(kind, p.Label)
+	if err != nil || (threads != nil) != (r.ThreadID != "") || threads != nil && (r.ThreadID != slot || ttl < time.Second) {
+		return ErrInactive
+	}
+	p.Label, p.Origin = r.Label, r.Origin
 	switch decision {
 	case "approved":
-		p.Label, p.Origin, err = source(kind, p.Label)
-		if err != nil {
-			return err
-		}
 		if (check == nil) != (p.Origin == nil) {
 			return ErrInactive
 		}
@@ -180,6 +202,14 @@ func (my *Store) Apply(ctx context.Context, id string, check CheckOrigin, apply 
 	}
 	if err := my.append(ctx, tx, id, body, my.finish, "result", id, time.Now().UnixMilli()); err != nil {
 		return err
+	}
+	if threads != nil && decision == "approved" {
+		if strings.TrimSpace(body) == "" {
+			return ErrInactive
+		}
+		if _, err := threads.enqueue(ctx, tx, p.Owner, r.ThreadID, followPrefix+id, body, ttl); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

@@ -257,7 +257,7 @@ func TestStockWatch(t *testing.T) {
 	if end := tx.Rollback(); err != nil || end != nil {
 		t.Fatal(err, end)
 	}
-	const pending = `{watchProposals{runId body cursor origin{kind id eventId revision}}}`
+	const pending = `{watchProposals{runId threadId body cursor origin{kind id eventId revision}}}`
 	threads, err := store.Threads("__gql2sql_ai_threads", 3)
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +270,7 @@ func TestStockWatch(t *testing.T) {
 	if err := store.Work(ctx, first.RunID, time.Minute, func(context.Context, func(string) error) (string, error) { return "已启用", nil }); err != nil {
 		t.Fatal(err)
 	}
-	run, err := store.Propose(ctx, "editor", "pause", "pauseStockWatch", "paused", time.Minute, item.BindOrigin)
+	run, err := threads.Propose(ctx, "editor", first.ThreadID, "pauseStockWatch", "paused", time.Minute, item.BindOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestStockWatch(t *testing.T) {
 		t.Fatal(proposals)
 	}
 	q := proposals[0].(row)
-	if q["runId"] != run || q["body"] != "paused" || !reflect.DeepEqual(q["origin"], row{"kind": "watch", "id": id, "eventId": item.ID, "revision": "4"}) {
+	if q["runId"] != run || q["threadId"] != first.ThreadID || q["body"] != "paused" || !reflect.DeepEqual(q["origin"], row{"kind": "watch", "id": id, "eventId": item.ID, "revision": "4"}) {
 		t.Fatal(q)
 	}
 	call("editor", `mutation($id:ID!,$cursor:String!){decideWatch(runId:$id,cursor:$cursor,allow:true){runId}}`, row{"id": run, "cursor": q["cursor"]}, true)
@@ -294,7 +294,7 @@ func TestStockWatch(t *testing.T) {
 		}
 	}
 	check("active")
-	if err := threads.Continue(ctx, run, first.ThreadID, time.Minute, w.CheckOrigin(w.resolve), func(ctx context.Context, tx *sql.Tx, p runs.Proposal) (string, error) {
+	if err := threads.Continue(ctx, run, time.Minute, w.CheckOrigin(w.resolve), func(ctx context.Context, tx *sql.Tx, p runs.Proposal) (string, error) {
 		if p.Owner != "editor" || p.Label != "pauseStockWatch" || p.Origin.ID != id || p.Preview != "paused" {
 			return "", unavailable
 		}

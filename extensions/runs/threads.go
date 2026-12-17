@@ -18,10 +18,10 @@ var ErrLimit = errors.New("thread limit reached")
 // Threads groups tasks by owner and ordered turn. The run table needs
 // nullable thread_id and turn_no with a cascading FK and a unique pair.
 type Threads struct {
-	store                                         *Store
-	limit                                         int
-	duplicate                                     func(error) bool
-	create, advance, start, remove, list, history string
+	store                                               *Store
+	limit                                               int
+	duplicate                                           func(error) bool
+	create, advance, start, remove, list, history, hold string
 }
 
 // Threads requires a unique constraint named <table>_slot on (owner_ref,slot).
@@ -33,13 +33,16 @@ func (my *Store) Threads(table string, limit int) (*Threads, error) {
 	t, b := catalog.TableSQL(my.d, table), my.d.Bind
 	suffix, duplicate := d.ConflictGet(table, catalog.UniqueKey{Name: table + "_slot", Columns: []string{"owner_ref", "slot"}})
 	scope := " WHERE owner_ref=" + b(1) + " AND id=" + b(2)
+	insert := "INSERT INTO " + my.runs + "(id,owner_ref,active_key,lease_until,state,revision,thread_id,turn_no) SELECT " + b(1) + ",owner_ref,id," + b(2)
+	from := " FROM " + t + " WHERE owner_ref=" + b(3) + " AND id=" + b(4)
 	return &Threads{store: my, limit: limit, duplicate: duplicate,
 		create:  "INSERT INTO " + t + "(owner_ref,id,slot,title,turn_no) VALUES " + catalog.BindRows(my.d, 1, 5, 0) + suffix,
 		advance: "UPDATE " + t + " SET turn_no=turn_no+1" + scope,
-		start:   "INSERT INTO " + my.runs + "(id,owner_ref,active_key,lease_until,state,revision,thread_id,turn_no) SELECT " + b(1) + ",owner_ref,id," + b(2) + ",'queued',1,id,turn_no FROM " + t + " WHERE owner_ref=" + b(3) + " AND id=" + b(4),
+		start:   insert + ",'queued',1,id,turn_no" + from,
+		hold:    insert + ",'held',2,id,NULL" + from,
 		remove:  "DELETE FROM " + t + scope + " AND NOT EXISTS (SELECT 1 FROM " + my.runs + " WHERE thread_id=" + b(3) + " AND active_key IS NOT NULL)",
 		list:    "SELECT t.id,t.title,t.turn_no,COALESCE(r.id,'') FROM " + t + " t LEFT JOIN " + my.runs + " r ON r.owner_ref=t.owner_ref AND r.active_key=t.id WHERE t.owner_ref=" + b(1) + " ORDER BY t.slot",
-		history: "SELECT r.id,r.turn_no,r.state,p.body,a.body FROM (SELECT id,turn_no,state,revision,active_key FROM " + my.runs + " WHERE owner_ref=" + b(1) + " AND thread_id=" + b(2),
+		history: "SELECT r.id,r.turn_no,r.state,p.body,a.body FROM (SELECT id,turn_no,state,revision,active_key FROM " + my.runs + " WHERE owner_ref=" + b(1) + " AND thread_id=" + b(2) + " AND turn_no IS NOT NULL",
 	}, nil
 }
 

@@ -51,7 +51,7 @@ func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 		firstPair:   "INSERT INTO " + e + "(run_id,revision,kind,body) VALUES(" + b(1) + ",1," + b(2) + "," + b(3) + "),(" + b(4) + ",2," + b(5) + "," + b(6) + ")",
 		ready:       "SELECT id FROM " + r + " WHERE state IN ('ready','refused') AND lease_until>" + b(1) + " AND id>" + b(2) + " ORDER BY id LIMIT " + b(3),
 		take:        update + "state='running' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state IN ('ready','refused')",
-		proposal:    "SELECT r.owner_ref,l.kind,l.body,q.body,a.kind FROM " + r + " r JOIN " + e + " l ON l.run_id=r.id AND l.revision=1 JOIN " + e + " q ON q.run_id=r.id AND q.revision=2 JOIN " + e + " a ON a.run_id=r.id AND a.revision=r.revision WHERE r.id=" + b(1),
+		proposal:    "SELECT r.owner_ref,l.kind,l.body,q.body,a.kind,r.active_key FROM " + r + " r JOIN " + e + " l ON l.run_id=r.id AND l.revision=1 JOIN " + e + " q ON q.run_id=r.id AND q.revision=2 JOIN " + e + " a ON a.run_id=r.id AND a.revision=r.revision WHERE r.id=" + b(1),
 		decision:    "SELECT state FROM " + r + " WHERE id=" + b(1) + " AND lease_until>" + b(2),
 		resume:      update + "state='running' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state=" + b(3),
 		finish:      terminal + b(1) + " END" + live + " AND (state" + working + " OR state='stopping')",

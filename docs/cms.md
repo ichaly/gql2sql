@@ -26,7 +26,7 @@ mutation Chat($prompt: String!, $thread: ID, $stock: AiToolApproval! = disabled,
   aiChat(prompt: $prompt, threadId: $thread, stockTool: $stock, context: $context) { threadId runId }
 }
 query Pending($after: ID) {
-  aiPendingTools(after: $after, limit: 3) { runId body cursor origin { kind id eventId revision } }
+  aiPendingTools(after: $after, limit: 3) { runId threadId body cursor origin { kind id eventId revision } }
 }
 mutation Review($id: ID!, $question: String!, $allow: Boolean!) {
   reviewAiTool(runId: $id, cursor: $question, allow: $allow) { runId }

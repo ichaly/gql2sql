@@ -74,11 +74,11 @@ func (my *Store) Events(name string, owner func(context.Context) (string, error)
 				}
 				after = seq
 				if kind == "origin" {
-					body, _, err = source(kind, body)
+					r, err := source(kind, body)
 					if err != nil {
 						return page, err
 					}
-					kind = "run"
+					kind, body = "run", r.Label
 				}
 				row := map[string]any{"kind": kind, "body": body}
 				if selected {
@@ -159,8 +159,9 @@ func (my *Store) pending(s *engine.Schema, name string, cursors engine.CursorFac
 		"kind": {Type: text}, "id": {Type: gql.NewNonNull(gql.ID)}, "eventId": {Type: gql.NewNonNull(gql.ID)}, "revision": {Type: gql.NewNonNull(gql.ID)},
 	}})
 	item := gql.NewObject(gql.ObjectConfig{Name: strcase.ToPascal(name) + "Item", Fields: gql.Fields{
-		"origin": {Type: origin, Description: "发起本次审批的来源及事件。"},
-		"runId":  {Type: gql.NewNonNull(gql.ID)}, "body": {Type: text}, "cursor": {Type: text, Description: "提交决定时使用的待审事件游标。"},
+		"threadId": {Type: gql.ID, Description: "送审时绑定的原对话。"},
+		"origin":   {Type: origin, Description: "发起本次审批的来源及事件。"},
+		"runId":    {Type: gql.NewNonNull(gql.ID)}, "body": {Type: text}, "cursor": {Type: text, Description: "提交决定时使用的待审事件游标。"},
 	}})
 	field := gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(item))), Description: "当前账号待确认的任务，按任务编号升序，after 不包含边界。", Args: gql.FieldConfigArgument{
 		"after": {Type: gql.ID}, "limit": {Type: gql.Int, DefaultValue: def},
@@ -182,7 +183,7 @@ func (my *Store) pending(s *engine.Schema, name string, cursors engine.CursorFac
 			return nil, ErrInactive
 		}
 		projection := engine.Projection(p.Info)
-		include := projection("origin")
+		include := projection("origin") || projection("threadId")
 		statement := query
 		if include {
 			statement = withOrigin
@@ -207,11 +208,16 @@ func (my *Store) pending(s *engine.Schema, name string, cursors engine.CursorFac
 			}
 			row := map[string]any{"runId": id, "body": body}
 			if raw != nil {
-				_, o, err := source("origin", *raw)
+				rec, err := source("origin", *raw)
 				if err != nil {
 					return nil, err
 				}
-				row["origin"] = map[string]any{"kind": o.Kind, "id": o.ID, "eventId": o.EventID, "revision": strconv.FormatInt(o.Revision, 10)}
+				if rec.ThreadID != "" {
+					row["threadId"] = rec.ThreadID
+				}
+				if o := rec.Origin; o != nil {
+					row["origin"] = map[string]any{"kind": o.Kind, "id": o.ID, "eventId": o.EventID, "revision": strconv.FormatInt(o.Revision, 10)}
+				}
 			}
 			if selected {
 				c, err := cursors([]string{user, id})

@@ -11,25 +11,16 @@ import (
 // rand.Text uses base32 without hyphens. One decision has one distinct turn.
 const followPrefix = "follow-"
 
-// Continue applies the decision and queues its committed summary as the
-// next prompt. The host must recover the original thread from trusted state.
-// A busy or foreign thread rolls back the approved operation as well.
-func (my *Threads) Continue(ctx context.Context, id, thread string, ttl time.Duration, check CheckOrigin, apply func(context.Context, *sql.Tx, Proposal) (string, error)) error {
-	if thread == "" || apply == nil || ttl < time.Second {
-		return ErrInactive
-	}
-	return my.store.Apply(ctx, id, check, func(ctx context.Context, tx *sql.Tx, p Proposal) (string, error) {
-		owner := p.Owner
-		summary, err := apply(ctx, tx, p)
-		if err != nil {
-			return "", err
-		}
-		if strings.TrimSpace(summary) == "" {
-			return "", ErrInactive
-		}
-		_, err = my.enqueue(ctx, tx, owner, thread, followPrefix+id, summary, ttl)
-		return summary, err
-	})
+// Propose reserves an existing conversation for its owner until decision,
+// cancellation or expiration. The proposal itself is not a chat turn.
+func (my *Threads) Propose(ctx context.Context, owner, thread, label, preview string, ttl time.Duration, bind BindOrigin) (string, error) {
+	return my.store.propose(ctx, my, owner, thread, label, preview, ttl, bind)
+}
+
+// Continue queues the approved summary only in the original conversation.
+// Releasing the proposal slot and reserving the next turn are atomic.
+func (my *Threads) Continue(ctx context.Context, id string, ttl time.Duration, check CheckOrigin, apply func(context.Context, *sql.Tx, Proposal) (string, error)) error {
+	return my.store.apply(ctx, my, id, ttl, check, apply)
 }
 
 // Followups lists unclaimed turns. Restart the scan after the last page.
@@ -61,15 +52,15 @@ func (my *Threads) Follow(ctx context.Context, id string, ttl time.Duration, gen
 	f := Followup{Turn: Turn{RunID: id}, ProposalID: parent}
 	return s.work(ctx, id, ttl, func(ctx context.Context, _ func(string) error) (string, error) {
 		var kind, label string
-		query := "SELECT c.owner_ref,c.thread_id,l.kind,l.body,a.body FROM " + s.runs + " c JOIN " + s.runs + " p ON p.owner_ref=c.owner_ref AND p.id=" + b(1) + " JOIN " + s.events + " l ON l.run_id=p.id AND l.revision=1 JOIN " + s.events + " a ON a.run_id=p.id AND a.revision=p.revision WHERE c.id=" + b(2) + " AND p.state='result' AND c.state='running'"
+		query := "SELECT c.owner_ref,c.thread_id,l.kind,l.body,a.body FROM " + s.runs + " c JOIN " + s.runs + " p ON p.owner_ref=c.owner_ref AND p.thread_id=c.thread_id AND p.turn_no IS NULL AND p.id=" + b(1) + " JOIN " + s.events + " l ON l.run_id=p.id AND l.revision=1 JOIN " + s.events + " a ON a.run_id=p.id AND a.revision=p.revision WHERE c.id=" + b(2) + " AND p.state='result' AND c.state='running'"
 		if err := s.db.QueryRowContext(ctx, query, parent, id).Scan(&f.Owner, &f.ThreadID, &kind, &label, &f.Summary); err != nil {
 			return "", err
 		}
-		_, origin, err := source(kind, label)
-		if err != nil {
-			return "", err
+		r, err := source(kind, label)
+		if err != nil || r.ThreadID != f.ThreadID {
+			return "", ErrInactive
 		}
-		f.Origin = origin
+		f.Origin = r.Origin
 		answer, err := generate(ctx, f)
 		if err == nil && strings.TrimSpace(answer) == "" {
 			return "", ErrInactive

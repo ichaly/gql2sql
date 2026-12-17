@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/extensions/runs"
 )
@@ -41,15 +42,22 @@ func TestFollowDecision(t *testing.T) {
 			return turn.ThreadID
 		}
 		id, other := start("A"), start("B")
+		owner := func(context.Context) (string, error) { return "A", nil }
+		api := setup(t, db, d, &engine.Config{Policy: policy, Extensions: []engine.Extension{store.Events("events", owner), store.Review("review", "pending", "events", owner)}})
 		proposal := func(allow bool) string {
-			id, err := store.Propose(ctx, "A", "write", "close", "preview", time.Minute, nil)
+			run, err := threads.Propose(ctx, "A", id, "close", "preview", time.Minute, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Decide(ctx, "A", id, 2, allow); err != nil {
+			counter := &counting{Runner: db}
+			got := success(t, api.ExecuteOn(ctx, counter, "{pending{runId threadId origin{id}}}", "", nil))["pending"]
+			if !reflect.DeepEqual(got, []any{map[string]any{"runId": run, "threadId": id, "origin": nil}}) || counter.queries.Load() != 1 {
+				t.Fatal(got, counter.queries.Load())
+			}
+			if err := store.Decide(ctx, "A", run, 2, allow); err != nil {
 				t.Fatal(err)
 			}
-			return id
+			return run
 		}
 		count := func(writes, notices int) {
 			t.Helper()
@@ -65,18 +73,35 @@ func TestFollowDecision(t *testing.T) {
 			_, err := tx.ExecContext(ctx, "INSERT INTO effects VALUES('write')")
 			return "approved: closed one order", err
 		}
-		if err := threads.Continue(ctx, proposal(false), id, time.Minute, nil, apply); err != nil {
+		if err := threads.Continue(ctx, proposal(false), time.Minute, nil, apply); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := threads.Propose(ctx, "A", other, "close", "preview", time.Minute, nil); !errors.Is(err, runs.ErrInactive) {
+			t.Fatal(err)
+		}
+		second := start("A")
 		parent := proposal(true)
-		if err := threads.Continue(ctx, parent, other, time.Minute, nil, apply); !errors.Is(err, runs.ErrInactive) {
+		store, threads = open()
+		if err := threads.Delete(ctx, "A", id); !errors.Is(err, runs.ErrInactive) {
+			t.Fatal(err)
+		}
+		if _, err := threads.Start(ctx, "A", id, "busy", time.Minute); err == nil {
+			t.Fatal("busy thread accepted")
+		}
+		if rows, err := threads.Messages(ctx, db, "A", id, 0, 10, false); err != nil || len(rows) != 2 || rows[1].Body != "open" {
+			t.Fatal(rows, err)
+		}
+		if list, err := threads.List(ctx, db, "A"); err != nil || len(list) != 2 || list[0].ActiveRunID != parent || list[1].ID != second || list[1].ActiveRunID != "" {
+			t.Fatal(list, err)
+		}
+		if err := store.Apply(ctx, parent, nil, apply); !errors.Is(err, runs.ErrInactive) {
 			t.Fatal(err)
 		}
 		count(0, 0)
-		if err := threads.Continue(ctx, parent, id, time.Minute, nil, apply); err != nil {
+		if err := threads.Continue(ctx, parent, time.Minute, nil, apply); err != nil {
 			t.Fatal(err)
 		}
-		if err := threads.Continue(ctx, parent, id, time.Minute, nil, apply); !errors.Is(err, runs.ErrInactive) {
+		if err := threads.Continue(ctx, parent, time.Minute, nil, apply); !errors.Is(err, runs.ErrInactive) {
 			t.Fatal(err)
 		}
 		count(1, 0)
@@ -139,7 +164,7 @@ func TestFollowDecision(t *testing.T) {
 		if err := threads.Follow(ctx, job, time.Minute, generate, notify); !errors.Is(err, runs.ErrInactive) {
 			t.Fatal(err)
 		}
-		if err := threads.Continue(ctx, proposal(true), id, time.Minute, nil, apply); err != nil {
+		if err := threads.Continue(ctx, proposal(true), time.Minute, nil, apply); err != nil {
 			t.Fatal(err)
 		}
 		ids, err = threads.Followups(ctx, "", 10)
@@ -156,5 +181,16 @@ func TestFollowDecision(t *testing.T) {
 		if err := db.QueryRow("SELECT state,body FROM jobs j JOIN job_events e ON j.id=e.run_id AND j.revision=e.revision WHERE j.id="+d.Bind(1)+" AND active_key IS NULL", ids[0]).Scan(&state, &answer); err != nil || state != "cancelled" || answer != "" {
 			t.Fatal(state, answer, err)
 		}
+		held, err := threads.Propose(ctx, "A", id, "close", "preview", time.Minute, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Cancel(ctx, "A", held); err != nil {
+			t.Fatal(err)
+		}
+		if err := threads.Delete(ctx, "A", id); err != nil {
+			t.Fatal(err)
+		}
+		count(2, 1)
 	})
 }
