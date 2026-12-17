@@ -18,6 +18,7 @@ var ErrLimit = errors.New("thread limit reached")
 // Threads groups tasks by owner and ordered turn. The run table needs
 // nullable thread_id and turn_no with a cascading FK and a unique pair.
 type Threads struct {
+	follow                                              followSQL
 	store                                               *Store
 	limit                                               int
 	duplicate                                           func(error) bool
@@ -35,7 +36,7 @@ func (my *Store) Threads(table string, limit int) (*Threads, error) {
 	scope := " WHERE owner_ref=" + b(1) + " AND id=" + b(2)
 	insert := "INSERT INTO " + my.runs + "(id,owner_ref,active_key,lease_until,state,revision,thread_id,turn_no) SELECT " + b(1) + ",owner_ref,id," + b(2)
 	from := " FROM " + t + " WHERE owner_ref=" + b(3) + " AND id=" + b(4)
-	return &Threads{store: my, limit: limit, duplicate: duplicate,
+	return &Threads{store: my, follow: my.followSQL(), limit: limit, duplicate: duplicate,
 		create:  "INSERT INTO " + t + "(owner_ref,id,slot,title,turn_no) VALUES " + catalog.BindRows(my.d, 1, 5, 0) + suffix,
 		advance: "UPDATE " + t + " SET turn_no=turn_no+1" + scope,
 		start:   insert + ",'queued',1,id,turn_no" + from,

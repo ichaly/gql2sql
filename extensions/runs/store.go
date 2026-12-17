@@ -15,12 +15,15 @@ import (
 
 var ErrInactive = errors.New("run unavailable")
 
+type workSQL struct{ claim, renew, finish string }
+
 type Store struct {
+	workSQL
 	d                                                 catalog.Dialect
 	runs, events                                      string
 	db                                                *sql.DB
-	start, claim, renew, cancel, drop                 string
-	appendEvent, finish, expired, sweep, recover      string
+	start, cancel, drop                               string
+	appendEvent, expired, sweep, recover              string
 	record, read                                      string
 	ask, decide, decision, resume                     string
 	hold, automatic, firstPair, ready, take, proposal string
@@ -38,9 +41,12 @@ func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 	release := update + advance + ",active_key=NULL,lease_until=NULL,state="
 	terminal := release + "CASE WHEN state='stopping' THEN 'cancelled' ELSE "
 	return &Store{db: db, d: d, runs: r, events: e,
+		workSQL: workSQL{
+			claim:  update + "lease_until=" + b(1) + ",state='running'" + live + " AND state='queued'",
+			renew:  update + "lease_until=" + b(1) + live + " AND state" + working,
+			finish: terminal + b(1) + " END" + live + " AND (state" + working + " OR state='stopping')",
+		},
 		start:       insert + ",'queued',1)",
-		claim:       update + "lease_until=" + b(1) + ",state='running'" + live + " AND state='queued'",
-		renew:       update + "lease_until=" + b(1) + live + " AND state" + working,
 		drop:        release + "'cancelled' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state IN ('queued','held','ready','refused')",
 		cancel:      update + "state='stopping' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state" + working,
 		appendEvent: update + advance + " WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state='running'",
@@ -54,7 +60,6 @@ func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 		proposal:    "SELECT r.owner_ref,l.kind,l.body,q.body,a.kind,r.active_key FROM " + r + " r JOIN " + e + " l ON l.run_id=r.id AND l.revision=1 JOIN " + e + " q ON q.run_id=r.id AND q.revision=2 JOIN " + e + " a ON a.run_id=r.id AND a.revision=r.revision WHERE r.id=" + b(1),
 		decision:    "SELECT state FROM " + r + " WHERE id=" + b(1) + " AND lease_until>" + b(2),
 		resume:      update + "state='running' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state=" + b(3),
-		finish:      terminal + b(1) + " END" + live + " AND (state" + working + " OR state='stopping')",
 		expired:     "SELECT id FROM " + r + " WHERE lease_until<=" + b(1) + " ORDER BY lease_until,id LIMIT 200",
 		recover:     update + advance + ",state='queued',lease_until=" + b(1) + " WHERE id=" + b(2) + " AND lease_until<=" + b(3) + " AND state='running' AND revision=1",
 		sweep:       terminal + "'failed' END WHERE id=" + b(1) + " AND lease_until<=" + b(2),
@@ -120,22 +125,21 @@ func (my *Store) Work(ctx context.Context, id string, ttl time.Duration, run fun
 	if strings.HasPrefix(id, followPrefix) || run == nil {
 		return ErrInactive
 	}
-	return my.work(ctx, id, ttl, "", run, nil)
+	return my.work(ctx, id, ttl, &my.workSQL, run, nil)
 }
 
-func (my *Store) work(ctx context.Context, id string, ttl time.Duration, guard string, run func(context.Context, func(string) error) (string, error), commit func(context.Context, string) error) error {
+func (my *Store) work(ctx context.Context, id string, ttl time.Duration, q *workSQL, run func(context.Context, func(string) error) (string, error), commit func(context.Context, string) error) error {
 	if ttl < time.Second {
 		return ErrInactive
 	}
 	now := time.Now()
-	if err := changed(my.db.ExecContext(ctx, my.claim+guard, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
+	if err := changed(my.db.ExecContext(ctx, q.claim, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
 		return err
 	}
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		renew := my.renew + guard
 		ticker := time.NewTicker(min(ttl/3, time.Second))
 		defer ticker.Stop()
 		for {
@@ -145,7 +149,7 @@ func (my *Store) work(ctx context.Context, id string, ttl time.Duration, guard s
 				return
 			case <-ticker.C:
 				now := time.Now()
-				if err := changed(my.db.ExecContext(work, renew, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
+				if err := changed(my.db.ExecContext(work, q.renew, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
 					if work.Err() != nil {
 						err = nil
 					}
@@ -168,7 +172,7 @@ func (my *Store) work(ctx context.Context, id string, ttl time.Duration, guard s
 	if state == "result" && commit != nil {
 		return commit(final, body)
 	}
-	if end := my.write(final, id, body, my.finish+guard, state, id, time.Now().UnixMilli()); end != nil {
+	if end := my.write(final, id, body, q.finish, state, id, time.Now().UnixMilli()); end != nil {
 		return end
 	}
 	return errors.Join(err, monitor, ctx.Err())
