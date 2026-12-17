@@ -117,7 +117,7 @@ const button = (p: Page, name: string) => p.getByRole('button', { name, exact: t
 test('手动发送通知只投递到本租户的活跃接收人，失败整批回滚', async ({ page: p }) => {
   const send = (ids: string[], token = env.CMS_EDITOR_TOKEN!) =>
     graphql(p, token, {
-      query: 'mutation Send($ids:[ID!]!){sendNotification(recipients:$ids,subject:"通知验收")}',
+      query: 'mutation Send($ids:[ID!]!){sendNotification(requestId:"invalid",recipients:$ids,subject:"通知验收")}',
       variables: { ids },
     })
   const filter = " FROM app_notifications WHERE subject='通知验收'"
@@ -159,8 +159,25 @@ test('手动发送通知只投递到本租户的活跃接收人，失败整批�
   await dialog.getByLabel('内容读者').check()
   await dialog.getByLabel('主题').fill('通知验收')
   await dialog.getByLabel('正文').fill('  核对内容 <b>草稿</b>  ')
-  await dialog.getByRole('button', { name: '发送', exact: true }).click()
+  // Drop the first response only after the server has committed.
+  const keys: string[] = []
+  await p.route('**/graphql', async route => {
+    const req = route.request()
+    if (!req.postData()?.includes('mutation Send(')) return route.continue()
+    keys.push(req.postDataJSON().variables.requestId)
+    const response = await route.fetch()
+    expect((await response.json()).data).toEqual({ sendNotification: true })
+    if (keys.length === 1) return route.abort('failed')
+    await route.fulfill({ response })
+  })
+  const submit = dialog.getByRole('button', { name: '发送', exact: true })
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  expect(sql('SELECT count(*)' + filter)).toBe('2')
+  await submit.click()
   await expect(dialog).toHaveCount(0)
+  expect(keys[0]).toBeTruthy()
+  expect(keys).toEqual([keys[0], keys[0]])
   await button(p, 'English').click()
   await button(p, 'Send notification').click()
   await expect(dialog.getByLabel('Subject')).toHaveValue('')
@@ -184,7 +201,22 @@ test('手动发送通知只投递到本租户的活跃接收人，失败整批�
       { id: expect.anything(), sender: 'editor', message: '核对内容 <b>草稿</b>', articleId: null },
     ])
   }
+  const replay = (ids: string[], subject = '通知验收') =>
+    graphql(p, env.CMS_EDITOR_TOKEN!, {
+      query: 'mutation Retry($key:ID!,$ids:[ID!]!,$subject:String!){sendNotification(requestId:$key,recipients:$ids,subject:$subject,message:"核对内容 <b>草稿</b>")}',
+      variables: { key: keys[0], ids, subject },
+    })
+  const id = sql('SELECT id' + filter + " AND recipient='publisher'")
+  const seen = await graphql(p, env.CMS_PUBLISHER_TOKEN!,
+    'mutation{notifications(id:' + id + ',update:{state:"read"}){state}}')
+  expect(seen.data.notifications).toEqual([{ state: 'read' }])
+  expect((await replay(['reader', 'publisher'])).data).toEqual({ sendNotification: true })
+  expect((await replay(['editor', 'reader'], '改写')).errors?.map((e: Error) => e.message))
+    .toEqual(['operation failed'])
+  expect(sql("SELECT count(*) FROM app_notifications WHERE subject='改写'")).toBe('0')
+  expect(sql('SELECT recipient,state' + filter + ' ORDER BY recipient')).toBe('publisher|read\nreader|unread')
   sql('DELETE' + filter + " AND sender='editor' AND tenant_id='A'")
+  expect((await replay(['publisher', 'reader'])).data).toEqual({ sendNotification: true })
   expect(rows()).toBe('')
 })
 test('通知归档批量移动和恢复保留已读状态，仅收件人可操作', async ({ page: p }) => {
@@ -3782,7 +3814,7 @@ test('邮件通知按收件人偏好在事务提交后投递，取消时清理�
   const notices = () => sql('SELECT count(*) FROM app_notifications' + targets)
   const edit = (doc: string) => graphql(p, env.CMS_EDITOR_TOKEN!, 'mutation{' + doc + '}')
   const send = (subject: string) =>
-    'sendNotification(recipients:["' + a + '","' + b + '"],subject:"' + subject + '",message:"Notice body **bold**")'
+    'sendNotification(requestId:"' + crypto.randomUUID() + '",recipients:["' + a + '","' + b + '"],subject:"' + subject + '",message:"Notice body **bold**")'
   const set = (who: string, value: boolean) =>
     graphql(p, who, 'mutation{setEmailNotifications(emailNotifications:' + value + ')}')
   expect((await set(env.CMS_EDITOR_TOKEN!, true)).errors).toHaveLength(1)
@@ -3798,12 +3830,15 @@ test('邮件通知按收件人偏好在事务提交后投递，取消时清理�
   expect(sql("SELECT email FROM app_accounts WHERE email_notifications")).toBe(first)
   const { smtp, messages } = await mailbox()
   try {
-    const rollback = await edit('a:' + send('Rollback') + ' b:sendNotification(recipients:[],subject:"Stop")')
+    const rollback = await edit('a:' + send('Rollback') + ' b:sendNotification(requestId:"stop",recipients:[],subject:"Stop")')
     expect(rollback.errors?.map((e: Error) => e.message)).toEqual(['operation failed'])
     expect(rollback.data).toBeNull()
     expect(notices()).toBe('0')
     expect(pending()).toBe('0')
-    expect((await edit(send('First'))).data.sendNotification).toBe(true)
+    const firstSend = send('First')
+    expect((await edit(firstSend)).data.sendNotification).toBe(true)
+    await expect.poll(pending).toBe('0')
+    expect((await edit(firstSend)).data.sendNotification).toBe(true)
     await expect.poll(pending).toBe('0')
     expect(notices()).toBe('2')
     expect(messages).toHaveLength(1)
@@ -3931,8 +3966,8 @@ test('通知邮件重试沿用消息编号，同内容的新通知使用独立�
   const pending = " FROM app_notification_mail WHERE account_id='" + id + "'"
   const send = async (origin: string) => {
     const result = await graphql(p, env.CMS_EDITOR_TOKEN!, {
-      query: 'mutation($id:ID!){sendNotification(recipients:[$id],subject:"Retry notice",message:"Same")}',
-      variables: { id },
+      query: 'mutation($id:ID!,$key:ID!){sendNotification(requestId:$key,recipients:[$id],subject:"Retry notice",message:"Same")}',
+      variables: { id, key: crypto.randomUUID() },
     }, origin + '/graphql')
     expect(result.errors).toBeFalsy()
     expect(result.data.sendNotification).toBe(true)
@@ -3979,8 +4014,8 @@ test('邮件投递重启恢复，两个实例同时到期只投递一次', async
   const pending = " FROM app_notification_mail WHERE account_id='" + id + "'"
   const send = async (origin: string, subject: string) => {
     const result = await graphql(p, env.CMS_EDITOR_TOKEN!, {
-      query: 'mutation Mail($id:ID!,$subject:String!){sendNotification(recipients:[$id],subject:$subject,message:"**Restart**")}',
-      variables: { id, subject },
+      query: 'mutation Mail($id:ID!,$subject:String!,$key:ID!){sendNotification(requestId:$key,recipients:[$id],subject:$subject,message:"**Restart**")}',
+      variables: { id, subject, key: crypto.randomUUID() },
     }, origin + '/graphql')
     expect(result.errors).toBeFalsy()
     expect(result.data.sendNotification).toBe(true)

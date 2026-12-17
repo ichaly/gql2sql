@@ -15,11 +15,13 @@ const subject = ref('')
 const body = ref('')
 const busy = ref(false)
 const error = ref('')
+let requestId = ''
 
 async function compose() {
   busy.value = true
   try {
     choices.value = { target: directory, rows: await listChoices(directory) }
+    requestId = crypto.randomUUID()
     recipients.value = []
     subject.value = body.value = error.value = ''
   } catch (e) {
@@ -34,8 +36,8 @@ async function send() {
   error.value = ''
   try {
     await request(
-      'mutation Send($ids:[ID!]!,$subject:String!,$message:String){sendNotification(recipients:$ids,subject:$subject,message:$message)}',
-      { ids: recipients.value, subject: subject.value, message: body.value },
+      'mutation Send($requestId:ID!,$ids:[ID!]!,$subject:String!,$message:String){sendNotification(requestId:$requestId,recipients:$ids,subject:$subject,message:$message)}',
+      { requestId, ids: recipients.value, subject: subject.value, message: body.value },
     )
     choices.value = undefined
     toast.add({ title: tr('通知已发送', 'Notification sent') })

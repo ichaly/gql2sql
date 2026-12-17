@@ -358,7 +358,7 @@ func TestStockWatch(t *testing.T) {
 		return answer + "未提出其他变更。", err
 	}
 	notify := func(ctx context.Context, tx *sql.Tx, f runs.Followup, answer string) error {
-		res := api.ExecuteOn(session{id: f.Owner}.context(ctx), tx, `mutation Notice($answer:String!){sendNotification(recipients:["editor"],subject:"审批跟进",message:$answer)}`, "", row{"answer": answer})
+		res := api.ExecuteOn(session{id: f.Owner}.context(ctx), tx, `mutation Notice($answer:String!,$request:ID!){sendNotification(requestId:$request,recipients:["editor"],subject:"审批跟进",message:$answer)}`, "", row{"request": f.RunID, "answer": answer})
 		if len(res.Errors) != 0 || !reflect.DeepEqual(res.Data, row{"sendNotification": true}) {
 			return fmt.Errorf("notice: %v", res.Errors)
 		}

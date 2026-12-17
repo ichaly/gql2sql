@@ -36,7 +36,7 @@ func TestStockRule(t *testing.T) {
 		}
 		return res.Data.(row)["products"].([]any), nil
 	}, Notify: func(ctx context.Context, tx *sql.Tx, c runs.Change) error {
-		res := api.ExecuteOn(ctx, tx, `mutation Note($text:String!){sendNotification(recipients:["editor"],subject:"自动补货",message:$text)}`, "", row{"text": fmt.Sprintf("已按规则更新 %d 件商品的库存。", c.Rows)})
+		res := api.ExecuteOn(ctx, tx, `mutation Note($text:String!,$request:ID!){sendNotification(requestId:$request,recipients:["editor"],subject:"自动补货",message:$text)}`, "", row{"request": c.RunID, "text": fmt.Sprintf("已按规则更新 %d 件商品的库存。", c.Rows)})
 		if len(res.Errors) != 0 || !reflect.DeepEqual(res.Data, row{"sendNotification": true}) {
 			return fmt.Errorf("notice: %v", res.Errors)
 		}

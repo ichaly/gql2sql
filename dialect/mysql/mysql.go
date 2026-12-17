@@ -227,3 +227,10 @@ func (my Dialect) CursorDate(expr string) string { return "CAST(" + expr + " AS 
 func (my Dialect) Statistic(function, operand string) (string, int) {
 	return function + "(" + operand + ")", 1
 }
+
+// IgnoreDuplicateKey is for dedicated receipt tables with one unique key.
+// Unlike INSERT IGNORE it preserves other errors.
+func (my Dialect) IgnoreDuplicateKey(column string) string {
+	key := my.Quote(column)
+	return " ON DUPLICATE KEY UPDATE " + key + "=" + key
+}

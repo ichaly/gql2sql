@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"maps"
 	"regexp"
@@ -13,15 +14,17 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/extensions/outbox"
 	gql "github.com/gql-go/graphql"
 )
 
-// Membership and account status are checked by the insert itself. A missing or
-// duplicate recipient fails the action and rolls back the entire delivery.
+// Always reauthorize all recipients, including replays. A receipt and the
+// notification (including its mail trigger) commit in the same transaction.
 func sendNotification(d catalog.Dialect, notices mailWake) engine.Action {
-	b := d.Bind
-	prefix := "INSERT INTO app_notifications(tenant_id,recipient,sender,subject,message) SELECT tenant_id,id," + b(1) + "," + b(2) + "," + b(3) + " FROM app_accounts WHERE tenant_id=" + b(4) + " AND status='active' AND id IN "
+	active := "SELECT id FROM app_accounts WHERE tenant_id=" + d.Bind(1) + " AND status='active' AND id IN "
+	const insert = "INSERT INTO app_notifications(tenant_id,recipient,sender,subject,message) VALUES "
 	return engine.Action{Resource: "AppNotification", Description: "向同一工作区的 1 至 100 位不同的活跃账号发送站内通知。", Type: gql.NewNonNull(gql.Boolean), Args: gql.FieldConfigArgument{
+		"requestId":  {Type: gql.NewNonNull(gql.ID), Description: "同一次发送重试沿用原编号。新通知使用新编号，每个接收人只投递一次。"},
 		"recipients": {Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.ID)))},
 		"subject":    {Type: gql.NewNonNull(gql.String)},
 		"message":    {Type: gql.String},
@@ -33,12 +36,48 @@ func sendNotification(d catalog.Dialect, notices mailWake) engine.Action {
 		if len(ids) == 0 || len(ids) > 100 || subject == "" || utf8.RuneCountInString(subject) > 120 || strings.IndexFunc(subject, unicode.IsControl) >= 0 || utf8.RuneCountInString(body) > 4000 || strings.ContainsRune(body, 0) {
 			return nil, unavailable
 		}
-		sender := ctx.Value(identity{}).(session).id
-		result, err := notices.insert(ctx, r, prefix+catalog.BindRows(d, 1, len(ids), 4), append([]any{sender, subject, body, g.Tenant}, ids...)...)
+		key := args["requestId"].(string)
+		tx, ok := r.(*sql.Tx)
+		if !ok || strings.TrimSpace(key) == "" || len(key) > 128 || strings.IndexFunc(key, unicode.IsControl) >= 0 {
+			return nil, unavailable
+		}
+		rows, err := tx.QueryContext(ctx, active+catalog.BindRows(d, 1, len(ids), 1)+" ORDER BY id"+rowLock(d), append([]any{g.Tenant}, ids...)...)
 		if err != nil {
 			return nil, err
 		}
-		if n, err := result.RowsAffected(); err != nil || n != int64(len(ids)) {
+		defer rows.Close()
+		targets := make([]string, 0, len(ids))
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			targets = append(targets, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(targets) != len(ids) {
+			return nil, unavailable
+		}
+		sender := ctx.Value(identity{}).(session).id
+		event := digest(g.Tenant + "\x00" + sender + "\x00" + key)
+		fresh, err := outbox.Claim(ctx, tx, d, "app_notification_receipts", event, digest(subject+"\x00"+body), targets)
+		if err != nil {
+			return nil, err
+		}
+		if len(fresh) == 0 {
+			return true, nil
+		}
+		values := make([]any, 0, 5*len(fresh))
+		for _, id := range fresh {
+			values = append(values, g.Tenant, id, sender, subject, body)
+		}
+		result, err := notices.insert(ctx, tx, insert+catalog.BindRows(d, len(fresh), 5, 0), values...)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != int64(len(fresh)) {
 			return nil, unavailable
 		}
 		return true, nil

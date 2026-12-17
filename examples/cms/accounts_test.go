@@ -444,7 +444,7 @@ func TestNotificationMail(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name, want := range map[string]bool{"emailNotifications": enabled, "setEmailNotifications": enabled, "notificationMail": false, "appNotificationMail": false} {
+		for name, want := range map[string]bool{"emailNotifications": enabled, "setEmailNotifications": enabled, "notificationMail": false, "appNotificationMail": false, "notificationReceipts": false, "appNotificationReceipts": false} {
 			if strings.Contains(string(info), `"name":"`+name+`"`) != want {
 				t.Fatal(name, enabled)
 			}
@@ -456,19 +456,33 @@ func TestNotificationMail(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		const send = `sendNotification(recipients:["reader"],subject:"Commit test")`
+		const send = `sendNotification(requestId:"commit-test",recipients:["reader"],subject:"Commit test")`
 		if res := notices.Execute(ctx, "mutation{"+send+"}", "", nil); len(res.Errors) != 1 || res.Errors[0].Message != "unregistered document" || res.Data != nil || len(sec.notices) != 0 {
 			t.Fatal(res.Errors, len(sec.notices))
 		}
-		if res := api.Execute(ctx, `mutation{a:`+send+` b:sendNotification(recipients:[],subject:"Fail")}`, "", nil); len(res.Errors) != 1 || res.Data != nil || len(sec.notices) != 0 {
+		if res := api.Execute(ctx, `mutation{a:`+send+` b:sendNotification(requestId:"fail",recipients:[],subject:"Fail")}`, "", nil); len(res.Errors) != 1 || res.Data != nil || len(sec.notices) != 0 {
 			t.Fatal(res.Errors, len(sec.notices))
 		}
 		if res := api.Execute(ctx, "mutation{"+send+"}", "", nil); len(res.Errors) != 0 || len(sec.notices) != 1 {
 			t.Fatal(res.Errors, len(sec.notices))
 		}
+		<-sec.notices
+		checkReplay := func(want int) {
+			t.Helper()
+			res := api.Execute(ctx, "mutation{"+send+"}", "", nil)
+			if len(res.Errors) != 0 || len(sec.notices) != 0 {
+				t.Fatal(res.Errors, len(sec.notices))
+			}
+			var n int
+			if err := db.QueryRow("SELECT count(*) FROM app_notifications WHERE recipient='reader' AND subject='Commit test'").Scan(&n); err != nil || n != want {
+				t.Fatal(n, err)
+			}
+		}
+		checkReplay(1)
 		if _, err = db.Exec("DELETE FROM app_notifications WHERE recipient='reader' AND subject='Commit test'"); err != nil {
 			t.Fatal(err)
 		}
+		checkReplay(0)
 	}
 }
 

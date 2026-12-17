@@ -593,8 +593,22 @@ mutation TriggerFlow($id: ID!, $keys: [ID!]!, $values: JSON) {
 
 ```graphql
 mutation {
-  sendNotification(recipients: ["publisher", "reader"], subject: "校对安排", message: "请查看本期草稿。")
+  sendNotification(requestId: "proof-2026-12-17-1", recipients: ["publisher", "reader"], subject: "校对安排", message: "请查看本期草稿。")
 }
+```
+
+每次新发送使用新的 `requestId`，最长 128 字节，禁止空白编号和控制字符。发送弹窗在同一次打开期间重试沿用原编号。服务端每次都检查权限和账号状态，按工作区、发送人、请求编号和接收人去重。主题和正文去掉首尾空白后必须与该接收人的首次投递一致。部分接收人重复时只新增其余通知。已读、归档、删除都不会清除回执。关闭后重新打开弹窗会创建新编号。
+
+已有库须先创建内部回执表，保留回执才能阻止旧请求重复投递。表中不存储通知正文或原请求编号。升级前发送的通知没有回执，不能追溯去重。
+
+```sql
+CREATE TABLE app_notification_receipts (
+  event_id VARCHAR(64) NOT NULL,
+  target_id VARCHAR(32) NOT NULL,
+  payload_hash VARCHAR(64) NOT NULL,
+  batch_id VARCHAR(32) NOT NULL,
+  PRIMARY KEY (event_id, target_id)
+);
 ```
 
 已有示例库升级前须将 `app_notifications.article_id` 改为可空，保留原外键，扩展 `subject` 为 `VARCHAR(120) NOT NULL`，新增可空的 `sender VARCHAR(32)`、`message TEXT`。未启用归档的库还须在 `app_notifications` 新增 `status VARCHAR(12) NOT NULL DEFAULT 'inbox' CHECK(status IN ('inbox','archived'))`，并将索引 `inbox` 按租户、接收人、位置和编号排序。收件人由服务端身份决定。

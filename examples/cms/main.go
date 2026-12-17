@@ -566,7 +566,7 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			}
 			return g, nil
 		},
-		Discovery: &engine.Discovery{Exclude: []string{"app_public_policies", "app_permissions.category_key", "app_permissions.author_key", "app_actor", "app_item_ids", "app_events.change_data", "app_events.category_at_event", "app_products.cover_kind", "app_assets.image_flag", "app_store", "app_storage", "app_uploads", "app_parts", "app_bookmarks", "app_sessions", "app_accounts.avatar_kind", "app_site_settings.image_kind", "app_notification_mail", "app_accounts.email_notifications", "app_accounts.ui_language", "app_accounts.ui_appearance", "app_accounts.last_page", "app_accounts.password_hash", "app_accounts.otp_secret", "app_accounts.otp_step"}, Overrides: []engine.Resource{
+		Discovery: &engine.Discovery{Exclude: []string{"app_public_policies", "app_permissions.category_key", "app_permissions.author_key", "app_actor", "app_item_ids", "app_events.change_data", "app_events.category_at_event", "app_products.cover_kind", "app_assets.image_flag", "app_store", "app_storage", "app_uploads", "app_parts", "app_bookmarks", "app_sessions", "app_accounts.avatar_kind", "app_site_settings.image_kind", "app_notification_mail", "app_notification_receipts", "app_accounts.email_notifications", "app_accounts.ui_language", "app_accounts.ui_appearance", "app_accounts.last_page", "app_accounts.password_hash", "app_accounts.otp_secret", "app_accounts.otp_step"}, Overrides: []engine.Resource{
 			{Name: "AppStockEvent", Table: "app_stock_events", Tenant: "owner_ref", Fields: []string{"id", "revision", "delivery_status", "created_at", "seen"}, Operations: []string{"get", "list"}},
 			{Name: "AppStockWatch", Table: "app_stock_watches", Tenant: "owner_ref", Fields: []string{"id", "action_hash", "approved_hash", "rejected_hash", "flow_hash", "approved_flow_hash", "rejected_flow_hash", "flow_preview", "state", "failure_count", "retry_at"}, Operations: []string{"get", "list"}},
 			{Table: "app_dashboard_readers", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
@@ -778,8 +778,8 @@ func seed(db *sql.DB, driver string) error {
 			if err := db.QueryRow("SELECT id FROM app_registration_settings WHERE id=1 AND tenant_id='A' AND email_filter IS NOT NULL AND (default_role IS NULL OR default_role IN (SELECT name FROM app_roles WHERE tenant_id='A')) AND verify_email IN (0,1)").Scan(&id); err != nil {
 				return fmt.Errorf("请检查注册设置表及初始记录: %w", err)
 			}
-			if err := db.QueryRow("SELECT count(a.theme_overrides)+count(a.ui_appearance)+count(a.email_notifications)+count(m.retry_at)+count(m.message_id) FROM app_notification_mail m JOIN app_accounts a ON a.id=m.account_id WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移账号外观和邮件偏好、通知投递表及其触发器: %w", err)
+			if err := db.QueryRow("SELECT count(a.theme_overrides)+count(a.ui_appearance)+count(a.email_notifications)+count(m.retry_at)+count(m.message_id)+count(r.payload_hash)+count(r.batch_id) FROM app_notification_mail m JOIN app_accounts a ON a.id=m.account_id JOIN app_notification_receipts r ON r.target_id=m.account_id WHERE 1=0").Scan(&id); err != nil {
+				return fmt.Errorf("请先迁移账号外观和邮件偏好、通知投递表、回执表及其触发器: %w", err)
 			}
 			if err := db.QueryRow("SELECT count(status)+count(sender)+count(message)+count(comment_id) FROM app_notifications WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移通知表 app_notifications 的归档状态、发件人、主题、正文、文章和评论关联: %w", err)
@@ -876,6 +876,7 @@ CREATE TABLE app_notifications(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT 
 CREATE INDEX notification_comment ON app_notifications(comment_id);
 CREATE INDEX inbox ON app_notifications(tenant_id,recipient,status,id);
 CREATE TABLE app_notification_mail(notification_id INT PRIMARY KEY,message_id VARCHAR(36) NOT NULL DEFAULT (` + uuidDefault(driver) + `),account_id VARCHAR(32) NOT NULL,retry_at BIGINT NOT NULL DEFAULT 0,FOREIGN KEY(notification_id) REFERENCES app_notifications(id) ON DELETE CASCADE,FOREIGN KEY(account_id) REFERENCES app_accounts(id) ON DELETE CASCADE);
+CREATE TABLE app_notification_receipts(event_id VARCHAR(64) NOT NULL,target_id VARCHAR(32) NOT NULL,payload_hash VARCHAR(64) NOT NULL,batch_id VARCHAR(32) NOT NULL,PRIMARY KEY(event_id,target_id));
 CREATE INDEX notification_due ON app_notification_mail(retry_at,notification_id);
 CREATE INDEX notification_account ON app_notification_mail(account_id);
 CREATE TABLE app_products(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL,category_id INTEGER,price SMALLINT NOT NULL CHECK(price>=0), stock SMALLINT NOT NULL DEFAULT 0 CHECK(stock>=0),sort_order INT4,asset_id INTEGER,cover_kind SMALLINT NOT NULL DEFAULT 1 CHECK(cover_kind=1),specs JSON,
