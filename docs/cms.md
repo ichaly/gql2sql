@@ -61,19 +61,19 @@ Messages 每次按轮读取，按时间正序返回。将最早的 turn 作为 b
 
 仅当宿主将 `CMS_AI_ENDPOINT` 设为 `https://api.openai.com/v1/chat/completions` 且配置了密钥时，才公开以下能力。模型须支持 PDF 输入。沿用媒体库的 8 MiB 文件上限。
 
-在 AI 助手中点击「附上媒体库 PDF」，选择有权查看的原件。点击「发送」时才会把文件上传至 OpenAI。文件将离开当前工作区，使用前请确认允许外发。选择「不附加文件」可取消。后续提问不会自动附带原件，成功上传后即使对话失败，也不会撤销提供商端的上传。
+在 AI 助手中点击「附上媒体库 PDF」，选择有权查看的原件。点击「发送」时才会把文件上传至 OpenAI。文件将离开当前工作区，使用前请确认允许外发。一次勾选一至十个不同的 PDF，按勾选顺序逐个上传。取消勾选可移除。上传中关闭窗口会取消当前请求并停止后续上传。中途失败可以在当前窗口重试，已收到的引用会复用。后续提问不自动附带原件，取消或失败也不能撤销已经到达提供商的文件。每个文件仍受宿主大小限制，提供商还可能限制总大小。
 
 ```graphql
 mutation AttachPDF($asset: ID!, $version: String!) {
   aiFileUpload(asset: $asset, version: $version) { id size }
 }
 
-mutation AskPDF($prompt: String!, $file: ID!) {
-  aiChat(prompt: $prompt, file: $file) { threadId runId }
+mutation AskPDF($prompt: String!, $files: [ID!]!) {
+  aiChat(prompt: $prompt, files: $files) { threadId runId }
 }
 ```
 
-先从 assets 读取 id 和 fileVersion，依次作为 asset 和 version。再将上传返回的 id 传给 file，并用 aiEvents 订阅本轮结果。引用绑定工作区、账号、模型、资源和版本。每次调用模型前重验权限和版本，撤权或原件替换会终止生成。引用可由本人再次显式提交，不写入消息历史。
+先从 assets 读取 id 和 fileVersion，依次作为 asset 和 version。每个文件调用一次 AttachPDF。将上传返回的 id 按顺序组成 files 列表，单文件也使用列表。无文件时省略 files，不传空列表。通过 aiEvents 订阅本轮结果。引用绑定工作区、账号、模型、资源和版本。每次调用模型前重新认证并用一条查询复核整组文件的可见性和版本。任意文件撤权或原件替换会终止生成。引用可由本人再次显式提交，不写入消息历史。
 
 ### 附上上下文
 

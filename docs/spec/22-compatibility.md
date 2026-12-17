@@ -8,6 +8,40 @@
 
 上游 v3.28.38 的 332 个集成测试声明中，202 个 SQL 范围测试各关联一个主要 Case，其余 130 个保留在 [baseline.tsv](../../internal/graphjintest/baseline.tsv)。2,111 个源码位置包含重复、负例、辅助函数与编译器片段。P2 应先复核 qcode、psql 和 graph 下的独立语义，再按其他后端、服务和 SDK 分组处理。动态文档通过源函数和实际调用恢复。未归类的语料不能计入已支持。
 
+## 代理查询的统计证据
+
+2026-12-17，[TestAgentMeasures](../../internal/graphjintest/queryshape_test.go)按固定上游 agent/grounding_test.go 的 50 个位置选取 16 个。三库竞态 3/3。每个有效文档只执行一次查询，独立 SQL 在相同租户内逐行比较。另一个租户含更大金额和更晚日期，用于验证统计范围。每项计数或统计被单独撤权后要求拒绝且零 SQL。
+
+| 上游原预期 | 项目预期及理由 |
+|---|---|
+| [415–474 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/agent/grounding_test.go#L413-L480)明细无法证明总数，聚合可作证据，排名需要按正确字段排序 | 使用 accounts 的 countId，普通 auditAggregate 只读明细。按计划名分组与按收入降序取首行分别对照 SQL。发票按金额最高取到 7，按编号最大取到 8，两者均为有效查询，后者不能证明金额最高 |
+| [805–814 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/agent/grounding_test.go#L803-L817)识别浅层聚合包装，排除同名后缀的业务表 | 只公开列表及统计字段。countRows 走 count 授权，minQuantity 走 stats，普通表走 list。过滤后两条和未过滤三条分别核对 |
+| [948–956 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/agent/grounding_test.go#L946-L960)识别 column 参数并忽略拼错的参数 | 项目使用自省公开的 maxRenewalDate、countId 和 sumAmountCents，旧错误文档在访问策略和 SQL 前拒绝 |
+
+这里只验证供代理使用的数据库结果和授权。尚未复刻自然语言回答判定、失败修复及缓存证据处理。
+
+**存量计数与别名**　[上游第 881–938 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/agent/grounding_test.go#L870-L941)允许已保存的风险数量为回答提供依据，拒绝用发票数、最近付款、明细或伪装成计数的别名替代。[TestAgentStoredCount](../../internal/graphjintest/queryshape_test.go)用原始 9 个位置的文档还原转义和项目命名。三库竞态 3/3。普通列不使用统计权限，countId 单独验证统计权限。按实际字段授权，id 别名为 openRiskCount 时仍返回编号 5。openRiskCount 别名为 risks 时返回风险数 3，撤权后零 SQL 拒绝。单行、跨行和转义形式均与独立 SQL 一致。关联按租户隔离，隐藏目标为 null，父行保留，整页只执行一条 SQL。与前述 16 个位置合计 25 个，另外 25 个位置待核对。CMS 的[库存审批](21-cms.md#工具审批)另验三库 3/3，只证明模型收到授权后的最新字段。
+
+**本批严格对照**　项目 SQL 共 526/526，PostgreSQL 202、MySQL 162、SQLite 162。上游原文 27/526，文档转换 339/526，差额 187 按 23 类原因和数据库、执行状态拆分为 59 行。主要差异为根集合统一列表 66、页长与分析模式 27、只公开登记成员 15、标准指令 12。保留每项原断言，对应项目契约逐项验收。与分页修复前比较，526 条项目结果、59 行差异、332 条声明、2,111 个来源位置、215 条契约映射和 AdventureWorks 的 44 条记录相同。原文和转换通道 1,008 条普通执行状态没有改变。以上数字不包含新增代理专项，也不表示编译器全部通过。
+
+## 原始主键与游标文本
+
+2026-12-17，按上游位置核对两类容易混淆的输入。固定源码只读，调整依据见 [P02](05-pagination.md#p02) 和[命名规则](01-naming.md)。以下新增 5 个位置的专项证据。位置来自编译器清单，含配置片段和示例数据，不能计为 5 条新 SQL 集成用例。
+
+| 上游原预期 | 项目预期及理由 | 独立验证 |
+|---|---|---|
+| [crypt_test.go 第 18、21、43、58 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/crypt_test.go#L12-L74)扫描响应文本，解密后得到原值，错误标记保留，按出现顺序找首个游标 | 普通文本逐字保留。仅显式选择的 cursor 字段产生令牌，每行有自己的位置，同一行两个别名相等。客户端从目标行取值，避免将文章或任意字符串当作翻页指令 | [TestCursorLiterals](../../internal/graphjintest/literals_test.go)三库竞态 3/3。四个文本样本分页读取，按独立 SQL 核对两页各两条、内容及顺序，最终严格返回空列表。上游错误标记作为整数主键边界时零 SQL、无数据且错误精确匹配 |
+| [api_service_test.go 第 51 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/api_service_test.go#L50-L107)配置来源后沿用手写订单行规则，允许配置表别名，API 和代理两种模式互斥 | 连接由实例提供，公开名只用 shopOrders，策略按物理 user_id 限定行。项目不引入第二套自动授权模式。此次验证手写行条件和改名，不计上游模式解析与跨库配置 | [TestAPISourceRules](../../internal/graphjintest/source_access_test.go)三库竞态 3/3。真实自省只含一个根入口。切换用户后按独立 SQL 核对降序两行、单行列表、按主键命中、不可见与不存在均为空列表。撤销访问后拒绝且零 SQL |
+
+首轮发现整数主键接收非数字边界后 PostgreSQL 在执行时报错，SQLite 和 MySQL 会继续比较。现在沿用原始主键续页，按物理类型在绑定参数前检查。保留大整数原文，避免浮点转换。[TestRawCursorType](../../cursor_test.go)三库竞态 3/3，检查双向错误、零 SQL、负数、超过 JS 安全整数的边界与文本主键。该检查不改变已签发游标的作用域验证。
+
+## 批量核对键和版本
+
+2026-12-17，扩展读取和[筛选器](../../predicate.go)复用组合键 SQL。每对主键和版本一起比较，拒绝独立 IN 列表导致的交叉误配。单键仍走等值谓词，多个键共享版本时合并版本参数，不同版本使用行值 IN。每次按 get 重新授权并保留分区条件，扩展按原始字节复核版本，避免数据库排序规则造成误判。[示例](23-directus.md#多份模型附件)只查键和版本，不重复读取原件。
+
+- [TestLookupPairs](../../extension_test.go)新增三库竞态 3/3。交叉版本严格返回空集，核对租户和行隔离、参数偏移、相同版本与 200 对边界。拒绝空值、空列表、201 对或未授权请求时零查询。与 TestFileChunks、TestKeySet、TestJSONKeySet 合计 12/12。
+- 临时 Go overlay 基准在 Apple M1 Max、SQLite WAL、10,000 行记录上选取 10 个分散主键，逐个核对版本和完整键集合。每组 500 ms × 3。相同 API 逐条读取与一次批量读取的中位数分别为 10 和 1 条 SQL、22,631 和 5,661 B/op、531 和 118 次分配、106.4 和 60.6 µs/op。并发回归期间耗时波动较大，批量样本为 44.2 至 101.8 µs/op。只衡量本地数据库读取，不推断网络和模型端时延。
+
 ## 审批通知与决定
 
 2026-12-17，对照 [GraphJin 待审写入通知](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/notifications_test.go#L91-L108)。上游要求一条可操作通知，归属当前用户并关联审批编号，驳回后未读数为零。项目按收件人授权查询列表，以 reviewRun 关联任务，确认时按最新事件游标校验，通知不承载审批权限。只读工具也可请求批准。

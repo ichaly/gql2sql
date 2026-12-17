@@ -14779,6 +14779,7 @@ async function withChat(
   baseURL: string,
   model: ReturnType<typeof createServer>,
   run: () => Promise<void>,
+  name = 'demo',
 ) {
   const original = schema
   model.listen(0, '127.0.0.1')
@@ -14792,7 +14793,7 @@ async function withChat(
       baseURL,
       {
         CMS_AI_ENDPOINT: 'http://127.0.0.1:' + addr.port,
-        CMS_AI_MODEL: 'demo',
+        CMS_AI_MODEL: name,
         CMS_AI_KEY: '',
       },
       async (origin) => {
@@ -14801,8 +14802,15 @@ async function withChat(
             .data,
         )
         const actions = schema.getMutationType()!.getFields()
-        expect(actions.aiFileUpload).toBeUndefined()
-        expect(actions.aiChat.args.some((arg) => arg.name === 'file')).toBe(false)
+        const files = actions.aiChat.args.find(arg => arg.name === 'files')
+        expect(actions.aiChat.args.some(arg => arg.name === 'file')).toBe(false)
+        if (name === 'fixture-pdf') {
+          expect(actions.aiFileUpload).toBeDefined()
+          expect(String(files?.type)).toBe('[ID!]')
+        } else {
+          expect(actions.aiFileUpload).toBeUndefined()
+          expect(files).toBeUndefined()
+        }
         await p.goto(origin)
         await p.getByPlaceholder('访问令牌').fill(env.CMS_EDITOR_TOKEN!)
         await button(p, '进入工作台').click()
@@ -15042,4 +15050,101 @@ test('AI 上下文仅发送已选页面、记录字段与提示，下一轮清�
     await button(p, 'Add').click()
     await expect(button(p, 'Page · products')).toBeVisible()
   })
+})
+
+test('模型多文件按选择顺序发送，重试复用成功引用，下一轮清空', async ({ page: p, baseURL }) => {
+  const token = env.CMS_EDITOR_TOKEN!
+  const names = ['附件甲', '附件乙']
+  const ids: string[] = []
+  const uploads: string[] = []
+  let aborted = false
+  const turns: unknown[] = []
+  const pdf = (name: string) => '%PDF-1.4\n' + name + '\n%%EOF'
+  const model = createServer(async (req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    for await (const chunk of req) raw += chunk
+    if (req.url === '/v1/files') {
+      const index = names.findIndex(name => raw.includes(pdf(name)))
+      uploads.push(names[index]!)
+      if (uploads.length === 4) {
+        res.once('close', () => { aborted = true })
+        return
+      }
+      if (uploads.length === 2) {
+        res.writeHead(503)
+        return res.end()
+      }
+      return res.end(JSON.stringify({ id: 'file-' + index }))
+    }
+    expect(req.url).toBe('/v1/chat/completions')
+    turns.push(JSON.parse(raw).messages)
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('data: {"choices":[{"delta":{"content":"文件已读"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  try {
+    for (const name of names) ids.push(await addAsset(p, token, name, Buffer.from(pdf(name))))
+    await withChat(p, baseURL!, model, async () => {
+      await button(p, 'AI 助手').click()
+      await button(p, '附上媒体库 PDF').click()
+      await p.getByLabel('附件甲').check()
+      await p.getByLabel('附件甲').uncheck()
+      await p.getByLabel('附件乙').check()
+      await p.getByLabel('附件甲').check()
+      expect(uploads).toEqual([])
+      await p.getByPlaceholder('输入消息').fill('摘要')
+      await button(p, '发送').click()
+      await expect(p.getByText('附件上传失败，请重试。')).toBeVisible()
+      expect(uploads).toEqual(['附件乙', '附件甲'])
+      expect(turns).toEqual([])
+      await button(p, '发送').click()
+      await expect(p.getByText('文件已读', { exact: true })).toBeVisible()
+      expect(uploads).toEqual(['附件乙', '附件甲', '附件甲'])
+      expect(turns).toEqual([[{ role: 'user', content: [
+        { type: 'text', text: '摘要' },
+        { type: 'file', file: { file_id: 'file-1' } },
+        { type: 'file', file: { file_id: 'file-0' } },
+      ] }]])
+      await p.keyboard.press('Escape')
+      await button(p, 'English').click()
+      await button(p, 'AI assistant').click()
+      await button(p, 'Attach a PDF from media').click()
+      await expect(p.getByLabel('附件甲')).not.toBeChecked()
+      await expect(p.getByLabel('附件乙')).not.toBeChecked()
+      await p.getByPlaceholder('Message').fill('More')
+      await button(p, 'Send').click()
+      await expect.poll(() => turns.length).toBe(2)
+      expect(turns[1]).toEqual([{ role: 'user', content: '摘要' }, { role: 'assistant', content: '文件已读' }, { role: 'user', content: 'More' }])
+      expect(uploads).toHaveLength(3)
+      await expect(button(p, 'Attach a PDF from media')).toBeVisible()
+      await button(p, 'Attach a PDF from media').click()
+      await p.getByLabel('附件甲').check()
+      await p.getByLabel('附件乙').check()
+      await p.getByPlaceholder('Message').fill('Cancel')
+      await button(p, 'Send').click()
+      await expect.poll(() => uploads.length).toBe(4)
+      await p.keyboard.press('Escape')
+      await expect.poll(() => aborted).toBe(true)
+      expect(turns).toHaveLength(2)
+      expect(uploads).toHaveLength(4)
+    }, 'fixture-pdf')
+  } finally {
+    for (const id of ids) await graphql(p, token, `mutation{assets(id:${id},delete:true){id}}`)
+  }
+})
+
+test('商品按整数主键双向续页，非法位置不返回数据', async ({ page }) => {
+  const ids = sql("SELECT id FROM app_products WHERE tenant_id='A' ORDER BY id LIMIT 2").split('\n')
+  expect(ids).toHaveLength(2)
+  for (const [arg, start, id] of [['after', ids[0], ids[1]], ['before', ids[1], ids[0]]] as const) {
+    const query = `query Page($pos:ID!){products(${arg}:$pos,limit:1){id}}`
+    expect(validate(schema, parse(query))).toEqual([])
+    const read = (pos: string) => graphql(page, env.CMS_ADMIN_TOKEN!, { query, variables: { pos } })
+    const result = await read(start!)
+    expect(result.errors).toBeFalsy()
+    expect(result.data).toEqual({ products: [{ id }] })
+    const invalid = await read('not-an-integer')
+    expect(invalid.errors?.map((e: Error) => e.message)).toEqual(['invalid or out-of-scope cursor'])
+    expect(invalid.data ?? null).toBeNull()
+  }
 })

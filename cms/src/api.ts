@@ -449,7 +449,7 @@ export async function discover() {
   chatEnabled.value = streams && actions('aiChat', 'deleteAiThread','reviewAiTool') &&
     ['aiThreads', 'aiMessages', 'aiPendingTools'].every(name => __schema.queryType.fields.some((f: Row) => f.name === name))
   chatFiles.value = chatEnabled.value && actions('aiFileUpload') &&
-    __schema.mutationType.fields.find((f: Row) => f.name === 'aiChat').args.some((a: Row) => a.name === 'file')
+    __schema.mutationType.fields.find((f: Row) => f.name === 'aiChat').args.some((a: Row) => a.name === 'files')
   stockWatchEnabled.value =
     sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction', 'restartStockWatch', 'pauseStockWatch', 'resumeStockWatch') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'stockWatches')

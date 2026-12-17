@@ -353,6 +353,14 @@ func (my *tableCompiler) keySet(t *tableSchema, alias string, value any, used ma
 	if len(names) == 1 {
 		return columns[0] + " IN " + catalog.BindRows(my.dialect, 1, len(rows), offset)
 	}
+	return my.snapshotSet(columns, offset, len(rows), width > len(columns))
+}
+
+func (my *statement) snapshotSet(columns []string, offset, count int, keyRange bool) string {
+	args := my.args
+	if count == 1 && len(columns) == 2 {
+		return columns[0] + "=" + my.dialect.Bind(offset+1) + " AND " + columns[1] + "=" + my.dialect.Bind(offset+2)
+	}
 	if sameSnapshot(args[offset:], len(columns)) {
 		// Rotate the first key past the shared values, then compact keys in place.
 		first := args[offset]
@@ -362,7 +370,7 @@ func (my *tableCompiler) keySet(t *tableSchema, alias string, value any, used ma
 		for i := offset + len(columns); i < len(args); i += len(columns) {
 			my.args = append(my.args, args[i])
 		}
-		keys := catalog.BindRows(my.dialect, 1, len(rows), start)
+		keys := catalog.BindRows(my.dialect, 1, count, start)
 		var sql strings.Builder
 		size := len(keys) + 8
 		for _, col := range columns {
@@ -382,13 +390,13 @@ func (my *tableCompiler) keySet(t *tableSchema, alias string, value any, used ma
 		sql.WriteByte(')')
 		return sql.String()
 	}
-	set := "(" + strings.Join(columns, ",") + ") IN (" + catalog.BindRows(my.dialect, len(rows), len(columns), offset) + ")"
-	if width > len(columns) {
+	set := "(" + strings.Join(columns, ",") + ") IN (" + catalog.BindRows(my.dialect, count, len(columns), offset) + ")"
+	if keyRange {
 		start := len(my.args)
 		for i := offset; i < start; i += len(columns) {
 			my.args = append(my.args, my.args[i])
 		}
-		set = "(" + set + " AND " + columns[0] + " IN " + catalog.BindRows(my.dialect, 1, len(rows), start) + ")"
+		set = "(" + set + " AND " + columns[0] + " IN " + catalog.BindRows(my.dialect, 1, count, start) + ")"
 	}
 	return set
 }

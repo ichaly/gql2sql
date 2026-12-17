@@ -492,3 +492,64 @@ func checkRegisteredText(t *testing.T, db *sql.DB, d catalog.Dialect) {
 		}
 	}
 }
+
+// Only schema-declared cursor fields are tokens. Text containing upstream
+// cursor markers, even invalid ones, is ordinary application data.
+func TestCursorLiterals(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "core/crypt_test.go", 4, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		const bad = "__gj:enc:12345678901212345"
+		if !strings.Contains(docs[43], bad) || strings.Replace(docs[18], "%s", "", 1) != docs[21] || strings.Count(docs[58], "%s") != 2 {
+			t.Fatal(docs)
+		}
+		if _, err := db.Exec("CREATE TABLE cursor_literals(id INTEGER PRIMARY KEY,name TEXT NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		defer db.Exec("DROP TABLE cursor_literals")
+		for i, line := range []int{18, 21, 43, 58} {
+			value := strings.ReplaceAll(docs[line], "%s", "__gj:foobar:")
+			if _, err := db.Exec("INSERT INTO cursor_literals VALUES("+d.dialect.Bind(1)+","+d.dialect.Bind(2)+")", i+1, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		api, err := engine.New(t.Context(), db, d.dialect, engine.Config{NumericScalars: true, Resources: []engine.Resource{{Table: "cursor_literals", Fields: []string{"id", "name"}}}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		type row = map[string]any
+		const q = "query($pos:ID){cursorLiterals(limit:2,orderBy:{id:asc},after:$pos){id name a:cursor b:cursor}}"
+		control := compilerRows(t, db)
+		vars := row{}
+		for _, where := range []string{"id<=2", "id>2"} {
+			want := control("SELECT id,name FROM cursor_literals WHERE "+where+" ORDER BY id", 2, "id", "name")
+			count := &queryCounter{Runner: db}
+			r := api.ExecuteOn(t.Context(), count, q, "", vars)
+			if len(r.Errors) != 0 || count.statements != 1 {
+				t.Fatal(r.Errors, count.statements)
+			}
+			data := r.Data.(row)["cursorLiterals"].([]any)
+			if len(data) != len(want) {
+				t.Fatal(len(data))
+			}
+			for i, item := range data {
+				fields := item.(row)
+				token, _ := fields["a"].(string)
+				if token == "" || token != fields["b"] || token == vars["pos"] {
+					t.Fatal("invalid cursor projection", i)
+				}
+				vars["pos"] = token
+				want[i]["a"], want[i]["b"] = token, token
+			}
+			got, err := json.Marshal(data)
+			expected, _ := json.Marshal(want)
+			if v := result(got, err, expected); v.status != "matched" {
+				t.Fatal(v)
+			}
+		}
+		checkListResult(t, db, api, "exhausted", q, vars, row{"cursorLiterals": []row{}})
+		counter := &queryCounter{Runner: db}
+		r := api.ExecuteOn(t.Context(), counter, q, "", row{"pos": bad})
+		if len(r.Errors) != 1 || r.Errors[0].Message != "invalid or out-of-scope cursor" || r.Data != nil || counter.statements != 0 {
+			t.Fatal(r.Errors, counter.statements)
+		}
+	})
+}

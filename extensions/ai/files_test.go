@@ -190,18 +190,18 @@ func TestRecheckFile(t *testing.T) {
 	revoked := errors.New("revoked")
 	req := ai.Request{Model: "test", Key: "test", Prompt: "read", Tokens: 256, Endpoint: ai.OpenAIChat,
 		Context: func(context.Context) (any, error) { return obj{"n": 1}, nil },
-		FileID: func(context.Context) (string, error) {
+		FileIDs: func(context.Context) ([]string, error) {
 			checks++
 			if checks == 2 {
-				return "", revoked
+				return nil, revoked
 			}
-			return "file-example", nil
+			return []string{"file-second", "file-example"}, nil
 		},
 		Tools: []ai.Tool{{Name: "lookup", Description: "lookup", InputSchema: input, Approval: "always", Execute: func(context.Context, ai.Call) (string, error) { return "ok", nil }}},
 		Transport: uploadTransport(func(r *http.Request) (*http.Response, error) {
 			calls++
 			var data struct{ Messages []obj }
-			want := []obj{{"role": "user", "content": []any{obj{"type": "text", "text": `{"prompt":"read","context":{"n":1}}`}, obj{"type": "file", "file": obj{"file_id": "file-example"}}}}}
+			want := []obj{{"role": "user", "content": []any{obj{"type": "text", "text": `{"prompt":"read","context":{"n":1}}`}, obj{"type": "file", "file": obj{"file_id": "file-second"}}, obj{"type": "file", "file": obj{"file_id": "file-example"}}}}}
 			if json.NewDecoder(r.Body).Decode(&data) != nil || !reflect.DeepEqual(data.Messages, want) {
 				t.Error(data.Messages)
 			}
@@ -234,5 +234,52 @@ func TestFileRedirect(t *testing.T) {
 	})}
 	if _, err := files.Upload(t.Context(), "a", "text/plain", []byte("test")); err == nil || calls != 1 {
 		t.Fatal(calls, err)
+	}
+}
+
+func TestFileReferences(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ids := make([]string, ai.MaxAttachments+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("file-%d", i)
+	}
+	for _, refs := range [][]string{nil, {"file-a", "file-a"}, {"file-a", "!"}, ids, ids[:ai.MaxAttachments], ids[:1]} {
+		good := len(refs) == 1 || len(refs) == ai.MaxAttachments
+		calls := 0
+		req := ai.Request{Model: "test", Key: "test", Endpoint: ai.OpenAIChat, Prompt: "read", Tokens: 256,
+			FileIDs: func(context.Context) ([]string, error) { return refs, nil },
+			Transport: uploadTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				var data struct {
+					Messages []struct {
+						Content []struct {
+							File struct {
+								ID string `json:"file_id"`
+							}
+						}
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&data); err != nil || len(data.Messages) != 1 || len(data.Messages[0].Content) != 1+len(refs) {
+					t.Fatal(err, data)
+				}
+				for i, id := range refs {
+					if data.Messages[0].Content[i+1].File.ID != id {
+						t.Fatal(i, id)
+					}
+				}
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+				return w.Result(), nil
+			})}
+		task, err := req.Prepare(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := task.Run(ctx, func(string) error { return nil })
+		if good && (result != "ok" || err != nil || calls != 1) || !good && (err == nil || calls != 0 || result != "") {
+			t.Fatal(refs, result, err, calls)
+		}
 	}
 }

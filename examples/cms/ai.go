@@ -151,7 +151,7 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 			if chat {
 				name, desc = "aiChat", "发送一条消息，省略 threadId 创建对话，沿用最近 20 轮成功历史。"
 				if bindFile != nil {
-					args["file"] = &gql.ArgumentConfig{Type: gql.ID, Description: "本轮 PDF 引用，来自 aiFileUpload。"}
+					args["files"] = &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.ID)), Description: "本轮按顺序提供 1 至 10 个不同的 PDF 引用，来自 aiFileUpload。无附件时省略。"}
 				}
 				args["context"] = &gql.ArgumentConfig{Type: contextSources.Input("Ai"), Description: "仅本轮使用，发送前按当前权限读取。"}
 				args["stockTool"] = &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewEnum(gql.EnumConfig{Name: "AiToolApproval", Values: gql.EnumValueConfigMap{"disabled": {Value: "disabled"}, "ask": {Value: "ask"}, "always": {Value: "always"}}})), DefaultValue: "disabled", Description: "按商品编号查询库存并将结果发送给模型。仅本次提问有效。"}
@@ -193,8 +193,8 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 				who, _ := p.Context.Value(identity{}).(session)
 				actor := session{id: who.id, hash: who.hash}
 				issuer := session{id: who.id, tenant: who.tenant, read: who.read}
-				if file, ok := p.Args["file"].(string); ok {
-					req.FileID, err = bindFile(actor, owner, file)
+				if files, ok := p.Args["files"].([]any); ok {
+					req.FileIDs, err = bindFile(actor, owner, files)
 					if err != nil {
 						return nil, err
 					}

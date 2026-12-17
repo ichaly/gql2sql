@@ -497,3 +497,30 @@ func TestFollowCheckpoint(t *testing.T) {
 		}
 	})
 }
+
+func TestRawCursorType(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE raw_numbers(id BIGINT PRIMARY KEY)")
+		defer exec(t, db, "DROP TABLE raw_numbers")
+		exec(t, db, "CREATE TABLE raw_names(id VARCHAR(16) PRIMARY KEY)")
+		defer exec(t, db, "DROP TABLE raw_names")
+		exec(t, db, "INSERT INTO raw_numbers VALUES(-2),(0),(9007199254740993)")
+		exec(t, db, "INSERT INTO raw_names VALUES('a'),('b')")
+		api := setup(t, db, d, &engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+		count := &counting{Runner: db}
+		for _, arg := range []string{"after", "before"} {
+			q := "query($p:ID!){rawNumbers(" + arg + ":$p){id}}"
+			for _, p := range []string{"a", "", "-", "+-1", "1.2", "1e2", "-9223372036854775809", "18446744073709551616"} {
+				r := api.ExecuteOn(t.Context(), count, q, "", map[string]any{"p": p})
+				if len(r.Errors) != 1 || r.Errors[0].Message != "invalid or out-of-scope cursor" || r.Data != nil || count.queries.Load() != 0 {
+					t.Fatal(arg, p, r.Errors, count.queries.Load())
+				}
+			}
+		}
+		q := `{a:rawNumbers(after:"-2",limit:1){id} b:rawNumbers(before:"9007199254740993",limit:1){id} c:rawNames(after:"a"){id}}`
+		got, err := json.Marshal(success(t, api.Execute(t.Context(), q, "", nil)))
+		if err != nil || string(got) != `{"a":[{"id":"0"}],"b":[{"id":"0"}],"c":[{"id":"b"}]}` {
+			t.Fatal(string(got), err)
+		}
+	})
+}

@@ -136,3 +136,67 @@ func TestFixedInputAccess(t *testing.T) {
 		}
 	})
 }
+
+func TestLookupPairs(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE snapshots(id INTEGER PRIMARY KEY,tenant VARCHAR(20),holder INTEGER,rev VARCHAR(20))")
+		defer exec(t, db, "DROP TABLE snapshots")
+		exec(t, db, "INSERT INTO snapshots VALUES(1,'A',8,'one'),(2,'A',8,'two'),(3,'A',9,'one'),(4,'B',8,'two'),(5,'A',8,'one')")
+		var table *engine.Table
+		deny := false
+		setup(t, db, d, &engine.Config{Resources: []engine.Resource{{Table: "snapshots", Tenant: "tenant", Fields: []string{"id", "rev"}}}, Extensions: []engine.Extension{func(s *engine.Schema) error { table = s.Table("snapshots"); return nil }}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+			if deny || a.Action != "get" || !slices.Contains(a.Reads, "rev") || !slices.Contains(a.Filters, "id") || !slices.Contains(a.Filters, "rev") {
+				return engine.Grant{}, errors.New("denied")
+			}
+			return engine.Grant{Tenant: "A", Match: map[string]any{"holder": 8}}, nil
+		}})
+		lookup, err := table.Lookup([]string{"rev"}, "rev", func(d catalog.Dialect) string { return d.Quote("id") + "+" + d.Bind(1) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		type key = engine.LookupKey
+		counter := &counting{Runner: db}
+		check := func(keys []key, want ...int) {
+			t.Helper()
+			n := counter.queries.Load()
+			rows, err := lookup(t.Context(), counter, keys, 10)
+			if deny || len(keys) == 0 || len(keys) > 200 || slices.ContainsFunc(keys, func(k key) bool { return k.ID == nil || k.Value == nil }) {
+				if err == nil || counter.queries.Load() != n {
+					t.Fatal("invalid lookup reached SQL", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var got []int
+			for rows.Next() {
+				var id int
+				if err := rows.Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, id)
+			}
+			slices.Sort(got)
+			if err := rows.Err(); err != nil || !slices.Equal(got, want) || counter.queries.Load() != n+1 {
+				t.Fatal(got, want, err)
+			}
+		}
+		check([]key{{ID: 2, Value: "two"}, {ID: 1, Value: "one"}, {ID: 3, Value: "one"}, {ID: 4, Value: "two"}}, 11, 12)
+		check([]key{{ID: 2, Value: "one"}, {ID: 1, Value: "two"}})
+		check([]key{{ID: 1, Value: "one"}, {ID: 5, Value: "one"}}, 11, 15)
+		check([]key{{ID: 1, Value: "one"}}, 11)
+		check(nil)
+		check([]key{{ID: 1}})
+		check([]key{{ID: 2, Value: "two"}, {Value: "one"}})
+		keys := make([]key, 200)
+		for i := range keys {
+			keys[i] = key{ID: i + 1, Value: "one"}
+		}
+		check(keys, 11, 15)
+		check(append(keys, keys[0]))
+		deny = true
+		check([]key{{ID: 1, Value: "one"}, {ID: 2, Value: "two"}})
+	})
+}

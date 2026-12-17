@@ -33,7 +33,7 @@ type Completion struct {
 	body          map[string]any
 	tools         map[string]Tool
 	approve       func(context.Context, Call) (bool, error)
-	fileID        func(context.Context) (string, error)
+	fileIDs       FileReferences
 	contextData   func(context.Context) (any, error)
 	schema        *jsonschema.Schema
 }
@@ -43,14 +43,21 @@ type Message struct {
 	Content string `json:"content"`
 }
 
+// MaxAttachments bounds one model request.
+const MaxAttachments = 10
+
+// FileReferences reauthorizes the current turn's files before each model step.
+// Return distinct provider IDs in user order, or fail the entire request.
+type FileReferences func(context.Context) ([]string, error)
+
 // Request describes one host-authorized Chat Completions call. History
 // contains only server-owned completed turns. OutputSchema enables Draft 7.
 type Request struct {
 	// Context returns transient user data, refreshed before every provider call.
 	// It is never promoted to a system message or included in stored history.
 	Context func(context.Context) (any, error)
-	// FileID renews permission to use one OpenAI PDF before each model step.
-	FileID                                     func(context.Context) (string, error)
+	// FileIDs renews permission to use OpenAI PDFs before each model step.
+	FileIDs                                    FileReferences
 	Endpoint, Key, Model, Prompt, OutputSchema string
 	Tokens                                     int
 	Transport                                  http.RoundTripper
@@ -69,7 +76,7 @@ func (my Request) Validate() error {
 	}
 	// Local model servers may use HTTP only on literal loopback without credentials.
 	local := u.Scheme == "http" && u.Hostname() == "127.0.0.1" && my.Key == ""
-	if my.FileID != nil && (my.Endpoint != OpenAIChat || my.OutputSchema != "" || my.Key == "") {
+	if my.FileIDs != nil && (my.Endpoint != OpenAIChat || my.OutputSchema != "" || my.Key == "") {
 		return invalid
 	}
 	if u.Scheme != "https" && !local || strings.TrimSpace(my.Model) == "" || strings.TrimSpace(my.Prompt) == "" || len(my.Prompt) > maxBytes || len(my.OutputSchema) > maxBytes || my.Tokens < 256 {
@@ -100,7 +107,7 @@ func (my Request) Prepare(history []Message) (*Completion, error) {
 		schema = compiled
 		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "result", "strict": true, "schema": spec}}
 	}
-	task := &Completion{endpoint: my.Endpoint, key: my.Key, client: modelClient(my.Transport), body: body, schema: schema, approve: my.Approve, contextData: my.Context, fileID: my.FileID}
+	task := &Completion{endpoint: my.Endpoint, key: my.Key, client: modelClient(my.Transport), body: body, schema: schema, approve: my.Approve, contextData: my.Context, fileIDs: my.FileIDs}
 	if err := task.register(my.Tools); err != nil {
 		return nil, err
 	}
@@ -145,7 +152,7 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 	if len(messages) == 0 {
 		return "", invalid
 	}
-	if my.fileID != nil || my.contextData != nil || len(my.tools) > 0 {
+	if my.fileIDs != nil || my.contextData != nil || len(my.tools) > 0 {
 		body = maps.Clone(body)
 		transcript = make([]any, len(messages), len(messages)+2)
 		for i, msg := range messages {
@@ -154,7 +161,7 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 	}
 	current := len(transcript) - 1
 	for step := range 10 {
-		if my.contextData != nil || my.fileID != nil {
+		if my.contextData != nil || my.fileIDs != nil {
 			message, err := my.userMessage(ctx, messages[current].Content)
 			if err != nil {
 				return "", err
@@ -341,18 +348,23 @@ func (my *Completion) userMessage(ctx context.Context, prompt string) (any, erro
 		}
 		prompt = string(raw)
 	}
-	if my.fileID != nil {
-		id, err := my.fileID(ctx)
+	if my.fileIDs != nil {
+		ids, err := my.fileIDs(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if !validRef(id) {
+		if len(ids) == 0 || len(ids) > MaxAttachments {
 			return nil, invalid
 		}
-		return map[string]any{"role": "user", "content": []any{
-			map[string]string{"type": "text", "text": prompt},
-			map[string]any{"type": "file", "file": map[string]string{"file_id": id}},
-		}}, nil
+		content := make([]any, 1, 1+len(ids))
+		content[0] = map[string]string{"type": "text", "text": prompt}
+		for i, id := range ids {
+			if !validRef(id) || slices.Contains(ids[:i], id) {
+				return nil, invalid
+			}
+			content = append(content, map[string]any{"type": "file", "file": map[string]string{"file_id": id}})
+		}
+		return map[string]any{"role": "user", "content": content}, nil
 	}
 
 	return Message{Role: "user", Content: prompt}, nil

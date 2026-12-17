@@ -350,10 +350,14 @@ func (my *Schema) CompareAndSwap(table, name, column, from, to string, after fun
 	return nil
 }
 
-// Lookup compiles a primary-key read with a second equality condition.
+// LookupKey pairs a primary key with the expected value of the match column.
+type LookupKey struct{ ID, Value any }
+
+// Lookup compiles one read for 1..200 non-null key pairs under the get grant.
+// Missing and invisible rows are omitted. SQL result order is unspecified.
 // projection is trusted SQL over reads, with its placeholders numbered first.
 // Each call rechecks field, partition and row grants before executing the query.
-func (my *Table) Lookup(reads []string, match string, projection func(catalog.Dialect) string) (func(context.Context, Runner, any, any, ...any) (*sql.Rows, error), error) {
+func (my *Table) Lookup(reads []string, match string, projection func(catalog.Dialect) string) (func(context.Context, Runner, []LookupKey, ...any) (*sql.Rows, error), error) {
 	t, m, d := my.schema, my.schema.model, my.engine.dialect
 	if m.key == "" || t.args["id"] == nil || m.View != nil || m.types[match] == nil || projection == nil || len(reads) == 0 {
 		return nil, errors.New("invalid lookup")
@@ -366,7 +370,11 @@ func (my *Table) Lookup(reads []string, match string, projection func(catalog.Di
 	query := "SELECT " + projection(d) + " FROM " + catalog.TableSQL(d, m.Table)
 	reads = append([]string{m.key}, reads...)
 	filters := []string{m.key, match}
-	return func(ctx context.Context, r Runner, id, value any, args ...any) (*sql.Rows, error) {
+	columns := []string{d.Quote(m.key), d.Quote(match)}
+	return func(ctx context.Context, r Runner, keys []LookupKey, args ...any) (*sql.Rows, error) {
+		if len(keys) == 0 || len(keys) > 200 {
+			return nil, errors.New("invalid lookup size")
+		}
 		g, err := my.engine.authorize(ctx, m, Access{Action: "get", Reads: slices.Clone(reads), Filters: slices.Clone(filters), Fields: slices.Concat(reads, filters)})
 		if err != nil {
 			return nil, err
@@ -375,8 +383,14 @@ func (my *Table) Lookup(reads []string, match string, projection func(catalog.Di
 			return nil, err
 		}
 		s := statement{dialect: d, args: args}
-		s.match(m.key, "=", id)
-		s.match(match, "=", value)
+		s.args = slices.Grow(args, len(keys)*2)
+		for _, key := range keys {
+			if key.ID == nil || key.Value == nil {
+				return nil, errors.New("null lookup key")
+			}
+			s.args = append(s.args, key.ID, key.Value)
+		}
+		s.conditions = append(s.conditions, s.snapshotSet(columns, len(args), len(keys), false))
 		s.restrict(g.Match)
 		return r.QueryContext(ctx, query+s.where(), s.args...)
 	}, nil

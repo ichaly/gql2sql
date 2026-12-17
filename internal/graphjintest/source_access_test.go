@@ -447,3 +447,61 @@ func TestCompilerSourceAccounts(t *testing.T) {
 		}
 	})
 }
+
+// API sources use the instance connection and explicit policy. Renaming a
+// table must not create an extra route or change the physical row predicate.
+func TestAPISourceRules(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "core/api_service_test.go", 1, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		if docs[51] != "{ user_id: { eq: $user_id } }" {
+			t.Fatal(docs)
+		}
+		if _, err := db.Exec("CREATE TABLE api_orders(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		defer db.Exec("DROP TABLE api_orders")
+		if _, err := db.Exec("INSERT INTO api_orders VALUES (1,1),(2,2),(3,1)"); err != nil {
+			t.Fatal(err)
+		}
+		type row = map[string]any
+		var user int
+		api, err := engine.New(t.Context(), db, d.dialect, engine.Config{NumericScalars: true, Resources: []engine.Resource{{Table: "api_orders", PublicName: "shopOrders", Fields: []string{"id", "user_id"}}}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+			if user == 0 || a.PublicName != "shopOrders" {
+				return engine.Grant{}, engine.ErrFieldDenied
+			}
+			return engine.Grant{Match: row{"user_id": user}}, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		schema, err := discover(t.Context(), api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fields := schema["Query"].Fields; len(fields) != 1 || fields[0].Name != "shopOrders" {
+			t.Fatal("unexpected roots", fields)
+		}
+		control := compilerRows(t, db)
+		const list = "{shopOrders(orderBy:{id:desc}){id userId}}"
+		for _, tc := range []struct {
+			actor, count int
+			id           string
+		}{{1, 2, ""}, {2, 1, ""}, {1, 1, "3"}, {2, 0, "3"}, {1, 0, "9"}, {1, 2, ""}} {
+			user = tc.actor
+			q, where := list, " WHERE user_id="+strconv.Itoa(user)
+			if tc.id != "" {
+				q = "{shopOrders(id:" + tc.id + "){id userId}}"
+				where += " AND id=" + tc.id
+			}
+			if _, err := schema.explicit(q, nil); err != nil {
+				t.Fatal(q, err)
+			}
+			want := control("SELECT id,user_id FROM api_orders"+where+" ORDER BY id DESC", tc.count, "id", "userId")
+			if want == nil {
+				want = []row{}
+			}
+			checkListResult(t, db, api, docs[51], q, nil, row{"shopOrders": want})
+		}
+		user = 0
+		checkDenied(t, api, t.Context(), db, list, nil, 0)
+	})
+}

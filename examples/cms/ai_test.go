@@ -286,6 +286,7 @@ func TestAIChat(t *testing.T) {
 }
 
 func TestAITool(t *testing.T) {
+	const approvedStock = `{"products":[{"id":"1","stock":37}]}`
 	db, d := storageDB(t)
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -308,10 +309,10 @@ func TestAITool(t *testing.T) {
 
 `)
 		case 2:
-			if len(data.Messages) != 3 || data.Messages[2]["tool_call_id"] != "one" || data.Messages[2]["content"] != `{"products":[{"id":"1","stock":42}]}` {
+			if len(data.Messages) != 3 || data.Messages[2]["tool_call_id"] != "one" || data.Messages[2]["content"] != approvedStock {
 				t.Error(data.Messages)
 			}
-			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"42"},"finish_reason":"stop"}]}
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"37"},"finish_reason":"stop"}]}
 
 `)
 		default:
@@ -380,6 +381,20 @@ func TestAITool(t *testing.T) {
 			if len(peer.Execute(session{id: "publisher"}.context(ctx), review, "", v).Errors) == 0 {
 				t.Fatal("foreign approval")
 			}
+			// The model must see the value at approval, not the original stock.
+			const stock = "SELECT stock FROM app_products WHERE tenant_id='A' AND id=1"
+			var n int
+			if err := db.QueryRowContext(ctx, stock).Scan(&n); err != nil || n != 42 {
+				t.Fatal(n, err)
+			}
+			defer db.Exec("UPDATE app_products SET stock=42 WHERE tenant_id='A' AND id=1")
+			change := peer.Execute(user, `mutation{products(id:1,update:{stock:37}){id stock}}`, "", nil)
+			if got, err := json.Marshal(change.Data); err != nil || len(change.Errors) != 0 || string(got) != approvedStock {
+				t.Fatal(change.Errors, err, string(got))
+			}
+			if err := db.QueryRowContext(ctx, stock).Scan(&n); err != nil || n != 37 {
+				t.Fatal(n, err)
+			}
 			v["cursor"] = item["cursor"]
 			if result := g.api.Execute(user, review, "", v); len(result.Errors) != 0 || result.Data.(row)["reviewAiTool"].(row)["runId"] != turn["runId"] {
 				t.Fatal(result)
@@ -390,7 +405,7 @@ func TestAITool(t *testing.T) {
 			}
 		}
 	}
-	if !reflect.DeepEqual(events, [][2]string{{"run", "stock"}, {"asking", `{"id":"1"}`}, {"approved", ""}, {"action", "42"}, {"result", "42"}}) || calls.Load() != 2 {
+	if !reflect.DeepEqual(events, [][2]string{{"run", "stock"}, {"asking", `{"id":"1"}`}, {"approved", ""}, {"action", "37"}, {"result", "37"}}) || calls.Load() != 2 {
 		t.Fatal(events, calls.Load())
 	}
 	for _, tc := range []struct{ owner, id, want string }{

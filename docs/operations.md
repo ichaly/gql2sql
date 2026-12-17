@@ -65,7 +65,7 @@ MySQL 将 BOOL、BOOLEAN 和有符号 TINYINT(1) 报告为同一种列。目录�
 
 比较操作按列类型生成，可通过 `__type` 查看。文字子串使用 `contains`，SQL 通配符模式使用 `like`，空值判断使用 `isNull`。同一列可以写成 `id: {or: [{eq: 1}, {gte: 100}]}`。同一对象中的条件同时生效，`and`、`or` 与 `not` 可嵌套。租户及行权限与客户端条件一起进入 SQL。
 
-单主键表的根列表、关联列表和有维度的分组统计支持加密游标。例如查询 `products(orderBy: {price: desc}, limit: 20) { id price cursor }`，下一页传末行的 `cursor` 给 `after`，上一页传首行的 `cursor` 给 `before`，保留排序、筛选和授权范围。两者互斥，均不包含边界行。上一页取边界之前最近的 limit 条，返回顺序与原列表一致。主键升序时两者也接受原始主键。快照订阅可使用 before，连续读取模式 follow 仅向后推进。最多 12 个可读排序键，含自动追加的主键。可按单值关联列续读，例如 `orderBy: {category: {name: ascNullsLast}}`。隐藏的关联目标按空值处理，游标绑定关联行授权范围。不能与非零 offset 混用。原始主键续读保留前缀 `g2.` 给加密游标。
+单主键表的根列表、关联列表和有维度的分组统计支持加密游标。例如查询 `products(orderBy: {price: desc}, limit: 20) { id price cursor }`，下一页传末行的 `cursor` 给 `after`，上一页传首行的 `cursor` 给 `before`，保留排序、筛选和授权范围。两者互斥，均不包含边界行。上一页取边界之前最近的 limit 条，返回顺序与原列表一致。主键升序时两者也接受原始主键。整数主键使用十进制，可带正负号。空串、小数、科学计数法及超出 64 位整数表示范围的输入在执行 SQL 前拒绝。文本主键保留原文。快照订阅可使用 before，连续读取模式 follow 仅向后推进。最多 12 个可读排序键，含自动追加的主键。可按单值关联列续读，例如 `orderBy: {category: {name: ascNullsLast}}`。隐藏的关联目标按空值处理，游标绑定关联行授权范围。不能与非零 offset 混用。原始主键续读保留前缀 `g2.` 给加密游标。
 
 分组示例为 `products(orderBy: {sumStock: descNullsLast}, limit: 10) { categoryId sumStock cursor }`。同值时引擎追加分组键以保证顺序稳定。分组只接受加密游标，续页须保留维度、时间粒度和时区。按 `aggregate` 排序时只选择一个公式，翻页可换响应别名，须保持公式、常量和关联授权一致。无维度的总计、分组递归、分组连续订阅与明细去重不能使用游标。数据发生变化时，跨页结果可能随之改变。
 

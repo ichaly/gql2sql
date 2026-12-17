@@ -12,7 +12,7 @@ import (
 	gql "github.com/gql-go/graphql"
 )
 
-type fileBinder func(session, string, string) (func(context.Context) (string, error), error)
+type fileBinder func(session, string, []any) (ai.FileReferences, error)
 
 func (my *generation) registerFile(s *engine.Schema, cfg *engine.Config, db *sql.DB) (fileBinder, error) {
 	if my.endpoint != ai.OpenAIChat || strings.TrimSpace(my.key) == "" {
@@ -23,37 +23,65 @@ func (my *generation) registerFile(s *engine.Schema, cfg *engine.Config, db *sql
 		return nil, unavailable
 	}
 	// Recheck the original read grant and version without fetching the bytes again.
-	lookup, err := t.Lookup([]string{"file_data", "file_version", "mime_type"}, "file_version", func(d catalog.Dialect) string { return d.Quote("file_version") })
+	lookup, err := t.Lookup([]string{"file_data", "file_version", "mime_type"}, "file_version", func(d catalog.Dialect) string { return d.Quote("id") + "," + d.Quote("file_version") })
 	if err != nil {
 		return nil, err
 	}
 	factory := s.Cursors("aiFileUpload")
 	cursor := func(owner string) (*engine.Cursor, error) { return factory([]string{owner, my.endpoint, my.model}) }
 	authenticate := cfg.Authenticate
-	bind := func(actor session, owner, token string) (func(context.Context) (string, error), error) {
+	bind := func(actor session, owner string, tokens []any) (ai.FileReferences, error) {
+		if len(tokens) == 0 || len(tokens) > ai.MaxAttachments {
+			return nil, unavailable
+		}
 		c, err := cursor(owner)
 		if err != nil {
 			return nil, err
 		}
-		v, err := c.Decode(token, 3)
-		if err != nil {
-			return nil, unavailable
+		keys := make([]engine.LookupKey, len(tokens))
+		ids := make([]string, len(tokens))
+		versions := make(map[string]string, len(tokens))
+		for i, token := range tokens {
+			v, err := c.Decode(token.(string), 3)
+			if err != nil {
+				return nil, unavailable
+			}
+			id, version := v[0].(string), v[1].(string)
+			if _, ok := versions[id]; ok {
+				return nil, unavailable
+			}
+			versions[id] = version
+			keys[i] = engine.LookupKey{ID: id, Value: version}
+			ids[i] = v[2].(string)
 		}
-		return func(ctx context.Context) (string, error) {
+		return func(ctx context.Context) ([]string, error) {
 			fresh, err := authenticate(context.WithValue(actor.context(ctx), toolOwner{}, owner), db)
 			if err != nil || fresh == nil {
-				return "", unavailable
+				return nil, unavailable
 			}
-			rows, err := lookup(fresh, db, v[0], v[1])
+			rows, err := lookup(fresh, db, keys)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			defer rows.Close()
-			var version string
-			if !rows.Next() || rows.Scan(&version) != nil || version != v[1] || rows.Next() || rows.Err() != nil {
-				return "", unavailable
+			n := 0
+			for rows.Next() {
+				var id, version string
+				if err := rows.Scan(&id, &version); err != nil {
+					return nil, err
+				}
+				if v, ok := versions[id]; !ok || v != version {
+					return nil, unavailable
+				}
+				n++
 			}
-			return v[2].(string), nil
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			if n != len(keys) {
+				return nil, unavailable
+			}
+			return ids, nil
 		}, nil
 	}
 	args := gql.FieldConfigArgument{"asset": {Type: gql.NewNonNull(gql.ID)}, "version": {Type: gql.NewNonNull(gql.String)}}
@@ -69,7 +97,7 @@ func (my *generation) registerFile(s *engine.Schema, cfg *engine.Config, db *sql
 		}
 		who := p.Context.Value(identity{}).(session)
 		ctx := context.WithValue(session{id: who.id, hash: who.hash}.context(p.Context), toolOwner{}, owner)
-		const doc = `query Attach($asset:ID!,$version:String!){assets(where:{id:{eq:$asset},fileVersion:{eq:$version},mimeType:{eq:"application/pdf"}}){fileData fileVersion mimeType}}`
+		const doc = `query Attach($asset:ID!,$version:String!){assets(where:{id:{eq:$asset},fileVersion:{eq:$version},mimeType:{eq:"application/pdf"}}){id fileData fileVersion mimeType}}`
 		res := my.api.Execute(ctx, doc, "", p.Args)
 		if len(res.Errors) != 0 {
 			return nil, unavailable
@@ -94,7 +122,7 @@ func (my *generation) registerFile(s *engine.Schema, cfg *engine.Config, db *sql
 		if err != nil {
 			return nil, err
 		}
-		id, err := c.Encode([]any{p.Args["asset"], row["fileVersion"], ref.ID})
+		id, err := c.Encode([]any{row["id"], row["fileVersion"], ref.ID})
 		if err != nil {
 			return nil, err
 		}

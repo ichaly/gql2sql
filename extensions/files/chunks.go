@@ -66,7 +66,7 @@ func (my Chunks) Register(schema *engine.Schema) error {
 		if my.Read == nil {
 			args = []any{base64.StdEncoding.EncodedLen(offset)}
 		}
-		rows, err := lookup(p.Context, r, p.Args["id"], version, args...)
+		rows, err := lookup(p.Context, r, []engine.LookupKey{{ID: p.Args["id"], Value: version}}, args...)
 		if err != nil {
 			return nil, err
 		}

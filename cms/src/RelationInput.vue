@@ -9,6 +9,7 @@ const {
   emptyLabel = '—',
   pinned = [],
   multiple,
+  max,
   mixed,
   required,
 } = defineProps<{
@@ -17,6 +18,7 @@ const {
   emptyLabel?: string
   pinned?: Row[]
   multiple?: boolean
+  max?: number
   mixed?: Set<string>
   required?: boolean
 }>()
@@ -109,10 +111,11 @@ onUnmounted(() => {
           v-model="value"
           type="checkbox"
           :value="item[t.key]"
+          :disabled="max != null && value.length >= max && !value.includes(item[t.key])"
           :indeterminate="mixed?.has(item[t.key])"
           @change="emit('toggle', item[t.key], item)" />
         {{ optionLabel(item) }}
-        <small v-if="pageOwner" class="text-muted">
+        <small v-if="pageOwner && pageOwner.control !== 'fileVersion'" class="text-muted">
           {{
             item[pageOwner.name] == null
               ? tr('未关联', 'Unassigned')

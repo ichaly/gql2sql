@@ -945,6 +945,19 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		if grouped || len(groups) > 0 || offset != 0 || len(orders) != 1 || orders[0] != m.key || directions[0] != "ASC" {
 			return root, errors.New("a raw cursor requires ascending primary-key order without offset")
 		}
+		// Drivers disagree on non-numeric ID comparisons. Check decimal syntax
+		// without narrowing unsigned or lossless integer keys.
+		if unionKeyType(m.columns[m.key].Type) == "int" {
+			var err error
+			if strings.HasPrefix(positionID, "-") {
+				_, err = strconv.ParseInt(positionID, 10, 64)
+			} else {
+				_, err = strconv.ParseUint(strings.TrimPrefix(positionID, "+"), 10, 64)
+			}
+			if err != nil {
+				return root, errors.New("invalid or out-of-scope cursor")
+			}
+		}
 		filters[m.key] = true
 		if !outerSeek {
 			conditions = append(conditions, my.keyBoundary(col(m.key), boundary, root.backward))

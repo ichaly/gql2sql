@@ -169,3 +169,196 @@ func TestCompilerRootSelections(t *testing.T) {
 		rejectDocument(t, db, api, "query { accounts {")
 	})
 }
+
+// Verify database evidence only. Deciding whether the evidence answers a
+// natural-language question belongs to the calling agent.
+func TestAgentMeasures(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "agent/grounding_test.go", 50, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		var grants []engine.Access
+		deny := ""
+		cfg := engine.Config{NumericScalars: true, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+			grants = append(grants, a)
+			if deny == a.Action {
+				return engine.Grant{}, engine.ErrFieldDenied
+			}
+			return engine.Grant{Tenant: "A"}, nil
+		}}
+		for _, r := range []engine.Resource{
+			{Table: "ev_accounts", PublicName: "accounts", Fields: []string{"id", "status", "renewal_date"}, Groups: []string{"renewal_date"}},
+			{Table: "ev_audit", PublicName: "auditAggregate", Fields: []string{"id"}},
+			{Table: "ev_plans", PublicName: "plans", Fields: []string{"name", "revenue"}, Groups: []string{"name"}, Sums: []string{"revenue"}},
+			{Table: "ev_invoices", PublicName: "invoices", Fields: []string{"id", "amount_cents"}, Sums: []string{"amount_cents"}},
+			{Table: "ev_tickets", PublicName: "supportTickets", Fields: []string{"id", "status"}},
+			{Table: "ev_usage", PublicName: "usageEvents", Fields: []string{"id", "quantity"}, Sums: []string{"quantity"}},
+		} {
+			if _, err := db.Exec("CREATE TABLE " + r.Table + "(id INTEGER PRIMARY KEY,tenant VARCHAR(4),status INTEGER,renewal_date TIMESTAMP NULL,name VARCHAR(12),revenue INTEGER,amount_cents INTEGER,quantity INTEGER)"); err != nil {
+				t.Fatal(err)
+			}
+			defer db.Exec("DROP TABLE " + r.Table)
+			if _, err := db.Exec("INSERT INTO " + r.Table + ` VALUES
+    (1,'A',0,'2027-01-01 00:00:00','basic',7,20,0),
+    (7,'A',1,'2027-02-19 00:00:00','pro',6,9900,5),
+    (8,'A',1,'2027-01-30 00:00:00','pro',4,100,3),
+    (9,'B',1,'2027-02-22 00:00:00','basic',90,19000,-1)`); err != nil {
+				t.Fatal(err)
+			}
+			r.Tenant = "tenant"
+			cfg.Resources = append(cfg.Resources, r)
+		}
+		api, err := engine.New(t.Context(), db, d.dialect, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		control := compilerRows(t, db)
+		check := func(line int, root, body, action string, want []row) {
+			t.Helper()
+			if docs[line] == "" {
+				t.Fatal(line)
+			}
+			q := "{" + root + body + "}"
+			grants = nil
+			checkListResult(t, db, api, docs[line], q, nil, row{root: want})
+			if len(grants) != 1 || grants[0].Action != action {
+				t.Fatal(line, grants)
+			}
+			if action != "list" {
+				deny = action
+				checkDenied(t, api, t.Context(), db, q, nil, 0)
+				deny = ""
+			}
+		}
+		for _, line := range []int{437, 814} {
+			check(line, "auditAggregate", "{id}", "list", control("SELECT id FROM ev_audit WHERE tenant='A' ORDER BY id", 3, "id"))
+		}
+		for _, line := range []int{421, 429} {
+			check(line, "accounts", "{countId}", "stats", control("SELECT COUNT(id) FROM ev_accounts WHERE tenant='A'", 1, "countId"))
+		}
+		check(415, "accounts", "{id status}", "list", control("SELECT id,status FROM ev_accounts WHERE tenant='A' ORDER BY id", 3, "id", "status"))
+		const plans = "SELECT name,SUM(revenue) FROM ev_plans WHERE tenant='A' GROUP BY name ORDER BY "
+		check(445, "plans", "(orderBy:{name:asc}){name sumRevenue}", "stats", control(plans+"name", 2, "name", "sumRevenue"))
+		check(451, "plans", "(orderBy:{sumRevenue:desc},limit:1){name sumRevenue}", "stats", control(plans+"SUM(revenue) DESC LIMIT 1", 1, "name", "sumRevenue"))
+		for line, field := range map[int]string{461: "amountCents", 474: "id"} {
+			col := "amount_cents"
+			if field == "id" {
+				col = "id"
+			}
+			check(line, "invoices", "(orderBy:{"+field+":desc},limit:1){id amountCents}", "list", control("SELECT id,amount_cents FROM ev_invoices WHERE tenant='A' ORDER BY "+col+" DESC LIMIT 1", 1, "id", "amountCents"))
+		}
+		check(805, "supportTickets", "{countRows}", "count", control("SELECT COUNT(*) FROM ev_tickets WHERE tenant='A'", 1, "countRows"))
+		check(806, "usageEvents", "{minQuantity}", "stats", control("SELECT MIN(quantity) FROM ev_usage WHERE tenant='A'", 1, "minQuantity"))
+		check(807, "usageEvents", "(where:{quantity:{gt:0}}){countRows}", "count", control("SELECT COUNT(*) FROM ev_usage WHERE tenant='A' AND quantity>0", 1, "countRows"))
+		var latest string
+		if err := db.QueryRow("SELECT MAX(renewal_date) FROM ev_accounts WHERE tenant='A'").Scan(&latest); err != nil {
+			t.Fatal(err)
+		}
+		check(948, "accounts", "{maxRenewalDate}", "stats", []row{{"maxRenewalDate": latest[:10] + "T00:00:00Z"}})
+		check(949, "accounts", `(where:{renewalDate:{gte:"2027-01-30"}}){countId}`, "stats", control("SELECT COUNT(id) FROM ev_accounts WHERE tenant='A' AND renewal_date>='2027-01-30'", 1, "countId"))
+		check(950, "invoices", "{total:sumAmountCents}", "stats", control("SELECT SUM(amount_cents) FROM ev_invoices WHERE tenant='A'", 1, "total"))
+		grants = nil
+		rejectDocument(t, db, api, docs[956])
+		if len(grants) != 0 {
+			t.Fatal(grants)
+		}
+	})
+}
+
+// A stored count is a normal column. Its alias must not affect which
+// physical field the host authorizes, including on a nullable relationship.
+func TestAgentStoredCount(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "agent/grounding_test.go", 50, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		for _, tc := range []struct{ table, cols, values string }{
+			{"proof_accounts", "name VARCHAR(30),health_id INTEGER,invoice_count INTEGER", "(1,'A','Meridian Robotics',5,23),(2,'A','Hidden',6,9),(3,'B','Other',6,80)"},
+			{"proof_health", "health INTEGER,executive_owner INTEGER,open_risk_count INTEGER", "(5,'A',85,7,3),(6,'B',50,4,11)"},
+			{"proof_tickets", "status INTEGER", "(1,'A',1),(2,'A',0),(3,'B',1)"},
+			{"proof_payments", "occurred_at INTEGER", "(1,'A',10),(2,'A',15),(3,'B',20)"},
+		} {
+			if _, err := db.Exec("CREATE TABLE " + tc.table + "(id INTEGER PRIMARY KEY,tenant VARCHAR(4)," + tc.cols + ")"); err != nil {
+				t.Fatal(err)
+			}
+			defer db.Exec("DROP TABLE " + tc.table)
+			if _, err := db.Exec("INSERT INTO " + tc.table + " VALUES" + tc.values); err != nil {
+				t.Fatal(err)
+			}
+		}
+		type row = map[string]any
+		deny, read, stats := false, false, false
+		cfg := engine.Config{NumericScalars: true, StripTablePrefixes: []string{"proof_"}, Resources: []engine.Resource{
+			{Table: "proof_accounts", Tenant: "tenant", Fields: []string{"id", "name", "invoice_count", "health_id"}, Joins: map[string]engine.Join{"accountHealth": {Table: "proof_health", Column: "health_id"}}},
+			{Table: "proof_health", Tenant: "tenant", Fields: []string{"id", "health", "executive_owner", "open_risk_count"}},
+			{Table: "proof_tickets", Tenant: "tenant", PublicName: "supportTickets", Fields: []string{"id", "status"}},
+			{Table: "proof_payments", Tenant: "tenant", Fields: []string{"id", "occurred_at"}},
+		}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+			stats = stats || a.Action == "stats"
+			if a.PublicName == "health" && slices.Contains(a.Reads, "open_risk_count") {
+				read = true
+				if deny {
+					return engine.Grant{}, engine.ErrFieldDenied
+				}
+			}
+			return engine.Grant{Tenant: "A"}, nil
+		}}
+		api, err := engine.New(t.Context(), db, d.dialect, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		control := compilerRows(t, db)
+		names := strings.NewReplacer("account_health", "accountHealth", "executive_owner", "executiveOwner", "open_risk_count", "openRiskCount", "invoice_count", "invoiceCount", "support_tickets", "supportTickets", "occurred_at", "occurredAt", "order_by", "orderBy", "count_id", "countId", `\"`, `"`)
+		for _, tc := range []struct {
+			line, n int
+			root, q string
+			fields  []string
+		}{
+			{898, 2, "supportTickets", "SELECT id,status FROM proof_tickets WHERE tenant='A' ORDER BY id", []string{"id", "status"}},
+			{906, 1, "payments", "SELECT occurred_at FROM proof_payments WHERE tenant='A' ORDER BY occurred_at DESC LIMIT 1", []string{"occurredAt"}},
+			{922, 2, "accounts", "SELECT invoice_count FROM proof_accounts WHERE tenant='A' ORDER BY id", []string{"invoiceCount"}},
+			{938, 1, "supportTickets", "SELECT COUNT(id) FROM proof_tickets WHERE tenant='A'", []string{"countId"}},
+		} {
+			stats = false
+			checkListResult(t, db, api, docs[tc.line], names.Replace(docs[tc.line]), nil, row{tc.root: control(tc.q, tc.n, tc.fields...)})
+			if stats != (tc.line == 938) || read {
+				t.Fatal(tc.line, stats, read)
+			}
+		}
+		const join = " FROM proof_accounts a LEFT JOIN proof_health h ON a.health_id=h.id AND a.tenant=h.tenant WHERE a.tenant='A'"
+		var name string
+		var id, health, owner, risks int
+		if err := db.QueryRow("SELECT a.name,h.id,h.health,h.executive_owner,h.open_risk_count"+join+" AND a.id=1").Scan(&name, &id, &health, &owner, &risks); err != nil {
+			t.Fatal(err)
+		}
+		var hidden sql.NullInt64
+		if err := db.QueryRow("SELECT h.id" + join + " AND a.id=2").Scan(&hidden); err != nil || hidden.Valid {
+			t.Fatal(err, hidden)
+		}
+		for _, tc := range []struct {
+			line   int
+			detail row
+		}{
+			{881, row{"health": health, "executiveOwner": owner, "openRiskCount": risks}},
+			{888, row{"health": health, "openRiskCount": risks}},
+			{893, row{"openRiskCount": risks}},
+			{926, row{"openRiskCount": id}},
+			{929, row{"risks": risks}},
+		} {
+			line := tc.line
+			q := names.Replace(docs[line])
+			risk := line != 926
+			want := []row{{"accountHealth": tc.detail}}
+			if line == 881 || line == 888 {
+				want[0]["name"] = name
+			}
+			if line >= 926 {
+				want = append(want, row{"accountHealth": nil})
+			}
+			read, stats, deny = false, false, !risk
+			checkListResult(t, db, api, docs[line], q, nil, row{"accounts": want})
+			if read != risk || stats {
+				t.Fatal(line, read, stats)
+			}
+			if risk {
+				deny = true
+				checkDenied(t, api, t.Context(), db, q, nil, 0)
+			}
+		}
+	})
+}

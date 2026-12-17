@@ -15,7 +15,11 @@ const media = computed(() =>
   ),
 )
 const files = ref<ChoicePage>()
-const attachment = ref<Row>()
+const attachments = ref(new Map<string, { version: string; token?: string }>())
+const upload = ref<AbortController>()
+function togglePDF(id: string, row: Row) {
+  if (!attachments.value.delete(id)) attachments.value.set(id, { version: row.fileVersion })
+}
 async function choosePDF() {
   if (loading.value || !media.value) return
   const ticket = version
@@ -58,7 +62,9 @@ function clear() {
   active.value = partial.value = ''
   question.value = undefined
   context.value = undefined
-  attachment.value = files.value = undefined
+  upload.value?.abort()
+  upload.value = files.value = undefined
+  attachments.value.clear()
   pending.value = []
   stockTool.value = 'disabled'
   confirming.value = failed.value = false
@@ -168,19 +174,26 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
       if (ticket === version) await load('')
       return
     }
-    const pdf = attachment.value
-    let file: string | undefined
-    if (pdf) {
-      const { aiFileUpload } = await request(
-        'mutation Upload($asset:ID!,$version:String!){aiFileUpload(asset:$asset,version:$version){id}}',
-        { asset: pdf.id, version: pdf.fileVersion },
-      )
-      if (ticket !== version) return
-      file = aiFileUpload.id
+    const refs: string[] = []
+    if (attachments.value.size) {
+      upload.value = new AbortController()
+      for (const [asset, pdf] of attachments.value) {
+        if (!pdf.token) {
+          const { aiFileUpload } = await request(
+            'mutation Upload($asset:ID!,$version:String!){aiFileUpload(asset:$asset,version:$version){id}}',
+            { asset, version: pdf.version },
+            upload.value.signal,
+          )
+          if (ticket !== version) return
+          pdf.token = aiFileUpload.id
+        }
+        refs.push(pdf.token!)
+      }
+      upload.value = undefined
     }
     const { aiChat } = await request(
-      `mutation Chat($id:ID,$prompt:String!,$tool:AiToolApproval!,$context:AiContext${file ? ',$file:ID!' : ''}){aiChat(threadId:$id,prompt:$prompt,stockTool:$tool,context:$context${file ? ',file:$file' : ''}){threadId runId}}`,
-      { id: id || undefined, prompt: prompt.value, tool: stockTool.value, context: context.value, file },
+      `mutation Chat($id:ID,$prompt:String!,$tool:AiToolApproval!,$context:AiContext${refs.length ? ',$files:[ID!]!' : ''}){aiChat(threadId:$id,prompt:$prompt,stockTool:$tool,context:$context${refs.length ? ',files:$files' : ''}){threadId runId}}`,
+      { id: id || undefined, prompt: prompt.value, tool: stockTool.value, context: context.value, files: refs.length ? refs : undefined },
     )
     if (ticket !== version) return
     prompt.value = ''
@@ -254,7 +267,9 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
       </p>
       <div v-if="failed" role="alert" class="my-3">
         {{
-          tr('对话操作未完成，请刷新。', 'Could not complete the action. Refresh the conversation.')
+          upload
+            ? tr('附件上传失败，请重试。', 'Attachment upload failed. Try again.')
+            : tr('对话操作未完成，请刷新。', 'Could not complete the action. Refresh the conversation.')
         }}
         <UButton variant="link" @click="load(selected)">{{ tr('刷新', 'Refresh') }}</UButton>
       </div>
@@ -319,9 +334,11 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
           <RelationInput
             v-else
             :page="files"
-            :title="tr('发送时将原件上传至 OpenAI', 'Upload the original to OpenAI when sending')"
-            :empty-label="tr('不附加文件', 'No attachment')"
-            @select="attachment = $event" />
+            :title="tr('发送时将原件上传至 OpenAI', 'Upload originals to OpenAI when sending') + ' (' + attachments.size + '/10)'"
+            multiple
+            :max="10"
+            :model-value="[...attachments.keys()]"
+            @toggle="togglePDF" />
         </fieldset>
         <AiContext v-if="!active" :key="selected" v-model="context" :collections="collections" />
         <label v-if="!active" class="flex items-center justify-between gap-2 text-sm">

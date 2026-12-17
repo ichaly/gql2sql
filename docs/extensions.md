@@ -46,6 +46,12 @@ func enableCollections(cfg *engine.Config) {
 
 [叠加记录引用](../extensions/cms/references.go)时，用 `cms.Sources{"products": {"name", "stock"}}` 指定可共享的集合与标量字段。集合需有名为 id 的 ID 主键，保留 prompt 作为提示附件名。用同一份 sources 的 `Input("Ai")` 生成参数类型，`Bind(api, runner, input)` 将已校验参数编译为读取回调。把当前授权上下文传给回调，复用 ExecuteOn 的行和字段策略。按集合与字段组合批量查询，重复引用保留原顺序。任一记录不可读则整体失败。详见[示例](cms.md#附上上下文)。
 
+### 批量核对主键和版本
+
+[Table.Lookup](../extension.go) 在扩展注册时绑定表、需要授权的列、匹配列和可信 SQL 投影。投影中的参数排在最前。运行时传入当前上下文、Runner 和 1 至 200 个非空 `LookupKey{ID, Value}`。每个主键只匹配自己对应的值。与普通筛选器共用组合键谓词，同一版本合并为一次等值过滤和主键集合。单个键沿用两个等值条件。
+
+每次调用重新核对 get、分区、字段、租户及行条件，只返回当前可见行。结果不保证顺序，重复键不会产生重复行。要求全部可见的宿主应先拒绝重复键，再按主键核对版本和结果数量，最后使用原顺序。示例见[文件版本复核](../examples/cms/ai_file.go)和[分段读取](../extensions/files/chunks.go)。
+
 ### 有序任务审批
 
 [Store.Ask](../extensions/runs/approval.go) 在 Work 回调中使用工作上下文。它提交一条 asking 事件并等待决定。期间继续续租，等待时不持有数据库连接。首次等待 100 ms，之后逐次翻倍，最长间隔 1 秒。宿主通过 `store.Review("reviewAiTool", "aiPendingTools", "aiEvents", owner)` 将决定绑定到同一事件源和授权函数。第二个参数注册待办查询。按 runId 升序列出本人尚未过期的当前问题，用上一页最后一个 runId 作为 after。每页重新读取，空页为 []。提交决定只接受该账号和任务当前待审事件的游标。批准或拒绝各提交一条 approved 或 denied 事件，订阅继续至 result、failed 或 cancelled。
@@ -113,7 +119,7 @@ files := ai.Files{Provider: "openai", Key: key}
 ref, err := files.Upload(ctx, "attachment.pdf", "application/pdf", pdf)
 ```
 
-原生 OpenAI Chat Completions 对话可设置 Request.FileID。每次模型请求前调用，包括工具返回后。回调核对当前权限和版本，再返回上一步的 ref.ID。正文与文件引用只附在本轮用户消息，历史沿用纯文本。结构化生成和其他地址不接受这个参数。完整的授权与自省示例见[媒体库 PDF](cms.md#媒体库-pdf)。
+原生 OpenAI Chat Completions 对话可设置 Request.FileIDs。每次模型请求前调用，包括工具返回后。回调核对整组当前权限和版本，按用户选择顺序返回 1 至 10 个互不重复的 ref.ID。任一无效都会阻止这次请求。正文与文件引用只附在本轮用户消息，历史沿用纯文本。结构化生成和其他地址不接受这个参数。完整的授权与自省示例见[媒体库 PDF](cms.md#媒体库-pdf)。
 
 ### 模型工具
 
