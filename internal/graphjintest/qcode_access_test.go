@@ -227,7 +227,7 @@ func compilerRows(t *testing.T, db *sql.DB) func(string, int, ...string) []map[s
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		var want []row
+		want := make([]row, 0, count)
 		for rows.Next() {
 			r := row{}
 			dest := make([]any, len(fields))

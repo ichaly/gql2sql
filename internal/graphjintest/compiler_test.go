@@ -106,20 +106,15 @@ func checkRangePredicates(t *testing.T, f fixture, d catalog.Dialect, cases inve
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &queryCounter{Runner: f.db}
-	reasons := []string{"access denied", `In field "invented": Unknown field`, `In field "lte": Expected type`}
-	for _, op := range cases.samples {
-		if op.function != "TestMultiOperatorFilterStillValidatesEveryPredicate" {
-			continue
+	docs := compilerDocuments(t, cases, "core/internal/qcode/multi_operator_filter_test.go", 4)
+	for line, reason := range map[int]string{
+		60: "access denied",
+		61: `In field "invented": Unknown field`,
+		62: `In field "lte": Expected type`,
+	} {
+		if msg := rejectDocument(t, f.db, api, docs[line]); !strings.Contains(msg, reason) {
+			t.Fatal(line, msg)
 		}
-		r := api.ExecuteOn(ctx, c, op.query, "", nil)
-		if len(reasons) == 0 || len(r.Errors) == 0 || !strings.Contains(r.Errors[0].Message, reasons[0]) || c.statements != 0 {
-			t.Fatal(op.location(), r.Errors, c.statements)
-		}
-		reasons = reasons[1:]
-	}
-	if len(reasons) != 0 {
-		t.Fatal("missing range rejection", reasons)
 	}
 }
 

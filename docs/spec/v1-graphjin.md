@@ -156,3 +156,18 @@
 | graph/op_query_text · 7 | 截取单操作文本 | registered_text 保留完整登记文档，逐字节比较注释与片段 |
 | graph/utils · 17 | 快速识别操作头 | TestCompilerOperationHeaders 解析类型和名称，在 SQLite 核对具名选择与纯注释拒绝。未将操作头识别当成完整业务执行 |
 | psql/query · 47 | 隐式表名、关系、条件、合成表、分区及聚合 | query_relations 分别核对直接查询 34、集合 7、授权与分区 2。aggregate_forms 单独以分组 SQL 核对 745、775、786、797 行的去重、计数、多指标与过滤 |
+
+## 条件、权限和分页 {#compiler-predicates}
+
+本批核对 121 个 compiler 位置。表中路径仍相对 core/internal，省略 _test.go。与[首批 127 个位置](#compiler-documents)按文件、行、列核对，无交集。累计 248/702，其余 454 个尚待本轮复核。计数只表示来源核对进度，SQL 通过数另计。
+
+| 来源与位置数 | 上游预期 | 项目断言与入口 |
+|---|---|---|
+| qcode/where_auth、where_contract · 24 | 限制筛选列、嵌套条件和列引用，支持多种空值写法 | TestCompilerPredicates 对照关联 SQL、字段拒绝和更新后持久值。空值统一用 isNull。聚合对象不能当标量，核对错误位置、提示与分两步查询的结果 |
+| qcode/orderby_auth、analytics_auth · 26 | 限制排序、去重和窗口引用。部分配置排序免于列检查 | TestCompilerPredicates 与 column_policy 对照关联排序及聚合别名。登记文档仍检查实际列，未公开列在校验阶段拒绝，禁用列按权限拒绝，两者均零 SQL |
+| qcode/role_filter、psql/role_filter_complete_dialects · 18 | 拒绝无效配置及多余输入 | TestCompilerScopes 通过公开 where 校验原始片段。宿主以 Grant 授权，非法条件读写拒绝且存量不变。空候选集合按无可见行返回空列表 |
+| qcode/role_union、role_union_internal · 7 | 合并多个角色的列和行规则 | TestCompilerUnionRole 只合并能覆盖当前字段的条件，与手写 OR 对照。另查排序、筛选和聚合的列授权 |
+| psql/multi_operator_filter、qcode/multi_operator_filter · 18 | 同一字段多个操作等价于显式合取，更新保留完整路径 | range_pairs 比较七对文档，关联条件须落在同一子行。windows 验证先过滤后计算。range_predicates 分别拒绝受限列、未知操作和嵌入聚合，均无数据且零 SQL。range_update 与 range_nested 对照 100 行商品、嵌套评论和语句数 |
+| qcode/expr · 15 | 数值表达式、关系路径、别名、全局聚合及缓存 | TestCompilerExpressions、aggregate_path、aggregate_forms、column_policy 分别核对聚合 SQL、跨表路径及反向拒绝、条件分支和列权限。插入后保持旧修订再切换修订验证刷新。521 行是另计的 review-fixture |
+| qcode/orderby_agg、psql/orderby_agg · 6 | 排序保留分组、提升隐式聚合或引用未投影指标 | aggregate_forms 以租户范围内的分组和普通排序 SQL 校验全部结果。psql 第 132、145 行只验证 SQL Server 方言，第 161 行只验证 Oracle 方言，均属 other-surface，不计入三库 |
+| qcode/limit_set、qcode/limit_variable_mysql、psql/limit_variable_mysql · 7 | 分辨默认与显式页长，限制变量页长，MySQL 拒绝分页订阅变量 | compiler_pages 从受测实例自省生成声明。无游标的 first 改用 limit。三库统一支持订阅分页，按当前权限筛选后应用订阅时的变量。详见[分页与订阅](05-pagination.md#p01) |

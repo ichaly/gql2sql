@@ -117,9 +117,6 @@ func checkScopes(t *testing.T, db *sql.DB, d database, docs map[int]string, comp
 		}
 		scope = tc.grant
 		ids := control("SELECT id FROM scope_products WHERE "+tc.condition+" ORDER BY id", tc.count, "id")
-		if ids == nil {
-			ids = []row{}
-		}
 		checkListResult(t, db, api, docs[tc.line], docs[82], nil, row{"products": ids})
 	}
 }

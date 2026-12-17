@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,12 +232,25 @@ func checkCompilerPages(t *testing.T, f fixture, d catalog.Dialect, cases invent
 	limits := compilerDocuments(t, cases, prefix+"qcode/limit_set_test.go", 3)
 	vars := compilerDocuments(t, cases, prefix+"qcode/limit_variable_mysql_test.go", 3)
 	sqlVars := compilerDocuments(t, cases, prefix+"psql/limit_variable_mysql_test.go", 1)
-	api, err := engine.New(t.Context(), f.db, d, engine.Config{NumericScalars: true, DefaultLimit: 20, MaxLimit: 20, Refresh: 20 * time.Millisecond, Resources: []engine.Resource{{Table: "products", Fields: []string{"id", "price"}}, {Table: "users", Fields: []string{"id"}}}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+	type row = map[string]any
+	var scope atomic.Value
+	all := engine.Grant{}
+	scope.Store(all)
+	api, err := engine.New(t.Context(), f.db, d, engine.Config{
+		NumericScalars: true, DefaultLimit: 20, MaxLimit: 20, Refresh: 20 * time.Millisecond,
+		Resources: []engine.Resource{{Table: "products", Fields: []string{"id", "price"}}, {Table: "users", Fields: []string{"id"}}},
+		Policy: func(context.Context, engine.Access) (engine.Grant, error) {
+			return scope.Load().(engine.Grant), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := discover(t.Context(), api)
 	if err != nil {
 		t.Fatal(err)
 	}
 	control := compilerRows(t, f.db)
-	type row = map[string]any
 	for _, tc := range []struct {
 		doc, table, order string
 		n, off            int
@@ -251,21 +265,37 @@ func checkCompilerPages(t *testing.T, f fixture, d catalog.Dialect, cases invent
 		{vars[37], "users", "id", 5, 26, row{"off": 26}},
 	} {
 		t.Run(tc.doc, func(t *testing.T) {
-			doc, err := f.schema.explicit(strings.Replace(tc.doc, "first:", "limit:", 1), tc.args)
+			doc, err := schema.explicit(strings.Replace(tc.doc, "first:", "limit:", 1), tc.args)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := row{tc.table: control(fmt.Sprintf("SELECT id FROM %s ORDER BY %s LIMIT %d OFFSET %d", tc.table, tc.order, tc.n, tc.off), tc.n, "id")}
+			page := func(where string, count int) row {
+				q := fmt.Sprintf("SELECT id FROM %s %s ORDER BY %s LIMIT %d OFFSET %d", tc.table, where, tc.order, tc.n, tc.off)
+				return row{tc.table: control(q, count, "id")}
+			}
+			want := page("", tc.n)
 			if !strings.HasPrefix(tc.doc, "subscription") {
 				checkListResult(t, f.db, api, tc.doc, doc, tc.args, want)
 				return
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer scope.Store(all)
 			defer cancel()
 			stream, err := api.Subscribe(ctx, doc, "", tc.args)
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkFrame(t, ctx, stream, want)
+			// The caller owns the input map. A refresh must retain the original
+			// page bounds but apply the current row grant before slicing.
+			for key := range tc.args {
+				tc.args[key] = 1
+			}
+			scope.Store(engine.Grant{Match: row{"id": engine.ReadRanges{{Min: 2, Max: 29}}}})
+			checkFrame(t, ctx, stream, page("WHERE id BETWEEN 2 AND 29", min(tc.n, 28-tc.off)))
+			scope.Store(engine.Grant{Match: row{"id": engine.ReadRanges{}}})
+			checkFrame(t, ctx, stream, page("WHERE 1=0", 0))
+			scope.Store(all)
 			checkFrame(t, ctx, stream, want)
 			stopStream(t, cancel, stream)
 		})
