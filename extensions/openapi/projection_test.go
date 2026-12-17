@@ -22,9 +22,8 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// GraphJin TestOpenAPIRowJoinWhereNullsNonMatchingObject and
-// Example_queryWithOpenAPITextResponse, in one request with a matching alias.
-func TestObjectProjection(t *testing.T) {
+func withProjects(t *testing.T, run func(*testing.T, *sql.DB, catalog.Dialect, openapi.Source, string, *atomic.Int32)) {
+	t.Helper()
 	const doc = `
 openapi: 3.0.3
 info: {title: Projects, version: '1'}
@@ -46,8 +45,9 @@ paths:
                   warningCount: {type: integer}
                   owner:
                     type: object
+                    required: [user_name]
                     properties:
-                      user_name: {type: string}
+                      user_name: {type: string, nullable: true}
                       private_note: {type: string, writeOnly: true}
                       badges: {type: array, items: {type: string}}
                   members:
@@ -116,32 +116,40 @@ paths:
 				Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil },
 				Revision:  func(context.Context, string, map[string]any) (string, string) { return "public", "1" },
 			}
-			api, err := engine.New(t.Context(), db, tc.dialect, engine.Config{Resources: []engine.Resource{{Table: "users", Fields: []string{"id"}}}, Extensions: []engine.Extension{source.Register}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, selection := range []string{`live{owner{privateNote}}`, `live(where:{owner:{eq:"Ana"}}){id}`, `live{members{user_name}}`} {
-				r := api.Execute(t.Context(), "{users{"+selection+"}}", "", nil)
-				if len(r.Errors) == 0 || calls.Load() != 0 {
-					t.Fatal(r, calls.Load())
-				}
-			}
-			const query = `query($min:Int!){users(limit:1,orderBy:{id:asc}){id live(where:{warningCount:{gt:$min}}){id warningCount} full:live{id warningCount owner{label:userName badges} members{userName active}}} magentoVersion{value}}`
-			const project = `{"id":"project","warningCount":2}`
-			const detailed = `{"id":"project","members":[{"active":false,"userName":"Bo"},{"active":null,"userName":"Ana"}],"owner":{"badges":["author","editor"],"label":"Ana"},"warningCount":2}`
-			for _, tc := range []struct {
-				min  int
-				want string
-			}{{999, "null"}, {1, project}, {2, "null"}} {
-				r := api.Execute(t.Context(), query, "", map[string]any{"min": tc.min})
-				got, _ := json.Marshal(r.Data)
-				want := fmt.Sprintf(`{"magentoVersion":{"value":"Magento/2.4 (Community)"},"users":[{"full":%s,"id":%q,"live":%s}]}`, detailed, id, tc.want)
-				if len(r.Errors) != 0 || string(got) != want || calls.Load() != 2 {
-					t.Fatal(r.Errors, string(got), calls.Load())
-				}
-			}
+			run(t, db, tc.dialect, source, id, &calls)
 		})
 	}
+}
+
+// GraphJin TestOpenAPIRowJoinWhereNullsNonMatchingObject and
+// Example_queryWithOpenAPITextResponse, in one request with a matching alias.
+func TestObjectProjection(t *testing.T) {
+	withProjects(t, func(t *testing.T, db *sql.DB, d catalog.Dialect, source openapi.Source, id string, calls *atomic.Int32) {
+		api, err := engine.New(t.Context(), db, d, engine.Config{Resources: []engine.Resource{{Table: "users", Fields: []string{"id"}}}, Extensions: []engine.Extension{source.Register}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, selection := range []string{`live{owner{privateNote}}`, `live(where:{owner:{eq:"Ana"}}){id}`, `live{members{user_name}}`} {
+			r := api.Execute(t.Context(), "{users{"+selection+"}}", "", nil)
+			if len(r.Errors) == 0 || calls.Load() != 0 {
+				t.Fatal(r, calls.Load())
+			}
+		}
+		const query = `query($min:Int!){users(limit:1,orderBy:{id:asc}){id live(where:{warningCount:{gt:$min}}){id warningCount} full:live{id warningCount owner{label:userName badges} members{userName active}}} magentoVersion{value}}`
+		const project = `{"id":"project","warningCount":2}`
+		const detailed = `{"id":"project","members":[{"active":false,"userName":"Bo"},{"active":null,"userName":"Ana"}],"owner":{"badges":["author","editor"],"label":"Ana"},"warningCount":2}`
+		for _, tc := range []struct {
+			min  int
+			want string
+		}{{999, "null"}, {1, project}, {2, "null"}} {
+			r := api.Execute(t.Context(), query, "", map[string]any{"min": tc.min})
+			got, _ := json.Marshal(r.Data)
+			want := fmt.Sprintf(`{"magentoVersion":{"value":"Magento/2.4 (Community)"},"users":[{"full":%s,"id":%q,"live":%s}]}`, detailed, id, tc.want)
+			if len(r.Errors) != 0 || string(got) != want || calls.Load() != 2 {
+				t.Fatal(r.Errors, string(got), calls.Load())
+			}
+		}
+	})
 }
 
 // GraphJin core/openapi/text_response_test.go. Only the host-selected GET
@@ -238,9 +246,9 @@ paths:
 				t.Fatal(err)
 			}
 			before := calls.Load()
-			intro := api.Execute(t.Context(), `{__type(name:"ApiNote"){fields{name type{name}}}}`, "", nil)
+			intro := api.Execute(t.Context(), `{__type(name:"ApiNote"){fields{name type{kind ofType{kind name}}}}}`, "", nil)
 			data, _ := json.Marshal(intro.Data)
-			if len(intro.Errors) != 0 || string(data) != `{"__type":{"fields":[{"name":"value","type":{"name":"String"}}]}}` {
+			if len(intro.Errors) != 0 || string(data) != `{"__type":{"fields":[{"name":"value","type":{"kind":"NON_NULL","ofType":{"kind":"SCALAR","name":"String"}}}]}}` {
 				t.Fatal(string(data), intro.Errors)
 			}
 			value, _ := json.Marshal(tc.want)

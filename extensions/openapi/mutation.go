@@ -164,9 +164,9 @@ func (my *operation) registerWrite(schema *engine.Schema, field gql.Field, op *o
 		}
 		var out gql.Output = gql.NewObject(gql.ObjectConfig{Name: prefix + "Data", Fields: props})
 		if list {
-			out = gql.NewList(out)
+			out = gql.NewList(responseType(out, shape))
 		}
-		fields["data"] = &gql.Field{Type: out}
+		fields["data"] = &gql.Field{Type: responseType(out, my.response)}
 	}
 	if w.status == 0 {
 		return errors.New("missing success status")

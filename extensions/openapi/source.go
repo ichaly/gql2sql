@@ -190,13 +190,20 @@ func scalar(s *openapi3.Schema) *gql.Scalar {
 	return nil
 }
 
+func responseType(output gql.Output, shape *openapi3.Schema) gql.Output {
+	if shape.Nullable {
+		return output
+	}
+	return gql.NewNonNull(output)
+}
+
 // Build nested selections once. Only direct scalar properties can be used
 // for local comparisons, sorting and cursor values.
 func responseFields(shape *openapi3.Schema, prefix string, columns map[string]column, ancestors []*openapi3.Schema) (gql.Fields, error) {
 	fields := gql.Fields{}
 	if typ := scalar(shape); typ != nil {
 		columns["value"] = column{"", typ}
-		fields["value"] = &gql.Field{Type: typ, Resolve: func(p gql.ResolveParams) (any, error) { return p.Source, nil }}
+		fields["value"] = &gql.Field{Type: responseType(typ, shape), Resolve: func(p gql.ResolveParams) (any, error) { return p.Source, nil }}
 		return fields, nil
 	}
 	if !shape.Type.Is("object") || slices.Contains(ancestors, shape) {
@@ -234,7 +241,10 @@ func responseFields(shape *openapi3.Schema, prefix string, columns map[string]co
 			output = gql.NewObject(gql.ObjectConfig{Name: child, Fields: nested})
 		}
 		if list {
-			output = gql.NewList(output)
+			output = gql.NewList(responseType(output, s))
+		}
+		if slices.Contains(shape.Required, key) {
+			output = responseType(output, ref.Value)
 		}
 		fields[name] = &gql.Field{Type: output, Description: ref.Value.Description, Resolve: func(p gql.ResolveParams) (any, error) {
 			if row, ok := p.Source.(*cursorRow); ok {
@@ -399,7 +409,7 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 	}
 	field.Type = gql.NewObject(gql.ObjectConfig{Name: name, Fields: fields})
 	if list {
-		field.Type = gql.NewList(field.Type)
+		field.Type = gql.NewList(responseType(field.Type, shape))
 	}
 	if parent != nil {
 		return my.join(parent, name, field, list)

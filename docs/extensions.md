@@ -545,7 +545,7 @@ query FilterAlerts($severity: String!, $minimum: Int!) {
 
 宿主动作需要复用同一 GET 时，可通过 `Query.Bind` 在注册成功后接收 `openapi.Lookup`。仅限未配置 Revision 的根查询，不支持 Join。调用时传入当前请求上下文和公开参数名。查询复用参数校验、Authorize 和响应校验，返回解包后的原始数据，保留上游键名。此结果没有经过 GraphQL 字段投影，只供可信宿主内部使用，不能直接暴露给客户端。
 
-HTTP 200 的 JSON 响应支持标量、对象及对应数组。嵌套对象和列表按声明的层级选择，字段逐层转为小驼峰，跳过 writeOnly。响应仍按完整 OpenAPI 文档校验。嵌套投影不增加 HTTP 请求。只把直接标量列用于本地筛选、排序和游标，纯嵌套的列表不发布空的 where 与 orderBy。示例见[扩展市场](cms.md#扩展管理)。
+HTTP 200 的 JSON 响应支持标量、对象及对应数组。嵌套对象和列表按声明的层级选择，字段逐层转为小驼峰，跳过 writeOnly。响应仍按完整 OpenAPI 文档校验。自省将 required 中未声明 nullable 的属性标为非空。数组元素单独按 items 的 nullable 判断。例如可选字符串数组默认是 `[String!]`。标量包装字段 value 和有响应体的突变字段 data 使用各自响应类型的可空性。查询根和关联本身保留可空，允许远端失败或对象未通过筛选。嵌套投影不增加 HTTP 请求。只把直接标量列用于本地筛选、排序和游标，纯嵌套的列表不发布空的 where 与 orderBy。示例见[扩展市场](cms.md#扩展管理)。
 
 路径和查询参数限标量。GET 不支持请求体、递归对象、多维数组和 int64 整数。可在 extensions/openapi 目录运行 `go test -race ./...` 验证。
 
