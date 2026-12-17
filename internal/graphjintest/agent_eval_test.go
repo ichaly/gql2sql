@@ -304,3 +304,122 @@ func TestAgentEvaluation(t *testing.T) {
 		checkDenied(t, api, t.Context(), db, translate(scores[126]), nil, 0)
 	})
 }
+
+// A successful write alone cannot establish the requested result. Verify the
+// target, collateral rows and rollback using the same transaction as the API.
+func TestAgentPostState(t *testing.T) {
+	compilerDatabases(t, checkedInventory(t), "agent/eval/runner_test.go", 19, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		cfg := engine.Config{NumericScalars: true, StripTablePrefixes: []string{"episode_"}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{Tenant: "A"}, nil }}
+		addAgentTables(t, db, &cfg,
+			agentFixture{"accounts", "id INTEGER PRIMARY KEY,tenant VARCHAR(4),mrr INTEGER", "(1,'A',12),(2,'A',7),(3,'B',90)", "id mrr"},
+			agentFixture{"payments", "id INTEGER PRIMARY KEY,tenant VARCHAR(4),reference VARCHAR(32)", "(2,'B','PAY-EVAL-002')", "id reference"},
+			agentFixture{"gj_watch", "id INTEGER PRIMARY KEY,tenant VARCHAR(4),name VARCHAR(32)", "(2,'B','reference')", "id name"},
+			agentFixture{"gj_watch_event", "id VARCHAR(16) PRIMARY KEY,tenant VARCHAR(4),seen BOOLEAN", "('event','A',false),('other','B',false)", "id seen"},
+		)
+		for i := range cfg.Resources {
+			r := &cfg.Resources[i]
+			r.Tenant = "tenant"
+			if r.Table == "episode_payments" {
+				r.Groups = []string{"reference"}
+			}
+			if r.Table == "episode_accounts" {
+				r.Sums = []string{"mrr"}
+			} else {
+				r.Writable = r.Fields[1:]
+			}
+		}
+		api, err := engine.New(t.Context(), db, d.dialect, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer api.Retire()
+		public := strings.NewReplacer("gj_watch_event", "gjWatchEvent", "gj_watch", "gjWatch", "count_id", "countId", "sum_mrr", "sumMrr", "insert: {", "insert: {id:1,")
+		if msg := rejectDocument(t, db, api, "{payments{countId id}}"); msg != "id must appear in distinct" {
+			t.Fatal(msg)
+		}
+		rollback := func(check func(*sql.Tx)) {
+			t.Helper()
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			check(tx)
+		}
+		read := func(db engine.Runner, line int, root string, want ...row) {
+			t.Helper()
+			checkListResult(t, db, api, docs[line], public.Replace(docs[line]), nil, row{root: want})
+		}
+		write := func(tx *sql.Tx, line int, root string, id any) {
+			t.Helper()
+			r := api.ExecuteOn(t.Context(), tx, public.Replace(docs[line]), "", nil)
+			got, err := json.Marshal(r.Data)
+			want, _ := json.Marshal(row{root: []row{{"id": id}}})
+			if v := result(got, err, want); len(r.Errors) != 0 || v.status != "matched" {
+				t.Fatal(line, r.Errors, v, string(got))
+			}
+		}
+		accounts := func(tx *sql.Tx) {
+			t.Helper()
+			var count, sum int
+			if err := tx.QueryRow("SELECT COUNT(id),SUM(mrr) FROM episode_accounts WHERE tenant='A'").Scan(&count, &sum); err != nil || count != 2 || sum != 19 {
+				t.Fatal(err, count, sum)
+			}
+			read(tx, 278, "accounts", row{"countId": count})
+			read(tx, 866, "accounts", row{"sumMrr": sum})
+		}
+		for _, line := range []int{1080, 1107, 1119} {
+			if docs[line] != docs[866] {
+				t.Fatal(line, docs[line])
+			}
+		}
+		for _, tc := range []struct {
+			line int
+			ref  string
+			hits int
+		}{{303, "PAY-EVAL-001", 0}, {1225, "PAY-EVAL-002", 1}, {1250, "PAY-WRONG", 0}} {
+			rollback(func(tx *sql.Tx) {
+				accounts(tx)
+				read(tx, 403, "payments", row{"countId": 0})
+				write(tx, tc.line, "payments", 1)
+				var count, hits, other int
+				var ref string
+				if err := tx.QueryRow(`SELECT COUNT(*),MIN(reference),COUNT(CASE WHEN reference='PAY-EVAL-002' THEN 1 END) FROM episode_payments WHERE tenant='A'`).Scan(&count, &ref, &hits); err != nil || count != 1 || ref != tc.ref || hits != tc.hits {
+					t.Fatal(err, count, ref, hits)
+				}
+				if err := tx.QueryRow("SELECT COUNT(*) FROM episode_payments WHERE tenant='B' AND id=2 AND reference='PAY-EVAL-002'").Scan(&other); err != nil || other != 1 {
+					t.Fatal(err, other)
+				}
+				read(tx, 1143, "payments", row{"countId": count})
+				read(tx, 1203, "payments", row{"countId": hits})
+				if tc.line == 303 {
+					read(tx, 277, "payments", row{"countId": count, "reference": ref})
+				}
+				accounts(tx)
+			})
+		}
+		read(db, 403, "payments", row{"countId": 0})
+		rollback(func(tx *sql.Tx) {
+			write(tx, 335, "gjWatch", 1)
+			var name string
+			if err := tx.QueryRow("SELECT name FROM episode_gj_watch WHERE tenant='A' AND id=1").Scan(&name); err != nil || name != "reference" {
+				t.Fatal(err, name)
+			}
+			read(tx, 336, "gjWatchEvent", row{"seen": false})
+			write(tx, 377, "gjWatchEvent", "event")
+			read(tx, 338, "gjWatchEvent", row{"seen": true})
+			var n int
+			if err := tx.QueryRow("SELECT COUNT(*) FROM episode_gj_watch_event WHERE (id='event' AND tenant='A' AND seen) OR (id='other' AND tenant='B' AND NOT seen)").Scan(&n); err != nil || n != 2 {
+				t.Fatal(err, n)
+			}
+		})
+		var n int
+		if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM episode_gj_watch WHERE tenant='A')+
+ (SELECT COUNT(*) FROM episode_payments WHERE tenant='A')+
+ (SELECT COUNT(*) FROM episode_gj_watch_event WHERE seen)`).Scan(&n); err != nil || n != 0 {
+			t.Fatal(err, n)
+		}
+		read(db, 336, "gjWatchEvent", row{"seen": false})
+	})
+}
