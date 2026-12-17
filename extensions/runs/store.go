@@ -15,19 +15,21 @@ import (
 var ErrInactive = errors.New("run unavailable")
 
 type Store struct {
-	d                                   catalog.Dialect
-	runs, events                        string
-	db                                  *sql.DB
-	start, claim, renew, cancel, drop   string
-	appendEvent, finish, expired, sweep string
-	record, read                        string
-	ask, decide, decision, resume       string
+	d                                      catalog.Dialect
+	runs, events                           string
+	db                                     *sql.DB
+	start, claim, renew, cancel, drop      string
+	appendEvent, finish, expired, sweep    string
+	record, read                           string
+	ask, decide, decision, resume          string
+	hold, questions, ready, take, proposal string
 }
 
 // New expects a unique (owner_ref,active_key) and never reused run IDs.
 // Terminal runs release the key by setting it to NULL.
 func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 	r, e, b := catalog.TableSQL(d, runs), catalog.TableSQL(d, events), d.Bind
+	insert := "INSERT INTO " + r + "(id,owner_ref,active_key,lease_until,state,revision) VALUES(" + b(1) + "," + b(2) + "," + b(3) + "," + b(4)
 	update := "UPDATE " + r + " SET "
 	live := " WHERE id=" + b(2) + " AND lease_until>" + b(3)
 	advance := "revision=revision+1"
@@ -35,20 +37,25 @@ func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
 	release := update + advance + ",active_key=NULL,lease_until=NULL,state="
 	terminal := release + "CASE WHEN state='stopping' THEN 'cancelled' ELSE "
 	return &Store{db: db, d: d, runs: r, events: e,
-		start:       "INSERT INTO " + r + "(id,owner_ref,active_key,lease_until,state,revision) VALUES(" + b(1) + "," + b(2) + "," + b(3) + "," + b(4) + ",'queued',1)",
+		start:       insert + ",'queued',1)",
 		claim:       update + "lease_until=" + b(1) + ",state='running'" + live + " AND state='queued'",
 		renew:       update + "lease_until=" + b(1) + live + " AND state" + working,
-		drop:        release + "'cancelled' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state='queued'",
+		drop:        release + "'cancelled' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state IN ('queued','held','ready','refused')",
 		cancel:      update + "state='stopping' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state" + working,
 		appendEvent: update + advance + " WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state='running'",
 		ask:         update + advance + ",state='asking' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state='running'",
-		decide:      update + advance + ",state=" + b(1) + live + " AND owner_ref=" + b(4) + " AND revision=" + b(5) + " AND state='asking'",
+		decide:      update + advance + ",state=CASE WHEN state='held' THEN " + b(1) + " ELSE " + b(2) + " END WHERE id=" + b(3) + " AND lease_until>" + b(4) + " AND owner_ref=" + b(5) + " AND revision=" + b(6) + " AND state IN ('asking','held')",
+		hold:        insert + ",'held',2)",
+		questions:   "INSERT INTO " + e + "(run_id,revision,kind,body) VALUES(" + b(1) + ",1,'run'," + b(2) + "),(" + b(3) + ",2,'asking'," + b(4) + ")",
+		ready:       "SELECT id FROM " + r + " WHERE state IN ('ready','refused') AND lease_until>" + b(1) + " AND id>" + b(2) + " ORDER BY id LIMIT " + b(3),
+		take:        update + "state='running' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state IN ('ready','refused')",
+		proposal:    "SELECT r.owner_ref,l.body,q.body,a.kind FROM " + r + " r JOIN " + e + " l ON l.run_id=r.id AND l.revision=1 JOIN " + e + " q ON q.run_id=r.id AND q.revision=2 JOIN " + e + " a ON a.run_id=r.id AND a.revision=r.revision WHERE r.id=" + b(1),
 		decision:    "SELECT state FROM " + r + " WHERE id=" + b(1) + " AND lease_until>" + b(2),
 		resume:      update + "state='running' WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state=" + b(3),
 		finish:      terminal + b(1) + " END" + live + " AND (state" + working + " OR state='stopping')",
 		expired:     "SELECT id FROM " + r + " WHERE lease_until<=" + b(1) + " ORDER BY lease_until,id LIMIT 200",
 		sweep:       terminal + "'failed' END WHERE id=" + b(1) + " AND lease_until<=" + b(2),
-		record:      "INSERT INTO " + e + "(run_id,revision,kind,body) SELECT id,revision,CASE state WHEN 'queued' THEN 'run' WHEN 'running' THEN 'action' ELSE state END,CASE WHEN state IN ('cancelled','failed') THEN '' ELSE " + b(1) + " END FROM " + r + " WHERE id=" + b(2),
+		record:      "INSERT INTO " + e + "(run_id,revision,kind,body) SELECT id,revision,CASE state WHEN 'queued' THEN 'run' WHEN 'running' THEN 'action' WHEN 'ready' THEN 'approved' WHEN 'refused' THEN 'denied' ELSE state END,CASE WHEN state IN ('cancelled','failed') THEN '' ELSE " + b(1) + " END FROM " + r + " WHERE id=" + b(2),
 		read:        "SELECT e.revision,e.kind,CASE WHEN e.revision=" + b(1) + " THEN '' ELSE e.body END FROM " + r + " r JOIN " + e + " e ON e.run_id=r.id WHERE r.owner_ref=" + b(2) + " AND r.id=" + b(3) + " AND e.revision>=" + b(4) + " ORDER BY e.revision LIMIT " + b(5),
 	}
 }
@@ -156,20 +163,8 @@ func (my *Store) Work(ctx context.Context, id string, ttl time.Duration, run fun
 // Sweep closes at most 200 expired tasks. Each transition rechecks the lease.
 func (my *Store) Sweep(ctx context.Context) (int, error) {
 	now := time.Now().UnixMilli()
-	rows, err := my.db.QueryContext(ctx, my.expired, now)
+	ids, err := my.ids(ctx, my.expired, now)
 	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	n := 0
@@ -184,4 +179,21 @@ func (my *Store) Sweep(ctx context.Context) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+func (my *Store) ids(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := my.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

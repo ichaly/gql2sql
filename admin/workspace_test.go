@@ -22,6 +22,7 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
+	"gitee.com/ichaly/gql2sql/extensions/runs"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/mattn/go-sqlite3"
@@ -603,8 +604,48 @@ func TestWorkspaceVersions(t *testing.T) {
 			if v["revision"] != "3" || v["publishedRevision"] != "2" || v["loadedRevision"] != "2" {
 				t.Fatal(v)
 			}
+			// GraphJin serv/approvals_test.go:285. Reopening the same publication
+			// must rebuild the schema from the current host registrations.
+			reviewSchema := func(revision string, writable bool) {
+				t.Helper()
+				store := runs.New(db, tc.d, "review_tasks", "review_events")
+				for _, enabled := range []bool{false, true, false} {
+					current := opts
+					current.Base.Refresh = time.Second
+					if enabled {
+						current.Base.Extensions = []engine.Extension{store.Events("runEvents", current.Identify), store.Review("decide", "pending", "runEvents", current.Identify)}
+					}
+					w, err := OpenWorkspace(ctx, db, tc.d, current)
+					if err != nil {
+						t.Fatal(err)
+					}
+					schema := ok(w, `{engineConfig(module:"shop"){loadedRevision} __schema{queryType{fields{name}} mutationType{fields{name}} subscriptionType{fields{name}}}}`)
+					if schema["engineConfig"].(map[string]any)["loadedRevision"] != revision {
+						t.Fatal("publication changed")
+					}
+
+					check := func(root, field string, want bool) {
+						t.Helper()
+						typ, _ := schema["__schema"].(map[string]any)[root].(map[string]any)
+						fields, ok := typ["fields"].([]any)
+						if !ok || slices.ContainsFunc(fields, func(f any) bool { return f.(map[string]any)["name"] == field }) != want {
+							t.Fatal(revision, root, field, want, typ)
+						}
+					}
+					check("queryType", "pending", enabled)
+					check("queryType", "runEvents", enabled)
+					check("subscriptionType", "runEvents", enabled)
+					check("mutationType", "decide", enabled && writable)
+					for _, field := range []string{"reviewTasks", "reviewEvents"} {
+						check("queryType", field, false)
+						check("mutationType", field, false)
+					}
+				}
+			}
+			reviewSchema("2", false)
 			ok(a, save(3, "{}"))
 			ok(a, publish(4, previewID(t, a, "{}")))
+			reviewSchema("5", true)
 			ok(a, search)
 			ok(a, masked)
 			ok(a, write)

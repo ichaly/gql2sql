@@ -155,7 +155,7 @@ func (my *Store) pending(s *engine.Schema, name string, cursors engine.CursorFac
 		"after": {Type: gql.ID}, "limit": {Type: gql.Int, DefaultValue: def},
 	}}
 	b := my.d.Bind
-	query := "SELECT r.id,r.revision,e.body FROM " + my.runs + " r JOIN " + my.events + " e ON e.run_id=r.id AND e.revision=r.revision WHERE r.owner_ref=" + b(1) + " AND r.active_key IS NOT NULL AND r.state='asking' AND r.lease_until>" + b(2) + " AND r.id>" + b(3) + " ORDER BY r.id LIMIT " + b(4)
+	query := "SELECT r.id,r.revision,e.body FROM " + my.runs + " r JOIN " + my.events + " e ON e.run_id=r.id AND e.revision=r.revision WHERE r.owner_ref=" + b(1) + " AND r.active_key IS NOT NULL AND r.state IN ('asking','held') AND r.lease_until>" + b(2) + " AND r.id>" + b(3) + " ORDER BY r.id LIMIT " + b(4)
 	return s.Query(name, field, func(p gql.ResolveParams, r engine.Runner) (any, error) {
 		user, err := owner(p.Context)
 		if err != nil {

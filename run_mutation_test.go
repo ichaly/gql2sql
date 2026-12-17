@@ -208,3 +208,175 @@ func TestApprovedMutation(t *testing.T) {
 		}
 	})
 }
+
+// A held write needs no live goroutine. Each phase can use a fresh store.
+func TestResumeProposal(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		runTables(t, db)
+		exec(t, db, "CREATE TABLE products(id INTEGER PRIMARY KEY,tenant VARCHAR(8),name VARCHAR(20))")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE products") })
+		exec(t, db, "INSERT INTO products VALUES (1,'A','open'),(2,'B','other')")
+		store := func() *runs.Store { return runs.New(db, d, "tasks", "task_events") }
+		owner := func(ctx context.Context) (string, error) { return ctx.Value(identity{}).(string), nil }
+		cfg := configured()
+		cfg.CursorKey = make([]byte, 64)
+		rand.Read(cfg.CursorKey)
+		cfg.Extensions = []engine.Extension{store().Events("events", owner), store().Review("decide", "pending", "events", owner)}
+		api := setup(t, db, d, cfg)
+		ctx := context.WithValue(t.Context(), identity{}, "A")
+		const preview = `{"products":[{"id":"1","name":"closed"}]}`
+		const doc = `mutation {products(where:{id:{eq:1},name:{eq:"open"}},update:{name:"closed"},expectedCount:1){id name}}`
+		propose := func(slot string) string {
+			t.Helper()
+			id, err := store().Propose(ctx, "A", slot, "Close", preview, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		check := func(id, state, name string, rev int) {
+			t.Helper()
+			var status, actual, other string
+			var n, seq int
+			var slot sql.NullString
+			err := db.QueryRowContext(ctx, "SELECT state,revision,active_key,(SELECT COUNT(*) FROM task_events WHERE run_id=r.id),(SELECT name FROM products WHERE id=1),(SELECT name FROM products WHERE id=2) FROM tasks r WHERE id="+d.Bind(1), id).Scan(&status, &seq, &slot, &n, &actual, &other)
+			if err != nil || status != state || seq != rev || n != rev || actual != name || other != "other" || slot.Valid != (state == "held" || state == "ready" || state == "refused") {
+				t.Fatal(err, status, seq, n, slot, actual, other)
+			}
+		}
+		ready := func(after string) string {
+			t.Helper()
+			ids, err := store().Ready(ctx, after, 1)
+			if err != nil || len(ids) > 1 {
+				t.Fatal(ids, err)
+			}
+			if len(ids) == 0 {
+				return ""
+			}
+			return ids[0]
+		}
+		if _, err := store().Propose(ctx, "A", "one", "Close", "rollback", time.Minute); err == nil {
+			t.Fatal("invalid event committed")
+		}
+		id := propose("one")
+		check(id, "held", "open", 2)
+		if ready("") != "" {
+			t.Fatal("unreviewed task available")
+		}
+		rows := success(t, api.Execute(ctx, `{pending{runId body cursor}}`, "", nil))["pending"].([]any)
+		if len(rows) != 1 {
+			t.Fatal(rows)
+		}
+		item := rows[0].(map[string]any)
+		if item["runId"] != id || item["body"] != preview {
+			t.Fatal(item)
+		}
+		const decide = `mutation($id:ID!,$cursor:String!){decide(runId:$id,cursor:$cursor,allow:true){runId}}`
+		vars := map[string]any{"id": id, "cursor": item["cursor"]}
+		if len(api.Execute(context.WithValue(ctx, identity{}, "B"), decide, "", vars).Errors) == 0 {
+			t.Fatal("foreign approval")
+		}
+		success(t, api.Execute(ctx, decide, "", vars))
+		if len(api.Execute(ctx, decide, "", vars).Errors) == 0 {
+			t.Fatal("duplicate approval")
+		}
+		check(id, "ready", "open", 3)
+		reject := propose("two")
+		if err := store().Decide(ctx, "A", reject, 2, false); err != nil {
+			t.Fatal(err)
+		}
+		check(reject, "refused", "open", 3)
+		// Compare against the database collation, including the exclusive boundary.
+		var first, last string
+		var count int
+		if err := db.QueryRowContext(ctx, "SELECT MIN(id),MAX(id),COUNT(*) FROM tasks").Scan(&first, &last, &count); err != nil || count != 2 {
+			t.Fatal(err, count)
+		}
+		if ready("") != first || ready(first) != last || ready(last) != "" {
+			t.Fatal(first, last)
+		}
+		var calls atomic.Int32
+		apply := func(ctx context.Context, tx *sql.Tx, p runs.Proposal) (string, error) {
+			if p.Owner != "A" || p.Label != "Close" || p.Preview != preview {
+				return "", errors.New("unexpected proposal")
+			}
+			n := calls.Add(1)
+			result := api.ExecuteOn(ctx, tx, doc, "", nil)
+			if len(result.Errors) != 0 {
+				return "", result.Errors[0]
+			}
+			raw, err := json.Marshal(result.Data)
+			if err != nil || string(raw) != preview {
+				return "", errors.New("unexpected write")
+			}
+			if n == 1 {
+				return "rollback", nil // rejected by the event table
+			}
+			return string(raw), nil
+		}
+		if err := store().Apply(ctx, reject, apply); err != nil || calls.Load() != 0 {
+			t.Fatal(err, calls.Load())
+		}
+		check(reject, "result", "open", 4)
+		if err := store().Apply(ctx, id, apply); err == nil || calls.Load() != 1 || ready("") != id {
+			t.Fatal(err, calls.Load())
+		}
+		check(id, "ready", "open", 3)
+		results := make(chan error, 2)
+		for range 2 {
+			go func() { results <- store().Apply(ctx, id, apply) }()
+		}
+		a, b := <-results, <-results
+		if !(a == nil && errors.Is(b, runs.ErrInactive) || b == nil && errors.Is(a, runs.ErrInactive)) || calls.Load() != 2 || ready("") != "" {
+			t.Fatal(a, b, calls.Load())
+		}
+		check(id, "result", "closed", 4)
+		for _, r := range []string{id, reject} {
+			decision, body := "approved", preview
+			if r == reject {
+				decision, body = "denied", ""
+			}
+			events := success(t, api.Execute(ctx, `query($id:ID!){events(runId:$id){kind body}}`, "", map[string]any{"id": r}))["events"]
+			got, err := json.Marshal(events)
+			want, _ := json.Marshal([]map[string]string{{"kind": "run", "body": "Close"}, {"kind": "asking", "body": preview}, {"kind": decision, "body": ""}, {"kind": "result", "body": body}})
+			if err != nil || string(got) != string(want) {
+				t.Fatal(err, string(got))
+			}
+		}
+		cancelled := propose("one")
+		if err := store().Cancel(ctx, "A", cancelled); err != nil {
+			t.Fatal(err)
+		}
+		check(cancelled, "cancelled", "closed", 3)
+		expired := propose("one")
+		if err := store().Decide(ctx, "A", expired, 2, true); err != nil {
+			t.Fatal(err)
+		}
+		exec(t, db, "UPDATE tasks SET lease_until=0 WHERE state='ready'")
+		if ready("") != "" || !errors.Is(store().Apply(ctx, expired, apply), runs.ErrInactive) || calls.Load() != 2 {
+			t.Fatal("expired write")
+		}
+		if n, err := store().Sweep(ctx); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		check(expired, "failed", "closed", 4)
+	})
+}
+
+func BenchmarkPropose(b *testing.B) {
+	benchmarkDatabases(b, func(b *testing.B, db *sql.DB, d catalog.Dialect) {
+		runTables(b, db)
+		store := runs.New(db, d, "tasks", "task_events")
+		ctx := b.Context()
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := store.Propose(ctx, "A", rand.Text(), "Close", `{"id":"1","name":"closed"}`, time.Minute); err != nil {
+				b.Fatal(err)
+			}
+		}
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_events").Scan(&n); err != nil || n != 2*b.N {
+			b.Fatal(err, n)
+		}
+	})
+}

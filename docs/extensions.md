@@ -52,6 +52,18 @@ func enableCollections(cfg *engine.Config) {
 
 工作实例确认租约有效且决定没有被取消后恢复运行。授权和外部操作的幂等性仍由宿主保证。失联后不会重试已批准的外部动作。决定和参数会进入事件表，请先限定允许持久化的内容。
 
+### 可恢复的事务审批
+
+一次批准只执行一个预先指定的本库事务时，使用 [Store.Propose](../extensions/runs/approval.go)。任务与两条事件同时提交，等待期间不占用连接，无需存活的工作进程。普通模型对话中途的 Ask 仍由当前工作进程继续处理。
+
+1. 宿主调用 `store.Propose(ctx, owner, slot, label, preview, ttl)`。label 和 preview 对任务所有者可见，不能包含凭证。使用稳定的操作版本和参数，明确校验批准后要执行的内容。ttl 从提交申请时开始，需覆盖等待和执行。
+2. 继续通过同一个 Review 注册的查询、决定突变和 Events 查看结果。拒绝后仍需由后台收尾，事件为 denied 和空正文的 result，不会调用业务回调。
+3. 受信工作进程调用 `store.Ready(ctx, after, limit)` 获取所有租户已决定且未过期的任务编号。limit 为 1 到 200。按编号升序扫描，下一页从上一页末项之后开始。每轮扫描重新从空字符串开始，避免遗漏稍后决定的较小编号。高频轮询时按实际数据分布评估任务表 (state, id) 索引。
+4. 对每项调用 `store.Apply(ctx, id, apply)`。回调接收 context、事务和 Proposal。宿主用可信身份重新授权，检查 Owner、Label 和 Preview，然后用 ExecuteOn 在传入事务内执行固定操作，核对返回值和预期影响行数。禁止自行提交事务、调用不可回滚的外部服务或把审批正文当作可执行文档。
+5. 业务变更与终态事件一起提交。竞争失败、取消或超期返回 ErrInactive。回调或事务失败会回滚，宿主可在原截止时间内退避重试。长期无法完成的任务由 Cancel 或 Sweep 结束。重试可能多次进入回调，原子性只覆盖同一数据库事务。
+
+表结构沿用现有定义。自行限制 state 的宿主需要允许 held、ready 和 refused。参见[独立用例](../run_mutation_test.go)与[文章送审验证](../examples/cms/approval_test.go)。
+
 ### 模型工具
 
 [ai.Tool](../extensions/ai/tools.go) 由宿主提供名称、说明、Draft 7 输入对象和 Execute 回调。把允许使用的工具传给 Request.Tools。Approval 省略或为 ask 时必须提供 Request.Approve，always 跳过确认，disabled 不下发声明。审批和执行收到同一份不可变的 Call，包含 ID、Name 和原始 Arguments。按需将审批交给 Store.Ask。用户拒绝时返回固定拒绝消息，回调报错或上下文取消则停止本次生成。
