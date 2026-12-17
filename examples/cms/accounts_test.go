@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -2329,6 +2330,16 @@ func policyArticleChildren(t *testing.T) {
 		var n int
 		if err := tx.QueryRow(query).Scan(&n); err != nil || n != want {
 			t.Fatal(query, err, n)
+		}
+	}
+}
+
+func TestDigestBoundaries(t *testing.T) {
+	for _, size := range []int{0, 32 << 10, 32<<10 + 1, 64 << 10, 64<<10 + 17} {
+		data := strings.Repeat("汉字abc", size/9+1)[:size]
+		want := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+		if digest(data) != want || digest([]byte(data)) != want {
+			t.Fatal(size)
 		}
 	}
 }

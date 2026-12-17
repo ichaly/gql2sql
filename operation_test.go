@@ -247,3 +247,35 @@ func TestRepeatedFieldError(t *testing.T) {
 	}
 	check()
 }
+
+func TestInputChoices(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("CREATE TABLE receipts(id INTEGER PRIMARY KEY, reference TEXT, recorded_at TEXT, approved TEXT, private_note TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	api, err := New(t.Context(), db, sqlite.Dialect{}, Config{Resources: []Resource{{Table: "receipts", Fields: []string{"id", "reference", "recorded_at", "approved"}, Writable: []string{"reference", "recorded_at"}}}, Policy: func(context.Context, Access) (Grant, error) { t.Fatal("unexpected authorization"); return Grant{}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for doc, want := range map[string]string{
+		`mutation{receipts(insert:{paymentReference:"a",paidAt:"x"}){id}}`:                          "id,recordedAt,reference",
+		`mutation{receipts(insert:[{reference:"a"},{paidAt:"x"}]){id}}`:                             "id,recordedAt,reference",
+		`mutation{...Edit} fragment Edit on Mutation{a:receipts(id:1,update:{approved:"yes"}){id}}`: "recordedAt,reference",
+		`mutation{receipts(changes:[{id:1,patch:{approved:"yes"}}]){id}}`:                           "recordedAt,reference",
+	} {
+		r := api.Execute(t.Context(), doc, "", nil)
+		if len(r.Errors) != 1 || r.Data != nil || !strings.Contains(r.Errors[0].Message, "Unknown field.") || len(r.Errors[0].Locations) != 1 {
+			t.Fatal(doc, r.Errors)
+		}
+		e := r.Errors[0].Extensions
+		fields, _ := e["availableFields"].([]string)
+		if strings.Join(fields, ",") != want || e["remaining"] != 0 {
+			t.Fatal(doc, e)
+		}
+	}
+}

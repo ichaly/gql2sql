@@ -15174,6 +15174,21 @@ test('库存字段纠错后重新授权，撤权不返回缓存数据', async ({
     { message: issue + ' Did you mean "stock" or "sumStock"?', locations: error!.locations },
   ])
   const stock = Number(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1"))
+  const patch = schema.getType('ProductsPatch')
+  if (!isInputObjectType(patch)) throw new Error('缺少商品更新输入类型')
+  const fields = Object.keys(patch.getFields()).sort()
+  const badWrite = 'mutation{products(id:1,update:{stok:42}){id stock}}'
+  const fixedWrite = (value: number) => `mutation{products(id:1,update:{stock:${value}}){id stock}}`
+  expect(validate(schema, parse(fixedWrite(stock + 1)))).toEqual([])
+  expect(validate(schema, parse(badWrite))).toHaveLength(1)
+  const failed = await editor(badWrite)
+  expect(failed.data ?? null).toBeNull()
+  expect(failed.errors).toHaveLength(1)
+  expect(failed.errors[0].message).toContain('In field "stok": Unknown field.')
+  expect(failed.errors[0].extensions).toEqual({ availableFields: fields.slice(0, 24), remaining: Math.max(0, fields.length - 24) })
+  expect(fields).toContain('stock')
+  expect(fields).not.toContain('id')
+  expect(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1")).toBe(String(stock))
   const expected = { products: [{ id: '1', stock }] }
   expect((await editor(query)).data).toEqual(expected)
   const rule = await admin(
@@ -15183,6 +15198,10 @@ test('库存字段纠错后重新授权，撤权不返回缓存数据', async ({
   const id = rule.data.restrictions[0].id
   try {
     expect(await editor(typo)).toEqual(invalid)
+    const deniedWrite = await editor(fixedWrite(stock + 1))
+    expect(deniedWrite.errors?.map((e: Error) => e.message)).toEqual(['access denied'])
+    expect(deniedWrite.data ?? null).toBeNull()
+    expect(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1")).toBe(String(stock))
     const denied = await editor(query)
     expect(denied.errors?.map((e: Error) => e.message)).toEqual(['access denied'])
     expect(denied.data ?? null).toBeNull()
@@ -15191,4 +15210,10 @@ test('库存字段纠错后重新授权，撤权不返回缓存数据', async ({
     expect((await admin(`mutation{restrictions(id:${id},delete:true){id}}`)).errors).toBeFalsy()
   }
   expect((await editor(query)).data).toEqual(expected)
+  try {
+    expect((await editor(fixedWrite(stock + 1))).data).toEqual({ products: [{ id: '1', stock: stock + 1 }] })
+    expect(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1")).toBe(String(stock + 1))
+  } finally {
+    expect((await editor(fixedWrite(stock))).data).toEqual(expected)
+  }
 })

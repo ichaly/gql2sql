@@ -23,13 +23,45 @@ func (my *generation) registerFile(s *engine.Schema, cfg *engine.Config, db *sql
 		return nil, unavailable
 	}
 	// Recheck the original read grant and version without fetching the bytes again.
-	lookup, err := t.Lookup([]string{"file_data", "file_version", "mime_type"}, "file_version", func(d catalog.Dialect) string { return d.Quote("id") + "," + d.Quote("file_version") })
+	lookup, err := t.Lookup([]string{"file_data", "file_version", "mime_type"}, "file_version", func(d catalog.Dialect) string {
+		return d.Quote("id") + "," + d.Quote("file_version") + "," + d.Quote("mime_type")
+	})
 	if err != nil {
 		return nil, err
 	}
 	factory := s.Cursors("aiFileUpload")
 	cursor := func(owner string) (*engine.Cursor, error) { return factory([]string{owner, my.endpoint, my.model}) }
 	authenticate := cfg.Authenticate
+	const pdf = "application/pdf"
+	verify := func(ctx context.Context, keys []engine.LookupKey, versions map[string]string) error {
+		fresh, err := authenticate(ctx, db)
+		if err != nil || fresh == nil {
+			return unavailable
+		}
+		rows, err := lookup(fresh, db, keys)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			var id, version, media string
+			if err := rows.Scan(&id, &version, &media); err != nil {
+				return err
+			}
+			if v, ok := versions[id]; !ok || v != version || media != pdf {
+				return unavailable
+			}
+			n++
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if n != len(keys) {
+			return unavailable
+		}
+		return ctx.Err()
+	}
 	bind := func(actor session, owner string, tokens []any) (ai.FileReferences, error) {
 		if len(tokens) == 0 || len(tokens) > ai.MaxAttachments {
 			return nil, unavailable
@@ -55,31 +87,8 @@ func (my *generation) registerFile(s *engine.Schema, cfg *engine.Config, db *sql
 			ids[i] = v[2].(string)
 		}
 		return func(ctx context.Context) ([]string, error) {
-			fresh, err := authenticate(context.WithValue(actor.context(ctx), toolOwner{}, owner), db)
-			if err != nil || fresh == nil {
-				return nil, unavailable
-			}
-			rows, err := lookup(fresh, db, keys)
-			if err != nil {
+			if err := verify(context.WithValue(actor.context(ctx), toolOwner{}, owner), keys, versions); err != nil {
 				return nil, err
-			}
-			defer rows.Close()
-			n := 0
-			for rows.Next() {
-				var id, version string
-				if err := rows.Scan(&id, &version); err != nil {
-					return nil, err
-				}
-				if v, ok := versions[id]; !ok || v != version {
-					return nil, unavailable
-				}
-				n++
-			}
-			if err := rows.Err(); err != nil {
-				return nil, err
-			}
-			if n != len(keys) {
-				return nil, unavailable
 			}
 			return ids, nil
 		}, nil
@@ -107,14 +116,18 @@ func (my *generation) registerFile(s *engine.Schema, cfg *engine.Config, db *sql
 			return nil, unavailable
 		}
 		row := assets[0].(map[string]any)
-		const pdf = "application/pdf"
+
 		value, _ := row["fileData"].(string)
 		encoded, ok := strings.CutPrefix(value, "data:"+pdf+";base64,")
-		if !ok || row["mimeType"] != pdf || row["fileVersion"] != p.Args["version"] || len(encoded) > base64.StdEncoding.EncodedLen(maxFile) {
+		if !ok || row["mimeType"] != pdf || row["fileVersion"] != p.Args["version"] || len(encoded) > base64.StdEncoding.EncodedLen(maxFile) || digest(value) != row["fileVersion"] {
 			return nil, unavailable
 		}
 		data, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil || len(data) > maxFile || fileType(data) != pdf {
+			return nil, unavailable
+		}
+		asset, version := row["id"].(string), row["fileVersion"].(string)
+		if err := verify(ctx, []engine.LookupKey{{ID: asset, Value: version}}, map[string]string{asset: version}); err != nil {
 			return nil, unavailable
 		}
 		files := ai.Files{Provider: "openai", Key: my.key, Transport: my.transport}
@@ -122,7 +135,7 @@ func (my *generation) registerFile(s *engine.Schema, cfg *engine.Config, db *sql
 		if err != nil {
 			return nil, err
 		}
-		id, err := c.Encode([]any{row["id"], row["fileVersion"], ref.ID})
+		id, err := c.Encode([]any{asset, version, ref.ID})
 		if err != nil {
 			return nil, err
 		}

@@ -23,6 +23,19 @@ import (
 )
 
 func digest[T string | []byte](token T) string {
+	// Avoid copying an entire data URL when converting it to bytes.
+	if len(token) > 32<<10 {
+		if s, ok := any(token).(string); ok {
+			h := sha256.New()
+			var buf [32 << 10]byte
+			for len(s) > 0 {
+				n := copy(buf[:], s)
+				h.Write(buf[:n])
+				s = s[n:]
+			}
+			return hex.EncodeToString(h.Sum(nil))
+		}
+	}
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }

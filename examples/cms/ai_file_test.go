@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/extensions/ai"
+	"github.com/minio/minio-go/v7"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -81,13 +83,18 @@ func TestAIFile(t *testing.T) {
 		return srv.Client().Transport.RoundTrip(r)
 	})}
 	cfg := config(d, security{}, nil)
-	var revoke, partial atomic.Bool
+	var revoke, partial, replace atomic.Bool
 	var checks atomic.Int32
 	policy := cfg.Policy
 	cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 		g, err := policy(ctx, a)
 		if err == nil && a.Resource == "AppAsset" && a.Action == "get" && slices.Contains(a.Reads, "file_data") {
 			checks.Add(1)
+			if replace.Swap(false) {
+				if _, err := db.ExecContext(ctx, "UPDATE app_assets SET file_version='replaced' WHERE id=7501"); err != nil {
+					t.Error(err)
+				}
+			}
 			if revoke.Load() {
 				return engine.Grant{}, unavailable
 			}
@@ -133,6 +140,30 @@ func TestAIFile(t *testing.T) {
 		const attach = `mutation Upload($id:ID!,$v:String!){aiFileUpload(asset:$id,version:$v){id size}}`
 		run(session{id: "other"}.context(ctx), attach, row{"id": id, "v": version}, false)
 		run(user, attach, row{"id": id, "v": "wrong"}, false)
+		if id == "7501" {
+			vars := row{"id": id, "v": version}
+			revoke.Store(true)
+			run(user, attach, vars, false)
+			revoke.Store(false)
+			replace.Store(true)
+			run(user, attach, vars, false)
+			var current string
+			if err := db.QueryRow("SELECT file_version FROM app_assets WHERE id=7501").Scan(&current); err != nil || current != "replaced" {
+				t.Fatal(err, current)
+			}
+			set := func(body string) {
+				t.Helper()
+				if _, err := db.Exec("UPDATE app_assets SET file_version="+d.Bind(1)+",file_data="+d.Bind(2)+" WHERE id=7501", version, "data:application/pdf;base64,"+body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			set(base64.StdEncoding.EncodeToString([]byte(second)))
+			run(user, attach, vars, false)
+			set(data)
+			if uploads.Load() != 0 {
+				t.Fatal("unexpected provider calls", uploads.Load())
+			}
+		}
 		ref := run(user, attach, row{"id": id, "v": version}, true)["aiFileUpload"].(row)
 		token := ref["id"].(string)
 		if token == "" || strings.Contains(token, "file-demo") || strings.Contains(token, "file-other") || ref["size"] != len(body) {
@@ -196,5 +227,100 @@ func TestAIFile(t *testing.T) {
 	}
 	if uploads.Load() != 2 || chats.Load() != 2 {
 		t.Fatal(uploads.Load(), chats.Load())
+	}
+}
+
+// A real S3 client can finish reading after an asset has been replaced.
+// Interrupt the GET after its first bytes, before any provider request.
+func TestAIFileTransfer(t *testing.T) {
+	db, d := storageDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	const pdf = "%PDF-1.4\nexample\n%%EOF"
+	key := digest("data:application/pdf;base64," + base64.StdEncoding.EncodeToString([]byte(pdf)))
+	change := make(chan func() string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/"+key) {
+			t.Error("unexpected object request")
+			w.WriteHeader(404)
+			return
+		}
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Length", fmt.Sprint(len(pdf)))
+		w.Header().Set("Last-Modified", time.Unix(1, 0).UTC().Format(http.TimeFormat))
+		io.WriteString(w, pdf[:9])
+		w.(http.Flusher).Flush()
+		select {
+		case f := <-change:
+			io.WriteString(w, f())
+		default:
+			t.Error("unexpected repeated read")
+		}
+	}))
+	defer server.Close()
+	client, err := minio.New(strings.TrimPrefix(server.URL, "http://"), &minio.Options{Region: "us-east-1", BucketLookup: minio.BucketLookupPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &objects{client: client, bucket: "media-test"}
+	if _, err = db.Exec("INSERT INTO app_assets(id,tenant_id,name,file_data,file_version,image_flag,mime_type,file_size,uploaded_by) VALUES(7503,'A','transfer.pdf',"+d.Bind(1)+","+d.Bind(2)+",0,'application/pdf',"+d.Bind(3)+",'editor')", key, key, len(pdf)); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DELETE FROM app_assets WHERE id=7503")
+	var sent atomic.Int32
+	g := generation{endpoint: ai.OpenAIChat, model: "test", key: "test", transport: fileTransport(func(r *http.Request) (*http.Response, error) {
+		sent.Add(1)
+		defer r.Body.Close()
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Contains(body, []byte(pdf)) {
+			t.Error("invalid provider data")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"file-ok"}`))}, nil
+	})}
+	cfg := config(d, security{}, store)
+	if err = g.register(ctx, &cfg, db, d); err != nil {
+		t.Fatal(err)
+	}
+	g.api, err = engine.New(ctx, db, d, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.api.Retire()
+	for _, state := range []string{"short", "changed", "cancel", "replaced", "ok"} {
+		req, stop := context.WithCancel(session{id: "editor"}.context(ctx))
+		change <- func() string {
+			switch state {
+			case "short":
+				return ""
+			case "changed":
+				return strings.Replace(pdf[9:], "example", "changed", 1)
+			case "cancel":
+				stop()
+			case "replaced":
+				if _, err := db.ExecContext(ctx, "UPDATE app_assets SET file_version='replaced' WHERE id=7503"); err != nil {
+					t.Error(err)
+				}
+			}
+			return pdf[9:]
+		}
+		r := g.api.Execute(req, `mutation($v:String!){aiFileUpload(asset:7503,version:$v){id size}}`, "", map[string]any{"v": key})
+		stop()
+		if len(change) != 0 {
+			t.Fatal(state, "missing GET", r.Errors)
+		}
+		if state == "ok" {
+			if len(r.Errors) != 0 || sent.Load() != 1 || r.Data.(map[string]any)["aiFileUpload"].(map[string]any)["size"] != len(pdf) {
+				t.Fatal(state, r.Errors, sent.Load())
+			}
+		} else if len(r.Errors) == 0 || sent.Load() != 0 {
+			t.Fatal(state, r.Errors, sent.Load())
+		}
+		if state == "replaced" {
+			if res, err := db.Exec("UPDATE app_assets SET file_version="+d.Bind(1)+" WHERE id=7503 AND file_version='replaced'", key); err != nil {
+				t.Fatal(err)
+			} else if n, _ := res.RowsAffected(); n != 1 {
+				t.Fatal(n)
+			}
+		}
 	}
 }

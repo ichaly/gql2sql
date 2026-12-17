@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -311,7 +312,7 @@ func (my *Engine) validateDocument(doc string, parsed *ast.Document) []gqlerrors
 		return nil
 	}
 	first := &issues[0]
-	my.validationHint(first)
+	my.validationHint(parsed, first)
 	if len(issues) != 1 || len(first.Message) > 4096 || !strings.HasPrefix(first.Message, `Cannot query field "`) {
 		return issues
 	}
@@ -332,8 +333,12 @@ func fieldChoices(names []string, remaining int) map[string]any {
 }
 
 // Preserve the validator's message, location and spelling suggestions.
-func (my *Engine) validationHint(issue *gqlerrors.FormattedError) {
+func (my *Engine) validationHint(doc *ast.Document, issue *gqlerrors.FormattedError) {
 	if my.managed || issue.Extensions != nil {
+		return
+	}
+	if strings.HasPrefix(issue.Message, `Argument "`) && strings.Contains(issue.Message, `": Unknown field.`) {
+		my.inputHint(doc, issue)
 		return
 	}
 	if strings.HasPrefix(issue.Message, `Argument "where" has invalid value `) {
@@ -378,10 +383,45 @@ func (my *Engine) validationHint(issue *gqlerrors.FormattedError) {
 	if matches == 1 {
 		issue.Message += fmt.Sprintf(" Did you mean %q?", partial)
 	} else if len(choices) > 0 {
-		slices.Sort(choices)
-		n := min(len(choices), 24)
-		issue.Extensions = fieldChoices(choices[:n], len(choices)-n)
+		issue.Extensions = publicChoices(choices)
 	}
+}
+
+func publicChoices(names []string) map[string]any {
+	slices.Sort(names)
+	n := min(len(names), 24)
+	return fieldChoices(names[:n], len(names)-n)
+}
+
+// Only inspect the failing argument. The input type, including nested
+// insert rows and patches, can expose fewer fields than the output object.
+func (my *Engine) inputHint(doc *ast.Document, issue *gqlerrors.FormattedError) {
+	err, ok := issue.OriginalError().(*gqlerrors.Error)
+	if !ok || len(err.Nodes) != 1 {
+		return
+	}
+	info := gql.NewTypeInfo(&gql.TypeInfoConfig{Schema: &my.schema})
+	target := err.Nodes[0]
+	v := visitor.VisitWithTypeInfo(info, &visitor.VisitorOptions{Enter: func(p visitor.VisitFuncParams) (string, any) {
+		obj, ok := p.Node.(*ast.ObjectValue)
+		if !ok || obj != target && p.Parent != target && !slices.Contains(p.Ancestors, target) {
+			return visitor.ActionNoChange, nil
+		}
+		input, ok := gql.GetNamed(info.InputType()).(*gql.InputObject)
+		if !ok {
+			return visitor.ActionNoChange, nil
+		}
+		fields := input.Fields()
+		for _, f := range obj.Fields {
+			if fields[f.Name.Value] == nil {
+				issue.Extensions = publicChoices(slices.Collect(maps.Keys(fields)))
+				return visitor.ActionBreak, nil
+			}
+		}
+		return visitor.ActionNoChange, nil
+	}})
+	v.ShareAncestors = true
+	visitor.Visit(doc, v, nil)
 }
 
 // A comparison takes the returned scalar, not an aggregate expression.
