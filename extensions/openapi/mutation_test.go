@@ -205,6 +205,9 @@ func checkWrites(t *testing.T, spec []byte, extended bool) {
 			t.Fatal(doc, res.Data, res.Errors, calls.Load())
 		}
 	}
+	if held := e.Execute(engine.WithWritesHeld(ctx), create, "", vars); held.Data != nil || len(held.Errors) != 1 || held.Errors[0].Message != "mutation requires approval" || calls.Load() != 0 || len(events) != 0 {
+		t.Fatal(held.Data, held.Errors, calls.Load(), events)
+	}
 	deny(e, t.Context(), create, vars)
 	deny(reader, ctx, create, vars)
 	deny(e, ctx, create, map[string]any{"body": "bad"})

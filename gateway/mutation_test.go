@@ -4,7 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	gql "github.com/gql-go/graphql"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/gateway"
+	gql "github.com/gql-go/graphql"
 )
 
 // GraphJin core/cross_database_mutation_test.go. The service order here is
@@ -61,6 +63,52 @@ func TestServiceMutations(t *testing.T) {
 			if _, err := notes.Exec("INSERT INTO notes VALUES(1,'original')"); err != nil {
 				t.Fatal(err)
 			}
+			t.Run("held", func(t *testing.T) {
+				t.Cleanup(func() {
+					if _, err := tickets.Exec("UPDATE tickets SET status='open' WHERE id=1"); err != nil {
+						t.Error(err)
+					}
+				})
+				var requests atomic.Int32
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					cfg.Services[0].Local.ServeHTTP(w, r)
+				}))
+				defer srv.Close()
+				h, err := gateway.Compose(ctx, gateway.Config{Transport: srv.Client().Transport, Services: []gateway.Service{{Name: "app", URL: srv.URL}, cfg.Services[1]}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				held := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					h.ServeHTTP(w, r.WithContext(engine.WithWritesHeld(r.Context())))
+				})
+				requests.Store(0)
+				if got := request(t, held, "staff", `query mutation{tickets(id:1){status}}`, nil); !strings.Contains(got, `"tickets":[{"status":"open"}]`) || strings.Contains(got, "errors") || requests.Load() != 1 {
+					t.Fatal(got, requests.Load())
+				}
+				const update = `mutation Close{...Change} fragment Change on Mutation{edit:tickets(id:1,update:{status:"closed"}){id}}`
+				for _, doc := range []string{update, update, `mutation{tickets(id:1,update:{status:"closed"}){id} notes(id:1,update:{body:"changed"}){id}}`, `mutation{ok:sendNote{sent}}`} {
+					got := request(t, held, "staff", doc, nil)
+					var r struct {
+						Data   any
+						Errors []struct{ Message string }
+					}
+					if err := json.Unmarshal([]byte(got), &r); err != nil || !strings.Contains(got, `"data":null`) || r.Data != nil || len(r.Errors) != 1 || r.Errors[0].Message != "mutation requires approval" || requests.Load() != 1 || calls.Load() != 0 {
+						t.Fatal(got, requests.Load(), calls.Load())
+					}
+				}
+				var status string
+				if err := tickets.QueryRow("SELECT status FROM tickets WHERE id=1").Scan(&status); err != nil || status != "open" {
+					t.Fatal(status, err)
+				}
+				if got := request(t, h, "staff", update, nil); !strings.Contains(got, `"edit":[{"id":"1"}]`) || strings.Contains(got, "errors") || requests.Load() != 2 {
+					t.Fatal(got, requests.Load())
+				}
+				if err := tickets.QueryRow("SELECT status FROM tickets WHERE id=1").Scan(&status); err != nil || status != "closed" {
+					t.Fatal(status, err)
+				}
+
+			})
 			h, err := gateway.Compose(ctx, cfg)
 			if err != nil {
 				t.Fatal(err)

@@ -352,3 +352,99 @@ func TestAgentValues(t *testing.T) {
 		run(public.Replace(docs[136]), `[{"id":1,"status":"open"},{"id":2,"status":"resolved"}]`)
 	})
 }
+
+// The host decides which work to delegate. Once held, all selected mutations
+// must stop before SQL, including writes to a host-defined watch table.
+func TestAgentApproval(t *testing.T) {
+	cases := checkedInventory(t)
+	const autonomy = "agent/autonomy_test.go"
+	compilerDatabases(t, cases, "agent/approval_test.go", 22, func(t *testing.T, db *sql.DB, d database, docs map[int]string) {
+		type row = map[string]any
+		cfg := exampleConfig("hold_")
+		addAgentTables(t, db, &cfg,
+			agentFixture{"support_tickets", "id INTEGER PRIMARY KEY,tenant VARCHAR(4),status VARCHAR(16)", "(7,'A','open'),(8,'B','open')", "id status"},
+			agentFixture{"orders", "id INTEGER PRIMARY KEY,tenant VARCHAR(4),status VARCHAR(16)", "(1,'A','open'),(2,'B','open')", "id status"},
+			agentFixture{"gj_watch", "id VARCHAR(16) PRIMARY KEY, tenant VARCHAR(4),name VARCHAR(16),status VARCHAR(16),enabled BOOLEAN," + d.dialect.Quote("query") + " TEXT", "('watch_1','A','stock','active',true,NULL),('watch_2','B','other','active',true,NULL)", "id name status enabled query"},
+		)
+		for i := range cfg.Resources {
+			r := &cfg.Resources[i]
+			r.Delete = true
+			r.Writable = r.Fields[1:]
+		}
+		api := exampleEngine(t, db, d, cfg)
+		defer api.Retire()
+		held := engine.WithWritesHeld(t.Context())
+		names := strings.NewReplacer("flow_review_json", "flowReviewJson", "action_review_json", "actionReviewJson", "support_tickets", "supportTickets", "gj_watch", "gjWatch", "GjWatchInput", "GjWatchPatch", "insert: {", "insert: {id:\"new\",", "upsert: {", "upsert: {id:\"new\",")
+		for _, line := range []int{208, 374} {
+			if docs[line] != docs[54] {
+				t.Fatal(line)
+			}
+		}
+		check := func(doc string, vars row, want row, state string) {
+			t.Helper()
+			counter := &queryCounter{Runner: db}
+			r := api.ExecuteOn(held, counter, doc, "", vars)
+			if r.Data != nil || len(r.Errors) != 1 || r.Errors[0].Message != "mutation requires approval" || counter.statements != 0 {
+				t.Fatal(doc, r.Data, r.Errors, counter.statements)
+			}
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			r = api.ExecuteOn(t.Context(), tx, doc, "", vars)
+			got, err := json.Marshal(r.Data)
+			expected, _ := json.Marshal(want)
+			if v := result(got, err, expected); len(r.Errors) != 0 || v.status != "matched" {
+				t.Fatal(doc, r.Errors, v, string(got))
+			}
+			var n, other int
+			if err := tx.QueryRow(`SELECT (`+state+`),(SELECT COUNT(*) FROM hold_orders WHERE id=2 AND status='open')+
+(SELECT COUNT(*) FROM hold_support_tickets WHERE id=8 AND status='open')+
+(SELECT COUNT(*) FROM hold_gj_watch WHERE id='watch_2' AND status='active' AND enabled)`).Scan(&n, &other); err != nil || n != 1 || other != 3 {
+				t.Fatal(doc, err, n, other)
+			}
+		}
+		check(names.Replace(docs[34]), nil, row{"supportTickets": []row{{"id": 7}}}, "SELECT COUNT(*) FROM hold_support_tickets WHERE id=7 AND status='closed'")
+		check(cases.documentAt(t, autonomy, 110, 3), nil, row{"a": []row{{"id": 1}}, "b": []row{}}, "SELECT COUNT(*) FROM hold_orders")
+		check(strings.Replace(cases.documentAt(t, autonomy, 108, 3), "insert: {", "insert: {id:3,", 1), nil, row{"orders": []row{{"id": 3}}}, "SELECT COUNT(*) FROM hold_orders WHERE id=3 AND status='open' AND tenant='A'")
+		if msg := rejectDocument(t, db, api, cases.documentAt(t, autonomy, 109, 3)); msg != "update and delete require a selector, insert and upsert forbid one" {
+			t.Fatal(msg)
+		}
+		for line, field := range map[int]string{373: "flowReviewJson", 375: "flowReviewJson", 376: "actionReviewJson"} {
+			if msg := rejectDocument(t, db, api, names.Replace(docs[line])); !strings.Contains(msg, `In field "`+field+`": Unknown field.`) {
+				t.Fatal(line, msg)
+			}
+		}
+		for _, line := range []int{54, 362, 369, 370, 371, 372, 388, 412} {
+			state := "SELECT COUNT(*) FROM hold_gj_watch WHERE id='watch_1' AND NOT enabled"
+			var vars row
+			item := row{"id": "watch_1"}
+			switch line {
+			case 54, 372, 388, 412:
+				item["id"] = "new"
+				state = "SELECT COUNT(*) FROM hold_gj_watch WHERE id='new' AND tenant='A'"
+			case 369:
+				state = "SELECT COUNT(*) FROM hold_gj_watch"
+			case 370:
+				state = "SELECT COUNT(*) FROM hold_gj_watch WHERE id='watch_1' AND status='paused'"
+			case 362:
+				item["enabled"] = false
+			case 371:
+				vars = row{"input": row{"enabled": false}}
+			}
+			check(names.Replace(docs[line]), vars, row{"gjWatch": []row{item}}, state)
+		}
+		for _, tc := range []struct {
+			doc, root string
+			item      row
+		}{
+			{docs[55], "supportTickets", row{"id": 7}},
+			{cases.documentAt(t, autonomy, 111, 3), "orders", row{"id": 1}},
+			{docs[378], "gjWatch", row{"id": "watch_1", "enabled": true}},
+			{docs[385], "gjWatch", row{"id": "watch_1", "name": "stock", "status": "active", "enabled": true}},
+		} {
+			checkOperationAs(t, held, db, api, tc.doc, names.Replace(tc.doc), "", nil, row{tc.root: []row{tc.item}})
+		}
+	})
+}

@@ -47,6 +47,15 @@ query Entities($refs: [_Any!]!) {
 
 ## 跨服务突变
 
+宿主可以在委派任务的网关请求上设置 [WithWritesHeld](extensions.md#委派工作流的写入审批)。网关选定操作后，在分派到第一个本地或 HTTPS 服务前检查当前请求。即使命中查询计划缓存，受限突变也会返回 `mutation requires approval`，不会发送下游请求。读取仍按原权限执行。
+
+```go
+held := engine.WithWritesHeld(r.Context())
+handler.ServeHTTP(w, r.WithContext(held))
+```
+
+这里的 handler 是 Compose 返回的处理器。限制只作用于本次请求及其派生上下文。宿主在批准后使用新授权请求执行已核准的操作。Go 的上下文不会自动跨网络传输，独立部署的入口需自行鉴权。见[组合网关测试](../gateway/mutation_test.go)。
+
 同一个 Mutation 文档中，按实际选中的根字段顺序依次调用服务。把同一服务的根字段放在一起，保留该服务自己的事务边界。若选择顺序是甲、乙、甲，网关在执行前拒绝，调用方应先确定业务次序，再拆成独立请求。配置变更和[外部突变](extensions.md#外部突变的事务边界)各自必须单独执行。查询仍可并行。
 
 例如工单服务 app 与备注服务 ledger 分别公开 tickets 与 notes。

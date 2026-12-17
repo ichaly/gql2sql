@@ -417,3 +417,19 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 | 335、336、338、377 | 建立观察规则，等到未读事件可见，标为已读 | SQL 核对规则名称和事件归属。按键修改返回单元素列表，只变更当前租户。回滚后无新增规则，原事件仍未读。未测宿主调度时间 |
 | 403、1143、1203、1225、1250 | 区分写入成功、总量变化和目标编号是否正确 | 每次从零条可见付款开始。正确与错误编号均写入一条，目标计数分别为 1 和 0，其他租户已有同名记录不参与。回滚后独立查库确认无残留 |
 | 866、1080、1107、1119 | 代理动作与参考答案重复使用同一账户求和 | 逐字核对四处文档，按同一查询执行，对照当前事务的 SUM，其他租户金额不参与 |
+
+## 审批与动作分类 {#suite-approval}
+
+固定版本 [agent/approval_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/agent/approval_test.go) 共 22 个位置，[agent/autonomy_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/agent/autonomy_test.go) 另有 6 个位置。后者第 99、100 行的 4 个位置已在同一行多列组登记。宿主决定何时送审，进入受限上下文后，所有选中的 GraphQL 突变一律拒绝。引擎无需了解工单、观察规则或代理角色。
+
+| 文件与行号 | 上游原意 | 项目预期与证据 |
+|---|---|---|
+| approval 34、53、55 | 工单更新与付款新增需批准，查询不需批准 | [TestAgentApproval](../../internal/graphjintest/agent_write_test.go) 只允许读取当前租户，批准后的更新核对实际状态。53 的 insert_payments 按项目表根 insert，新增路径由同测的订单插入和 TestAgentPostState 付款对照覆盖。上游提案生成和回答状态归宿主 |
+| approval 54、208、374、388、412 | 新建观察规则一般可直接执行，仅提案模式下拒绝，不生成修改目标 | 三份相同原文逐字比较。测试补显式主键，受限时拒绝全部新增。未受限时检查主键列表和当前租户新行。嵌入的订阅在此作为宿主文本保存，实际登记见 TestAgentCatalog |
+| approval 119、312、326、342 | 代理不能自行批准，工作流继承限制，配置修订要单独提案 | 不提供上游审批、脚本和配置表。TestHeldFlow 与 TestReviewInbox 在示例中验证委派、审批及执行。管理端按模块预览、鉴权和发布，见 TestWorkspaceVersions。未提供自动提案协议 |
+| approval 362、369–372、378、385 | 暂停、删除、按条件修改、变量补丁和 upsert 受控，查询及目标列举只读 | TestAgentApproval 将变量类型改成 GjWatchPatch，补齐 upsert 主键。挂起时零 SQL，独立事务内验证每种写入与另一租户原值，回滚后读取完整目标。宿主显式查询目标 |
+| approval 373、375、376 | 审阅与普通变更混合时需要审批，单独预览和确认另有规则 | 未发布的 flowReviewJson、actionReviewJson 输入均在 SQL 前拒绝。独立审批动作见 TestWatchFlowReview 和 TestWatchActionReview |
+| autonomy 84、92 | 区分允许的外部创建和未授予的删除 | 按显式注册的操作和宿主授权决定。TestOpenAPIWrites 核对合法 POST、DELETE、拒绝与挂起时的请求及完成通知数。TestExternalMutation 验证独立执行。上游动作标签和 call 封装不属于项目接口 |
+| autonomy 108–111 | 新增、缺条件更新、跨两个别名的删除与查询均不生成隐式计数 | 明确主键新增，缺条件更新拒绝。两个删除根分别返回一行和空列表，另一租户原值不变，挂起时零 SQL。查询只返回当前租户。项目不推断计数文档 |
+
+[网关回归](../../gateway/mutation_test.go)在本机 HTTPS 服务复现了待审操作被转发的问题。选中操作后检查请求上下文，早于单服务执行和多服务拆分。相同计划重复受限、混合本地与远端服务、外部动作都必须返回空数据和唯一审批错误。普通查询可执行，新授权请求复用计划后只提交一次。此限制不能替代下游身份校验。

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 
+	"gitee.com/ichaly/gql2sql/internal/approval"
 	collect "github.com/99designs/gqlgen/graphql"
 	federation "github.com/nautilus/gateway"
 	"github.com/nautilus/graphql"
@@ -20,8 +21,16 @@ type execution struct {
 // but never let its map iteration order schedule independent writes.
 func (my *execution) Execute(ctx *federation.ExecutionContext) (map[string]any, error) {
 	plan := ctx.Plan
+	if plan.Operation.Operation != ast.Mutation {
+		return my.ParallelExecutor.Execute(ctx)
+	}
+	// Plans are shared. Check the selected operation on each request before
+	// dispatch, since the host context does not travel over HTTP.
+	if err := approval.Check(ctx.RequestContext); err != nil {
+		return nil, err
+	}
 	steps := plan.RootStep.Then
-	if plan.Operation.Operation != ast.Mutation || len(steps) < 2 {
+	if len(steps) < 2 {
 		return my.ParallelExecutor.Execute(ctx)
 	}
 	byService := make(map[string]*federation.QueryPlanStep, len(steps))

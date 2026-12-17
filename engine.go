@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/internal/approval"
 	"gitee.com/ichaly/gql2sql/internal/querylimit"
 	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
@@ -1064,13 +1065,11 @@ func (my *Engine) prepare(doc string) (*ast.Document, []gqlerrors.FormattedError
 	return parsed, nil
 }
 
-type writesHeld struct{}
-
 // WithWritesHeld blocks GraphQL mutations in this context and its descendants.
 // Pass it to delegated work. Start approved operations from a fresh authorized
 // request. This restriction does not apply to direct SQL or external calls.
 func WithWritesHeld(ctx context.Context) context.Context {
-	return context.WithValue(ctx, writesHeld{}, true)
+	return approval.Hold(ctx)
 }
 
 func (my *Engine) Execute(ctx context.Context, doc, name string, variables map[string]any) *gql.Result {
@@ -1103,8 +1102,10 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 	if err := my.validateVariables(op, variables); err != nil {
 		return failure(err.Error())
 	}
-	if op.Operation == ast.OperationTypeMutation && ctx.Value(writesHeld{}) == true {
-		return failure("mutation requires approval")
+	if op.Operation == ast.OperationTypeMutation {
+		if err := approval.Check(ctx); err != nil {
+			return failure(err.Error())
+		}
 	}
 	control := false
 	if my.managed && (op.Operation == ast.OperationTypeMutation || len(my.documents) > 0) {
