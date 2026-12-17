@@ -14714,6 +14714,9 @@ async function withChat(
           (await graphql(p, env.CMS_EDITOR_TOKEN!, getIntrospectionQuery(), origin + '/graphql'))
             .data,
         )
+        const actions = schema.getMutationType()!.getFields()
+        expect(actions.aiFileUpload).toBeUndefined()
+        expect(actions.aiChat.args.some((arg) => arg.name === 'file')).toBe(false)
         await p.goto(origin)
         await p.getByPlaceholder('访问令牌').fill(env.CMS_EDITOR_TOKEN!)
         await button(p, '进入工作台').click()
@@ -14875,6 +14878,7 @@ test('AI 上下文仅发送已选页面、记录字段与提示，下一轮清�
   await withChat(p, baseURL!, model, async () => {
     await p.getByRole('link', { name: '商品', exact: true }).click()
     await button(p, 'AI 助手').click()
+    await expect(button(p, '附上媒体库 PDF')).toHaveCount(0)
     await button(p, '添加上下文 (0/10)').click()
     await p.getByLabel('附上当前页面').check()
     await p.getByLabel('引用记录').selectOption('1')

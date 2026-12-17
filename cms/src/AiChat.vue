@@ -1,10 +1,37 @@
 <script setup lang="ts">
 import { ref, watch, onUnmounted, computed, defineAsyncComponent, nextTick } from 'vue'
-import { request, type Row, type Collection } from './api'
+import { listChoices, type ChoicePage } from './data'
+import RelationInput from './RelationInput.vue'
+import { chatFiles, request, type Row, type Collection } from './api'
 import { tr } from './locale'
 import { cancelRun, followRun } from './generation'
 import AiContext from './AiContext.vue'
-defineProps<{ collections: Collection[] }>()
+const { collections } = defineProps<{ collections: Collection[] }>()
+const media = computed(() =>
+  chatFiles.value && collections.find((c) =>
+    c.name === 'assets' && ['fileData', 'fileVersion', 'mimeType', c.display].every((key) =>
+      c.fields.some((f) => f.name === key && f.readable),
+    ),
+  ),
+)
+const files = ref<ChoicePage>()
+const attachment = ref<Row>()
+async function choosePDF() {
+  if (loading.value || !media.value) return
+  const ticket = version
+  const target = media.value
+  const where = { mimeType: { eq: 'application/pdf' } }
+  const owner = target.fields.find((f) => f.name === 'fileVersion')
+  loading.value = true
+  try {
+    const rows = await listChoices(target, where, undefined, undefined, owner)
+    if (ticket === version) files.value = { target, rows, where, owner }
+  } catch {
+    if (ticket === version) failed.value = true
+  } finally {
+    if (ticket === version) loading.value = false
+  }
+}
 const context = ref<Row>()
 const MarkdownText = defineAsyncComponent(() => import('./MarkdownText.vue'))
 const open = ref(false),
@@ -31,6 +58,7 @@ function clear() {
   active.value = partial.value = ''
   question.value = undefined
   context.value = undefined
+  attachment.value = files.value = undefined
   pending.value = []
   stockTool.value = 'disabled'
   confirming.value = failed.value = false
@@ -124,9 +152,19 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
       if (ticket === version) await load('')
       return
     }
+    const pdf = attachment.value
+    let file: string | undefined
+    if (pdf) {
+      const { aiFileUpload } = await request(
+        'mutation Upload($asset:ID!,$version:String!){aiFileUpload(asset:$asset,version:$version){id}}',
+        { asset: pdf.id, version: pdf.fileVersion },
+      )
+      if (ticket !== version) return
+      file = aiFileUpload.id
+    }
     const { aiChat } = await request(
-      `mutation Chat($id:ID,$prompt:String!,$tool:AiToolApproval!,$context:AiContext){aiChat(threadId:$id,prompt:$prompt,stockTool:$tool,context:$context){threadId runId}}`,
-      { id: id || undefined, prompt: prompt.value, tool: stockTool.value, context: context.value },
+      `mutation Chat($id:ID,$prompt:String!,$tool:AiToolApproval!,$context:AiContext${file ? ',$file:ID!' : ''}){aiChat(threadId:$id,prompt:$prompt,stockTool:$tool,context:$context${file ? ',file:$file' : ''}){threadId runId}}`,
+      { id: id || undefined, prompt: prompt.value, tool: stockTool.value, context: context.value, file },
     )
     if (ticket !== version) return
     prompt.value = ''
@@ -255,6 +293,17 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
             </UButton>
           </div>
         </div>
+        <fieldset v-if="media && !active" :disabled="loading" class="text-sm">
+          <UButton v-if="!files" type="button" variant="ghost" icon="i-lucide-paperclip" @click="choosePDF">
+            {{ tr('附上媒体库 PDF', 'Attach a PDF from media') }}
+          </UButton>
+          <RelationInput
+            v-else
+            :page="files"
+            :title="tr('发送时将原件上传至 OpenAI', 'Upload the original to OpenAI when sending')"
+            :empty-label="tr('不附加文件', 'No attachment')"
+            @select="attachment = $event" />
+        </fieldset>
         <AiContext v-if="!active" :key="selected" v-model="context" :collections="collections" />
         <label v-if="!active" class="flex items-center justify-between gap-2 text-sm">
           {{ tr('本次向模型提供库存', 'Share stock for this prompt') }}

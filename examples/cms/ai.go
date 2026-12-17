@@ -111,6 +111,10 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 				}
 			}()
 		}
+		bindFile, err := my.registerFile(s, cfg, db)
+		if err != nil {
+			return err
+		}
 		for _, chat := range []bool{false, true} {
 			args := gql.FieldConfigArgument{
 				"model":           {Type: gql.NewNonNull(gql.String), DefaultValue: my.model, Description: "当前启用的模型。"},
@@ -120,6 +124,9 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 			name, desc, out := "aiObject", "生成结构化对象，使用 aiEvents 跟随或重放。", fields
 			if chat {
 				name, desc = "aiChat", "发送一条消息，省略 threadId 创建对话，沿用最近 20 轮成功历史。"
+				if bindFile != nil {
+					args["file"] = &gql.ArgumentConfig{Type: gql.ID, Description: "本轮 PDF 引用，来自 aiFileUpload。"}
+				}
 				args["context"] = &gql.ArgumentConfig{Type: contextSources.Input("Ai"), Description: "仅本轮使用，发送前按当前权限读取。"}
 				args["stockTool"] = &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewEnum(gql.EnumConfig{Name: "AiToolApproval", Values: gql.EnumValueConfigMap{"disabled": {Value: "disabled"}, "ask": {Value: "ask"}, "always": {Value: "always"}}})), DefaultValue: "disabled", Description: "按商品编号查询库存并将结果发送给模型。仅本次提问有效。"}
 				args["threadId"] = &gql.ArgumentConfig{Type: gql.ID}
@@ -159,6 +166,12 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 				mode := p.Args["stockTool"].(string)
 				who, _ := p.Context.Value(identity{}).(session)
 				actor := session{id: who.id, hash: who.hash}
+				if file, ok := p.Args["file"].(string); ok {
+					req.FileID, err = bindFile(actor, owner, file)
+					if err != nil {
+						return nil, err
+					}
+				}
 				if input, ok := p.Args["context"].(map[string]any); ok {
 					resolve, err := contextSources.Bind(my.api, db, input)
 					if err != nil {

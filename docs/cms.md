@@ -57,6 +57,24 @@ mutation Cancel($id: ID!) {
 
 Messages 每次按轮读取，按时间正序返回。将最早的 turn 作为 before 获取上一页，边界不重复。查询他人对话返回空列表。只有本人能确认删除空闲对话，同时清除本地任务和事件。删除不会撤回提供商已收到的信息。
 
+### 媒体库 PDF
+
+仅当宿主将 `CMS_AI_ENDPOINT` 设为 `https://api.openai.com/v1/chat/completions` 且配置了密钥时，才公开以下能力。模型须支持 PDF 输入。沿用媒体库的 8 MiB 文件上限。
+
+在 AI 助手中点击「附上媒体库 PDF」，选择有权查看的原件。点击「发送」时才会把文件上传至 OpenAI。文件将离开当前工作区，使用前请确认允许外发。选择「不附加文件」可取消。后续提问不会自动附带原件，成功上传后即使对话失败，也不会撤销提供商端的上传。
+
+```graphql
+mutation AttachPDF($asset: ID!, $version: String!) {
+  aiFileUpload(asset: $asset, version: $version) { id size }
+}
+
+mutation AskPDF($prompt: String!, $file: ID!) {
+  aiChat(prompt: $prompt, file: $file) { threadId runId }
+}
+```
+
+先从 assets 读取 id 和 fileVersion，依次作为 asset 和 version。再将上传返回的 id 传给 file，并用 aiEvents 订阅本轮结果。引用绑定工作区、账号、模型、资源和版本。每次调用模型前重验权限和版本，撤权或原件替换会终止生成。引用可由本人再次显式提交，不写入消息历史。
+
 ### 附上上下文
 
 点击「添加上下文」，可附上当前集合页面或已保存记录的编号。可再添加最多十项提示或记录，勾选要提供的字段，也可以为记录填写可视元素标识。发送前点击附件可移除。调用 Chat 时的变量示例如下。

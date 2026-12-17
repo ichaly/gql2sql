@@ -78,6 +78,17 @@ err = store.Apply(ctx, id, box.CheckOrigin(resolve), apply)
 
 批准后必须在同一事务中复核来源。CheckOrigin 锁定规则及事件，核对任务编号、所有者、动作和流程批准、版本、有效期及最新动作摘要。来源丢失、已暂停或版本变化时阻止写入。清理历史前请考虑审批期限。永久失效的申请可由宿主取消。业务回调还要检查当前写权限和预计影响范围。
 
+### 模型附件
+
+[ai.Files](../extensions/ai/files.go) 对已获准传出的字节执行上传。宿主在调用前核实类型、文件读取权限和外发范围。提供商为 openai、anthropic 或 google，密钥由服务端配置。原件限 50 MiB，上传含初始化共用两分钟期限，取消随调用上下文传播。前两者使用 multipart，Google 使用同源分步上传。禁止重定向。返回的 FileRef 只在提供商账号内有效，宿主应隔离账号、资源与模型，避免直接接纳客户端提供的远端 ID。
+
+```go
+files := ai.Files{Provider: "openai", Key: key}
+ref, err := files.Upload(ctx, "attachment.pdf", "application/pdf", pdf)
+```
+
+原生 OpenAI Chat Completions 对话可设置 Request.FileID。每次模型请求前调用，包括工具返回后。回调核对当前权限和版本，再返回上一步的 ref.ID。正文与文件引用只附在本轮用户消息，历史沿用纯文本。结构化生成和其他地址不接受这个参数。完整的授权与自省示例见[媒体库 PDF](cms.md#媒体库-pdf)。
+
 ### 模型工具
 
 [ai.Tool](../extensions/ai/tools.go) 由宿主提供名称、说明、Draft 7 输入对象和 Execute 回调。把允许使用的工具传给 Request.Tools。Approval 省略或为 ask 时必须提供 Request.Approve，always 跳过确认，disabled 不下发声明。审批和执行收到同一份不可变的 Call，包含 ID、Name 和原始 Arguments。按需将审批交给 Store.Ask。用户拒绝时返回固定拒绝消息，回调报错或上下文取消则停止本次生成。

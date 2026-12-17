@@ -135,6 +135,7 @@ export async function registrationSettings(admin: boolean, signal?: AbortSignal)
 export const recovery = signalRef(false),
   factors = signalRef(false)
 export const sessionTools = signalRef(false)
+export const chatFiles = signalRef(false)
 export const chatEnabled = signalRef(false)
 export const generationEnabled = signalRef(false)
 export const stockWatchEnabled = signalRef(false)
@@ -447,6 +448,8 @@ export async function discover() {
   generationEnabled.value = streams && actions('aiObject')
   chatEnabled.value = streams && actions('aiChat', 'deleteAiThread','reviewAiTool') &&
     ['aiThreads', 'aiMessages', 'aiPendingTools'].every(name => __schema.queryType.fields.some((f: Row) => f.name === name))
+  chatFiles.value = chatEnabled.value && actions('aiFileUpload') &&
+    __schema.mutationType.fields.find((f: Row) => f.name === 'aiChat').args.some((a: Row) => a.name === 'file')
   stockWatchEnabled.value =
     sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction', 'restartStockWatch', 'pauseStockWatch', 'resumeStockWatch') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'stockWatches')

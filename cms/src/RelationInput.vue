@@ -20,7 +20,7 @@ const {
   mixed?: Set<string>
   required?: boolean
 }>()
-const emit = defineEmits<{ toggle: [id: string, row: Row] }>()
+const emit = defineEmits<{ toggle: [id: string, row: Row]; select: [row?: Row] }>()
 // Show the empty option without writing null into an untouched create form.
 const value = defineModel<any>({
   get: (v) => v ?? (multiple ? [] : required ? '' : null),
@@ -121,7 +121,12 @@ onUnmounted(() => {
         </small>
       </label>
     </template>
-    <select v-else v-model="value" :aria-label="title" :required="required">
+    <select
+      v-else
+      v-model="value"
+      :aria-label="title"
+      :required="required"
+      @change="emit('select', shown.find((row) => row[t.key] === value))">
       <option :value="required ? '' : null" :disabled="required">{{ emptyLabel }}</option>
       <option v-for="item in shown" :key="item[t.key]" :value="item[t.key]">
         {{ optionLabel(item) }}

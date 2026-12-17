@@ -22,6 +22,9 @@ import (
 
 var invalid = errors.New("invalid model response or request")
 
+// OpenAIChat is the native endpoint that accepts OpenAI file references.
+const OpenAIChat = "https://api.openai.com/v1/chat/completions"
+
 const maxBytes = 60 << 10
 
 type Completion struct {
@@ -30,6 +33,7 @@ type Completion struct {
 	body          map[string]any
 	tools         map[string]Tool
 	approve       func(context.Context, Call) (bool, error)
+	fileID        func(context.Context) (string, error)
 	contextData   func(context.Context) (any, error)
 	schema        *jsonschema.Schema
 }
@@ -44,12 +48,18 @@ type Message struct {
 type Request struct {
 	// Context returns transient user data, refreshed before every provider call.
 	// It is never promoted to a system message or included in stored history.
-	Context                                    func(context.Context) (any, error)
+	Context func(context.Context) (any, error)
+	// FileID renews permission to use one OpenAI PDF before each model step.
+	FileID                                     func(context.Context) (string, error)
 	Endpoint, Key, Model, Prompt, OutputSchema string
 	Tokens                                     int
 	Transport                                  http.RoundTripper
 	Tools                                      []Tool
 	Approve                                    func(context.Context, Call) (bool, error)
+}
+
+func modelClient(transport http.RoundTripper) http.Client {
+	return http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func (my Request) Validate() error {
@@ -59,6 +69,9 @@ func (my Request) Validate() error {
 	}
 	// Local model servers may use HTTP only on literal loopback without credentials.
 	local := u.Scheme == "http" && u.Hostname() == "127.0.0.1" && my.Key == ""
+	if my.FileID != nil && (my.Endpoint != OpenAIChat || my.OutputSchema != "" || my.Key == "") {
+		return invalid
+	}
 	if u.Scheme != "https" && !local || strings.TrimSpace(my.Model) == "" || strings.TrimSpace(my.Prompt) == "" || len(my.Prompt) > maxBytes || len(my.OutputSchema) > maxBytes || my.Tokens < 256 {
 		return invalid
 	}
@@ -87,7 +100,7 @@ func (my Request) Prepare(history []Message) (*Completion, error) {
 		schema = compiled
 		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "result", "strict": true, "schema": spec}}
 	}
-	task := &Completion{endpoint: my.Endpoint, key: my.Key, client: http.Client{Transport: my.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, body: body, schema: schema, approve: my.Approve, contextData: my.Context}
+	task := &Completion{endpoint: my.Endpoint, key: my.Key, client: modelClient(my.Transport), body: body, schema: schema, approve: my.Approve, contextData: my.Context, fileID: my.FileID}
 	if err := task.register(my.Tools); err != nil {
 		return nil, err
 	}
@@ -132,7 +145,7 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 	if len(messages) == 0 {
 		return "", invalid
 	}
-	if my.contextData != nil || len(my.tools) > 0 {
+	if my.fileID != nil || my.contextData != nil || len(my.tools) > 0 {
 		body = maps.Clone(body)
 		transcript = make([]any, len(messages), len(messages)+2)
 		for i, msg := range messages {
@@ -141,23 +154,12 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 	}
 	current := len(transcript) - 1
 	for step := range 10 {
-		if my.contextData != nil {
-			data, err := my.contextData(ctx)
+		if my.contextData != nil || my.fileID != nil {
+			message, err := my.userMessage(ctx, messages[current].Content)
 			if err != nil {
 				return "", err
 			}
-			if data == nil {
-				return "", invalid
-			}
-			// Keep the request and its references together and at user privilege.
-			raw, err := json.Marshal(struct {
-				Prompt  string `json:"prompt"`
-				Context any    `json:"context"`
-			}{messages[current].Content, data})
-			if err != nil || len(raw) > maxBytes {
-				return "", invalid
-			}
-			transcript[current] = Message{Role: "user", Content: string(raw)}
+			transcript[current] = message
 			body["messages"] = transcript
 		}
 		var calls batch
@@ -318,4 +320,40 @@ func closeObjects(value any) {
 			closeObjects(node[key])
 		}
 	}
+}
+
+func (my *Completion) userMessage(ctx context.Context, prompt string) (any, error) {
+	if my.contextData != nil {
+		data, err := my.contextData(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if data == nil {
+			return nil, invalid
+		}
+		// Keep the request and its references together and at user privilege.
+		raw, err := json.Marshal(struct {
+			Prompt  string `json:"prompt"`
+			Context any    `json:"context"`
+		}{prompt, data})
+		if err != nil || len(raw) > maxBytes {
+			return nil, invalid
+		}
+		prompt = string(raw)
+	}
+	if my.fileID != nil {
+		id, err := my.fileID(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !validRef(id) {
+			return nil, invalid
+		}
+		return map[string]any{"role": "user", "content": []any{
+			map[string]string{"type": "text", "text": prompt},
+			map[string]any{"type": "file", "file": map[string]string{"file_id": id}},
+		}}, nil
+	}
+
+	return Message{Role: "user", Content: prompt}, nil
 }
