@@ -714,7 +714,7 @@ watch([() => route.path, loading], async ([, busy]) => {
             }}
           </strong>
           <div class="ml-auto flex items-center gap-3">
-            <AiChat v-if="chatEnabled" />
+            <AiChat v-if="chatEnabled" :collections="readable" />
             <span class="badge">
               {{
                 resources.some((r) => r.canCreate)

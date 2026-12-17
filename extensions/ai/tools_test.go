@@ -171,3 +171,57 @@ func TestToolLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyCompletion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := new(ai.Completion).Run(ctx, func(string) error { return nil }); err == nil {
+		t.Fatal("empty completion accepted")
+	}
+}
+
+func TestContextPerStep(t *testing.T) {
+	for _, mode := range []string{"refresh", "revoked", "oversize"} {
+		t.Run(mode, func(t *testing.T) {
+			var calls atomic.Int32
+			req := toolRequest(t, func(w http.ResponseWriter, r *http.Request) {
+				var data struct{ Messages []obj }
+				if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+					t.Error(err)
+					return
+				}
+				step := calls.Add(1)
+				if len(data.Messages) != int(step)*2+1 || data.Messages[0]["content"] != "prior" || data.Messages[1]["content"] != "reply" || data.Messages[2]["role"] != "user" || data.Messages[2]["content"] != fmt.Sprintf(`{"prompt":"hello","context":{"revision":%d}}`, step) {
+					t.Error(data.Messages)
+				}
+				if step == 1 {
+					delta(w, "tool_calls", part(0, "a", "lookup", `{"n":1}`))
+				} else {
+					delta(w, "stop")
+				}
+			})
+			req.Tools = []ai.Tool{{Name: "lookup", Description: "lookup", InputSchema: input, Approval: "always", Execute: func(context.Context, ai.Call) (string, error) { return "ok", nil }}}
+			reads := 0
+			req.Context = func(context.Context) (any, error) {
+				reads++
+				if mode == "oversize" {
+					return strings.Repeat("x", 60<<10), nil
+				}
+				if mode == "revoked" && reads == 2 {
+					return nil, fmt.Errorf("revoked")
+				}
+				return obj{"revision": reads}, nil
+			}
+			task, err := req.Prepare([]ai.Message{{Role: "user", Content: "prior"}, {Role: "assistant", Content: "reply"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			got, err := task.Run(ctx, func(string) error { return nil })
+			if (err == nil) != (mode == "refresh") || got != map[string]string{"refresh": "answer"}[mode] || calls.Load() != map[string]int32{"refresh": 2, "revoked": 1}[mode] {
+				t.Fatal(got, err, calls.Load())
+			}
+		})
+	}
+}

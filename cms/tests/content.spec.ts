@@ -14676,8 +14676,46 @@ test('AI 填写仅发送提示和可编辑字段定义，预览后应用并可�
   }
 })
 
-test('AI 助手跨页恢复对话、保留服务端问答并确认删除', async ({ page: p, baseURL }) => {
+async function withChat(
+  p: Page,
+  baseURL: string,
+  model: ReturnType<typeof createServer>,
+  run: () => Promise<void>,
+) {
   const original = schema
+  model.listen(0, '127.0.0.1')
+  try {
+    await once(model, 'listening')
+    const addr = model.address()
+    if (!addr || typeof addr === 'string') throw Error('model not listening')
+    expect(schema.getMutationType()?.getFields().aiChat).toBeUndefined()
+    await withPeer(
+      p,
+      baseURL,
+      {
+        CMS_AI_ENDPOINT: 'http://127.0.0.1:' + addr.port,
+        CMS_AI_MODEL: 'demo',
+        CMS_AI_KEY: '',
+      },
+      async (origin) => {
+        schema = buildClientSchema(
+          (await graphql(p, env.CMS_EDITOR_TOKEN!, getIntrospectionQuery(), origin + '/graphql'))
+            .data,
+        )
+        await p.goto(origin)
+        await p.getByPlaceholder('访问令牌').fill(env.CMS_EDITOR_TOKEN!)
+        await button(p, '进入工作台').click()
+        await run()
+      },
+    )
+  } finally {
+    schema = original
+    model.closeAllConnections()
+    model.close()
+  }
+}
+
+test('AI 助手跨页恢复对话、保留服务端问答并确认删除', async ({ page: p, baseURL }) => {
   const requests: { role: string; content: string }[][] = []
   let resume!: () => void
   const pending = new Promise<void>((resolve) => (resume = resolve))
@@ -14687,7 +14725,9 @@ test('AI 助手跨页恢复对话、保留服务端问答并确认删除', async
     requests.push(JSON.parse(raw).messages)
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     function send(content: string, stop: boolean) {
-      const data = JSON.stringify({ choices: [{ delta: { content }, finish_reason: stop ? 'stop' : null }] })
+      const data = JSON.stringify({
+        choices: [{ delta: { content }, finish_reason: stop ? 'stop' : null }],
+      })
       res.write('data: ' + data + '\n\n')
     }
     if (requests.length === 1) {
@@ -14697,60 +14737,52 @@ test('AI 助手跨页恢复对话、保留服务端问答并确认删除', async
     } else send('在桥边。', true)
     res.end('data: [DONE]\n\n')
   })
-  model.listen(0, '127.0.0.1')
-  await once(model, 'listening')
-  const addr = model.address()
-  if (!addr || typeof addr === 'string') throw Error('model not listening')
   try {
-    expect(schema.getMutationType()?.getFields().aiChat).toBeUndefined()
-    await withPeer(p, baseURL!, {
-      CMS_AI_ENDPOINT: 'http://127.0.0.1:' + addr.port, CMS_AI_MODEL: 'demo', CMS_AI_KEY: '',
-    }, async (origin) => {
-      schema = buildClientSchema((await graphql(p, env.CMS_EDITOR_TOKEN!, getIntrospectionQuery(), origin + '/graphql')).data)
-      await p.goto(origin)
-      await p.getByPlaceholder('访问令牌').fill(env.CMS_EDITOR_TOKEN!)
-      await button(p, '进入工作台').click()
+    await withChat(p, baseURL!, model, async () => {
       await button(p, 'AI 助手').click()
       await p.getByPlaceholder('输入消息').fill('去哪儿？')
       await button(p, '发送').click()
-      await expect(p.getByText('沿着河流',{exact:true})).toBeVisible()
-      await expect(button(p,'删除对话')).toBeDisabled()
+      await expect(p.getByText('沿着河流', { exact: true })).toBeVisible()
+      await expect(button(p, '删除对话')).toBeDisabled()
       await p.keyboard.press('Escape')
       await expect(p.getByPlaceholder('输入消息')).toHaveCount(0)
-      await button(p,'AI 助手').click()
-      await expect(p.getByText('沿着河流',{exact:true})).toBeVisible()
+      await button(p, 'AI 助手').click()
+      await expect(p.getByText('沿着河流', { exact: true })).toBeVisible()
       resume()
-      await expect(p.getByText('沿着河流向南走。',{exact:true})).toBeVisible()
+      await expect(p.getByText('沿着河流向南走。', { exact: true })).toBeVisible()
       await p.reload()
-      await button(p,'English').click()
-      await button(p,'AI assistant').click()
-      await p.getByLabel('Choose conversation').selectOption({label:'去哪儿？'})
-      await expect(p.getByText('沿着河流向南走。',{exact:true})).toBeVisible()
-      await p.getByPlaceholder('Message',{exact:true}).fill('在哪里停？')
-      await button(p,'Send').click()
-      await expect(p.getByText('在桥边。',{exact:true})).toBeVisible()
-      const first = {role:'user',content:'去哪儿？'}
-      expect(requests).toEqual([[first],[first,{role:'assistant',content:'沿着河流向南走。'},{role:'user',content:'在哪里停？'}]])
-      const count = "SELECT COUNT(*) FROM __gql2sql_ai_runs WHERE thread_id IS NOT NULL"
-      await button(p,'Delete conversation').click()
-      await button(p,'Cancel').click()
+      await button(p, 'English').click()
+      await button(p, 'AI assistant').click()
+      await p.getByLabel('Choose conversation').selectOption({ label: '去哪儿？' })
+      await expect(p.getByText('沿着河流向南走。', { exact: true })).toBeVisible()
+      await p.getByPlaceholder('Message', { exact: true }).fill('在哪里停？')
+      await button(p, 'Send').click()
+      await expect(p.getByText('在桥边。', { exact: true })).toBeVisible()
+      const first = { role: 'user', content: '去哪儿？' }
+      expect(requests).toEqual([
+        [first],
+        [
+          first,
+          { role: 'assistant', content: '沿着河流向南走。' },
+          { role: 'user', content: '在哪里停？' },
+        ],
+      ])
+      const count = 'SELECT COUNT(*) FROM __gql2sql_ai_runs WHERE thread_id IS NOT NULL'
+      await button(p, 'Delete conversation').click()
+      await button(p, 'Cancel').click()
       expect(sql(count)).toBe('2')
-      await button(p,'Delete conversation').click()
-      await button(p,'Confirm deletion').click()
-      await expect(p.getByText('在桥边。',{exact:true})).toHaveCount(0)
+      await button(p, 'Delete conversation').click()
+      await button(p, 'Confirm deletion').click()
+      await expect(p.getByText('在桥边。', { exact: true })).toHaveCount(0)
       expect(sql(count)).toBe('0')
       expect(sql('SELECT COUNT(*) FROM __gql2sql_ai_threads')).toBe('0')
     })
   } finally {
     resume()
-    schema=original
-    model.closeAllConnections()
-    model.close()
   }
 })
 
 test('AI 工具跨刷新审批只发送已授权的库存，拒绝时不读取', async ({ page: p, baseURL }) => {
-  const original = schema
   const results: string[] = []
   const model = createServer(async (req, res) => {
     let body = ''
@@ -14760,52 +14792,141 @@ test('AI 工具跨刷新审批只发送已授权的库存，拒绝时不读取',
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     if (tools?.[0]?.function.name !== 'productStock') return res.end()
     if (last.role === 'tool') results.push(last.content)
-    const delta = last.role === 'tool'
-      ? { content: results.length === 1 ? '已查看库存' : '未查看库存' }
-      : { tool_calls: [{ index: 0, id: 'stock', type: 'function', function: { name: 'productStock', arguments: '{"id":"1"}' } }] }
+    const delta =
+      last.role === 'tool'
+        ? { content: results.length === 1 ? '已查看库存' : '未查看库存' }
+        : {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'stock',
+                type: 'function',
+                function: { name: 'productStock', arguments: '{"id":"1"}' },
+              },
+            ],
+          }
     const finish_reason = last.role === 'tool' ? 'stop' : 'tool_calls'
-    res.end('data: ' + JSON.stringify({choices: [{delta,finish_reason}]}) + '\n\ndata: [DONE]\n\n')
+    res.end(
+      'data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\ndata: [DONE]\n\n',
+    )
   })
-  model.listen(0, '127.0.0.1')
-  await once(model, 'listening')
-  const addr = model.address()
-  if (!addr || typeof addr === 'string') throw Error('model not listening')
-  try {
-    await withPeer(p, baseURL!, {
-      CMS_AI_ENDPOINT: 'http://127.0.0.1:' + addr.port, CMS_AI_MODEL: 'demo', CMS_AI_KEY: '',
-    }, async (origin) => {
-      schema = buildClientSchema((await graphql(p, env.CMS_EDITOR_TOKEN!, getIntrospectionQuery(), origin + '/graphql')).data)
-      await p.goto(origin)
-      await p.getByPlaceholder('访问令牌').fill(env.CMS_EDITOR_TOKEN!)
-      await button(p, '进入工作台').click()
-      await button(p, 'AI 助手').click()
-      for (const allow of [true,false]) {
-        const mode = p.getByLabel('本次向模型提供库存')
-        await expect(mode).toHaveValue('disabled')
-        await mode.selectOption('ask')
-        await p.getByPlaceholder('输入消息').fill('商品库存')
-        await button(p,'发送').click()
-        await expect(button(p,'允许一次')).toBeVisible()
-        expect(results).toHaveLength(allow ? 0 : 1)
-        if (allow) {
-          await p.reload()
-          await button(p, 'AI 助手').click()
-          await p.getByLabel('选择对话').selectOption({label:'商品库存'})
-          await expect(p.getByText('{"id":"1"}',{exact:true})).toBeVisible()
-        }
-        await button(p,allow?'允许一次':'拒绝').click()
-        await expect(p.getByText(allow?'已查看库存':'未查看库存',{exact:true})).toBeVisible()
+  await withChat(p, baseURL!, model, async () => {
+    await button(p, 'AI 助手').click()
+    for (const allow of [true, false]) {
+      const mode = p.getByLabel('本次向模型提供库存')
+      await expect(mode).toHaveValue('disabled')
+      await mode.selectOption('ask')
+      await p.getByPlaceholder('输入消息').fill('商品库存')
+      await button(p, '发送').click()
+      await expect(button(p, '允许一次')).toBeVisible()
+      expect(results).toHaveLength(allow ? 0 : 1)
+      if (allow) {
+        await p.reload()
+        await button(p, 'AI 助手').click()
+        await expect(p.getByLabel('选择对话').locator('option')).toHaveText(['新对话', '商品库存'])
+        await button(p, '待确认 · 商品库存').click()
+        await expect(p.getByText('{"id":"1"}', { exact: true })).toBeVisible()
       }
-      expect(results).toHaveLength(2)
-      expect(JSON.parse(results[0]!)).toEqual({products:[{id:'1',stock:Number(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1"))}]})
-      expect(results[1]).toBe('Tool call denied.')
-      await button(p,'删除对话').click()
-      await button(p,'确认删除').click()
-      await expect(p.getByText('未查看库存',{exact:true})).toHaveCount(0)
+      await button(p, allow ? '允许一次' : '拒绝').click()
+      await expect(p.getByText(allow ? '已查看库存' : '未查看库存', { exact: true })).toBeVisible()
+    }
+    expect(results).toHaveLength(2)
+    expect(JSON.parse(results[0]!)).toEqual({
+      products: [
+        {
+          id: '1',
+          stock: Number(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1")),
+        },
+      ],
     })
-  } finally {
-    schema=original
-    model.closeAllConnections()
-    model.close()
-  }
+    expect(results[1]).toBe('Tool call denied.')
+    await button(p, '删除对话').click()
+    await button(p, '确认删除').click()
+    await expect(p.getByText('未查看库存', { exact: true })).toHaveCount(0)
+  })
+})
+
+test('AI 上下文仅发送已选页面、记录字段与提示，下一轮清除', async ({ page: p, baseURL }) => {
+  const requests: { role: string; content: string }[][] = []
+  const model = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    requests.push(JSON.parse(raw).messages)
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const content = '收到第' + requests.length + '次请求'
+    res.end(
+      'data: ' +
+        JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) +
+        '\n\ndata: [DONE]\n\n',
+    )
+  })
+  await withChat(p, baseURL!, model, async () => {
+    await p.getByRole('link', { name: '商品', exact: true }).click()
+    await button(p, 'AI 助手').click()
+    await button(p, '添加上下文 (0/10)').click()
+    await p.getByLabel('附上当前页面').check()
+    await p.getByLabel('引用记录').selectOption('1')
+    await p
+      .getByRole('dialog', { name: '添加上下文' })
+      .getByRole('checkbox', { name: '库存', exact: true })
+      .check()
+    await p.getByPlaceholder('可视元素标识（可选）').fill('card')
+    await button(p, '添加').click()
+    for (const text of ['不要发送', '简洁回答']) {
+      await button(p, '添加上下文 (1/10)').click()
+      await p.getByLabel('上下文来源').selectOption('')
+      await p.getByPlaceholder('补充提示').fill(text)
+      await button(p, '添加').click()
+      if (text === '不要发送') await button(p, '移除 ' + text).click()
+    }
+    await p.getByPlaceholder('输入消息').fill('看一下')
+    await button(p, '发送').click()
+    await expect(p.getByText('收到第1次请求', { exact: true })).toBeVisible()
+    await expect(button(p, '添加上下文 (0/10)')).toBeVisible()
+    expect(requests[0]).toHaveLength(1)
+    expect(JSON.parse(requests[0]![0]!.content)).toEqual({
+      prompt: '看一下',
+      context: {
+        page: { module: 'content', path: '/products', collection: 'products' },
+        attachments: [
+          {
+            collection: 'products',
+            id: '1',
+            element: 'card',
+            fields: ['stock'],
+            snapshot: {
+              id: '1',
+              stock: Number(sql("SELECT stock FROM app_products WHERE tenant_id='A' AND id=1")),
+            },
+          },
+          { prompt: '简洁回答' },
+        ],
+      },
+    })
+    await p.getByPlaceholder('输入消息').fill('继续')
+    await button(p, '发送').click()
+    await expect(p.getByText('收到第2次请求', { exact: true })).toBeVisible()
+    expect(requests[1]).toEqual([
+      { role: 'user', content: '看一下' },
+      { role: 'assistant', content: '收到第1次请求' },
+      { role: 'user', content: '继续' },
+    ])
+    expect(requests).toHaveLength(2)
+    await button(p, '删除对话').click()
+    await button(p, '确认删除').click()
+    await expect(p.getByText('收到第2次请求', { exact: true })).toHaveCount(0)
+    await p.keyboard.press('Escape')
+    await button(p, 'English').click()
+    await button(p, 'AI assistant').click()
+    await button(p, 'Add context (0/10)').click()
+    await expect(p.getByLabel('Referenced item')).toBeVisible()
+    await button(p, 'Cancel').click()
+    await expect(p.getByRole('dialog', { name: 'Add context' })).toBeHidden()
+    await p.goto(new URL('/#/products/~new', p.url()).href)
+    await button(p, 'Add context (0/10)').click()
+    const page = p.getByLabel('Include current page')
+    await page.check()
+    await button(p, 'Add').click()
+    await expect(button(p, 'Page · products')).toBeVisible()
+  })
 })

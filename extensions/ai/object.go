@@ -30,6 +30,7 @@ type Completion struct {
 	body          map[string]any
 	tools         map[string]Tool
 	approve       func(context.Context, Call) (bool, error)
+	contextData   func(context.Context) (any, error)
 	schema        *jsonschema.Schema
 }
 
@@ -41,6 +42,9 @@ type Message struct {
 // Request describes one host-authorized Chat Completions call. History
 // contains only server-owned completed turns. OutputSchema enables Draft 7.
 type Request struct {
+	// Context returns transient user data, refreshed before every provider call.
+	// It is never promoted to a system message or included in stored history.
+	Context                                    func(context.Context) (any, error)
 	Endpoint, Key, Model, Prompt, OutputSchema string
 	Tokens                                     int
 	Transport                                  http.RoundTripper
@@ -83,7 +87,7 @@ func (my Request) Prepare(history []Message) (*Completion, error) {
 		schema = compiled
 		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "result", "strict": true, "schema": spec}}
 	}
-	task := &Completion{endpoint: my.Endpoint, key: my.Key, client: http.Client{Transport: my.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, body: body, schema: schema, approve: my.Approve}
+	task := &Completion{endpoint: my.Endpoint, key: my.Key, client: http.Client{Transport: my.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, body: body, schema: schema, approve: my.Approve, contextData: my.Context}
 	if err := task.register(my.Tools); err != nil {
 		return nil, err
 	}
@@ -124,7 +128,38 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 	var seen map[string]bool
 	var transcript []any
 	var result strings.Builder
+	messages, _ := body["messages"].([]Message)
+	if len(messages) == 0 {
+		return "", invalid
+	}
+	if my.contextData != nil || len(my.tools) > 0 {
+		body = maps.Clone(body)
+		transcript = make([]any, len(messages), len(messages)+2)
+		for i, msg := range messages {
+			transcript[i] = msg
+		}
+	}
+	current := len(transcript) - 1
 	for step := range 10 {
+		if my.contextData != nil {
+			data, err := my.contextData(ctx)
+			if err != nil {
+				return "", err
+			}
+			if data == nil {
+				return "", invalid
+			}
+			// Keep the request and its references together and at user privilege.
+			raw, err := json.Marshal(struct {
+				Prompt  string `json:"prompt"`
+				Context any    `json:"context"`
+			}{messages[current].Content, data})
+			if err != nil || len(raw) > maxBytes {
+				return "", invalid
+			}
+			transcript[current] = Message{Role: "user", Content: string(raw)}
+			body["messages"] = transcript
+		}
 		var calls batch
 		text, err := my.stream(ctx, body, emit, &calls, maxBytes-result.Len())
 		if err != nil {
@@ -142,10 +177,6 @@ func (my *Completion) Run(ctx context.Context, emit func(string) error) (string,
 		}
 		if seen == nil {
 			seen = make(map[string]bool)
-			body = maps.Clone(body)
-			for _, msg := range body["messages"].([]Message) {
-				transcript = append(transcript, msg)
-			}
 		}
 		if err := my.validate(calls, seen); err != nil {
 			return "", err

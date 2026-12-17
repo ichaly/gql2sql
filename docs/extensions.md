@@ -40,9 +40,15 @@ func enableCollections(cfg *engine.Config) {
 
 [extensions/ai](../extensions/ai/object.go) 是可选的独立 Go 模块。设置 OutputSchema 时，`Request.Prepare(nil)` 在预约任务之前编译 Draft 7 对象结构，禁止从文件或网络加载外部引用。根对象与 properties、items、组合分支和定义中的对象统一设置 `additionalProperties: false`，覆盖显式 true。模型请求和最终校验使用相同结构。Run 通过 OpenAI 兼容的 Chat Completions 读取 SSE，用 go-sse 解析，首个非空增量立即提交，后续按 1 KiB 或收到新片段时已过 100 ms 合并。单个提示、结构和输出各限 60 KiB，响应流最多读取 8 MiB。结构化输出仅在正常结束且通过 jsonschema 校验后才成为 result。普通对话不设 OutputSchema，调用 `Request.Prepare(history)` 传入服务端已完成的问答对，两种任务共用流解析与终态检查。配置和调用见[工作台生成示例](cms.md#ai-填写)。
 
+### 单轮上下文
+
+[ai.Request.Context](../extensions/ai/object.go) 在每次调用提供商之前执行，包括工具返回后的续问。返回值和 prompt 一起编码为当前用户消息，合计最多 60 KiB。回调失败则停止生成。宿主负责重验权限并决定历史中保留哪些内容。
+
+[叠加记录引用](../extensions/cms/references.go)时，用 `cms.Sources{"products": {"name", "stock"}}` 指定可共享的集合与标量字段。集合需有名为 id 的 ID 主键，保留 prompt 作为提示附件名。用同一份 sources 的 `Input("Ai")` 生成参数类型，`Bind(api, runner, input)` 将已校验参数编译为读取回调。把当前授权上下文传给回调，复用 ExecuteOn 的行和字段策略。按集合与字段组合批量查询，重复引用保留原顺序。任一记录不可读则整体失败。详见[示例](cms.md#附上上下文)。
+
 ### 有序任务审批
 
-[Store.Ask](../extensions/runs/approval.go) 在 Work 回调中使用工作上下文。它提交一条 asking 事件并等待决定。期间继续续租，等待时不持有数据库连接。首次等待 100 ms，之后逐次翻倍，最长间隔 1 秒。宿主通过 `store.Review("reviewAiTool", "aiEvents", owner)` 将决定绑定到同一事件源和授权函数。只接受该账号和任务当前待审事件的游标。批准或拒绝各提交一条 approved 或 denied 事件，订阅继续至 result、failed 或 cancelled。
+[Store.Ask](../extensions/runs/approval.go) 在 Work 回调中使用工作上下文。它提交一条 asking 事件并等待决定。期间继续续租，等待时不持有数据库连接。首次等待 100 ms，之后逐次翻倍，最长间隔 1 秒。宿主通过 `store.Review("reviewAiTool", "aiPendingTools", "aiEvents", owner)` 将决定绑定到同一事件源和授权函数。第二个参数注册待办查询。按 runId 升序列出本人尚未过期的当前问题，用上一页最后一个 runId 作为 after。每页重新读取，空页为 []。提交决定只接受该账号和任务当前待审事件的游标。批准或拒绝各提交一条 approved 或 denied 事件，订阅继续至 result、failed 或 cancelled。
 
 工作实例确认租约有效且决定没有被取消后恢复运行。授权和外部操作的幂等性仍由宿主保证。失联后不会重试已批准的外部动作。决定和参数会进入事件表，请先限定允许持久化的内容。
 

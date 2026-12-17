@@ -3,6 +3,7 @@ package runs
 import (
 	"context"
 	"strconv"
+	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
 	"github.com/ettle/strcase"
@@ -94,14 +95,17 @@ func (my *Store) Events(name string, owner func(context.Context) (string, error)
 	}
 }
 
-// Review registers a decision bound to an owner's event cursor.
-func (my *Store) Review(name, events string, owner func(context.Context) (string, error)) engine.Extension {
+// Review registers the owner's pending list and a decision bound to an event cursor.
+func (my *Store) Review(name, pending, events string, owner func(context.Context) (string, error)) engine.Extension {
 	return func(s *engine.Schema) error {
 		if owner == nil {
 			return ErrInactive
 		}
 		cursors := s.Cursors(events)
 		id := gql.NewNonNull(gql.ID)
+		if err := my.pending(s, pending, cursors, owner); err != nil {
+			return err
+		}
 		return s.ExternalMutation(name, "以待确认事件的游标提交一次决定。", gql.FieldConfigArgument{
 			"runId": {Type: id}, "cursor": {Type: gql.NewNonNull(gql.String)}, "allow": {Type: gql.NewNonNull(gql.Boolean)},
 		}, gql.Fields{"runId": {Type: id}}, func(p gql.ResolveParams) (any, error) {
@@ -134,4 +138,61 @@ func revision(c *engine.Cursor, token string) (int64, error) {
 		return 0, ErrInactive
 	}
 	return n, nil
+}
+
+// Pages are live snapshots of unexpired questions, not a second event log.
+// The cursor identifies the decision. Pagination uses the last public run ID.
+func (my *Store) pending(s *engine.Schema, name string, cursors engine.CursorFactory, owner func(context.Context) (string, error)) error {
+	def, maxRows := s.PageLimits()
+	if def == 0 {
+		def = maxRows
+	}
+	text := gql.NewNonNull(gql.String)
+	item := gql.NewObject(gql.ObjectConfig{Name: strcase.ToPascal(name) + "Item", Fields: gql.Fields{
+		"runId": {Type: gql.NewNonNull(gql.ID)}, "body": {Type: text}, "cursor": {Type: text, Description: "提交决定时使用的待审事件游标。"},
+	}})
+	field := gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(item))), Description: "当前账号待确认的任务，按任务编号升序，after 不包含边界。", Args: gql.FieldConfigArgument{
+		"after": {Type: gql.ID}, "limit": {Type: gql.Int, DefaultValue: def},
+	}}
+	b := my.d.Bind
+	query := "SELECT r.id,r.revision,e.body FROM " + my.runs + " r JOIN " + my.events + " e ON e.run_id=r.id AND e.revision=r.revision WHERE r.owner_ref=" + b(1) + " AND r.active_key IS NOT NULL AND r.state='asking' AND r.lease_until>" + b(2) + " AND r.id>" + b(3) + " ORDER BY r.id LIMIT " + b(4)
+	return s.Query(name, field, func(p gql.ResolveParams, r engine.Runner) (any, error) {
+		user, err := owner(p.Context)
+		if err != nil {
+			return nil, err
+		}
+		after, _ := p.Args["after"].(string)
+		limit, _ := p.Args["limit"].(int)
+		if user == "" || limit < 1 || limit > maxRows {
+			return nil, ErrInactive
+		}
+		rows, err := r.QueryContext(p.Context, query, user, time.Now().UnixMilli(), after, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		selected := engine.Projection(p.Info)("cursor")
+		result := []any{}
+		var id, body string
+		var seq int64
+		for rows.Next() {
+			if err := rows.Scan(&id, &seq, &body); err != nil {
+				return nil, err
+			}
+			row := map[string]any{"runId": id, "body": body}
+			if selected {
+				c, err := cursors([]string{user, id})
+				if err != nil {
+					return nil, err
+				}
+				token, err := c.Encode([]any{strconv.FormatInt(seq, 10)})
+				if err != nil {
+					return nil, err
+				}
+				row["cursor"] = token
+			}
+			result = append(result, row)
+		}
+		return result, rows.Err()
+	})
 }

@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { ref, watch, onUnmounted, computed, defineAsyncComponent, nextTick } from 'vue'
-import { request, type Row } from './api'
+import { request, type Row, type Collection } from './api'
 import { tr } from './locale'
 import { cancelRun, followRun } from './generation'
+import AiContext from './AiContext.vue'
+defineProps<{ collections: Collection[] }>()
+const context = ref<Row>()
 const MarkdownText = defineAsyncComponent(() => import('./MarkdownText.vue'))
 const open = ref(false),
   loading = ref(false),
   failed = ref(false),
   confirming = ref(false)
+const pending = ref<Row[]>([])
 const threads = ref<Row[]>([]),
   messages = ref<Row[]>([])
 const prompt = ref(''),
@@ -26,6 +30,8 @@ function clear() {
   close = undefined
   active.value = partial.value = ''
   question.value = undefined
+  context.value = undefined
+  pending.value = []
   stockTool.value = 'disabled'
   confirming.value = failed.value = false
 }
@@ -51,7 +57,16 @@ async function load(id: string) {
     const thread = threads.value.find((t) => t.id === id)
     if (selected.value !== (thread?.id ?? '')) prompt.value = ''
     selected.value = thread?.id ?? ''
-    if (!thread) return
+    if (!thread) {
+      if (threads.value.some((t) => t.activeRunId)) {
+        const { aiPendingTools } = await request('{aiPendingTools(limit:3){runId}}')
+        if (ticket === version) {
+          const ids = new Set(aiPendingTools.map((item: Row) => item.runId))
+          pending.value = threads.value.filter((t) => ids.has(t.activeRunId))
+        }
+      }
+      return
+    }
     const { aiMessages } = await request(history, { id })
     if (ticket !== version) return
     messages.value = aiMessages
@@ -110,8 +125,8 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
       return
     }
     const { aiChat } = await request(
-      `mutation Chat($id:ID,$prompt:String!,$tool:AiToolApproval!){aiChat(threadId:$id,prompt:$prompt,stockTool:$tool){threadId runId}}`,
-      { id: id || undefined, prompt: prompt.value, tool: stockTool.value },
+      `mutation Chat($id:ID,$prompt:String!,$tool:AiToolApproval!,$context:AiContext){aiChat(threadId:$id,prompt:$prompt,stockTool:$tool,context:$context){threadId runId}}`,
+      { id: id || undefined, prompt: prompt.value, tool: stockTool.value, context: context.value },
     )
     if (ticket !== version) return
     prompt.value = ''
@@ -160,6 +175,17 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
           :disabled="!!active || loading"
           @click="confirming = true" />
       </div>
+      <UButton
+        v-for="item in pending"
+        :key="item.id"
+        class="mt-2 max-w-full"
+        variant="soft"
+        color="warning"
+        icon="i-lucide-clock"
+        :disabled="loading"
+        @click="load(item.id)">
+        <span class="truncate">{{ tr('待确认', 'Awaiting approval') }} · {{ item.title }}</span>
+      </UButton>
       <div v-if="confirming" class="mt-3 grid gap-2 rounded-md bg-muted p-3">
         <p>{{ tr('确认删除这段对话和全部回复？', 'Delete this conversation and all replies?') }}</p>
         <div class="flex justify-end gap-2">
@@ -229,6 +255,7 @@ async function act(action: 'send' | 'older' | 'remove' | 'cancel' | 'allow' | 'd
             </UButton>
           </div>
         </div>
+        <AiContext v-if="!active" :key="selected" v-model="context" :collections="collections" />
         <label v-if="!active" class="flex items-center justify-between gap-2 text-sm">
           {{ tr('本次向模型提供库存', 'Share stock for this prompt') }}
           <select

@@ -12,6 +12,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/extensions/ai"
+	"gitee.com/ichaly/gql2sql/extensions/cms"
 	"gitee.com/ichaly/gql2sql/extensions/runs"
 	gql "github.com/gql-go/graphql"
 )
@@ -32,6 +33,13 @@ func aiOwner(ctx context.Context) (string, error) {
 }
 
 type toolOwner struct{}
+
+var contextSources = cms.Sources{
+	"articles":   {"title", "body", "status", "date"},
+	"products":   {"name", "price", "stock"},
+	"categories": {"name"},
+	"tags":       {"name"},
+}
 
 type generation struct {
 	api                  *engine.Engine
@@ -79,7 +87,7 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 		}
 		return fresh, nil
 	}
-	cfg.Extensions = append(cfg.Extensions, store.Events("aiEvents", aiOwner), store.Review("reviewAiTool", "aiEvents", aiOwner), func(s *engine.Schema) error {
+	cfg.Extensions = append(cfg.Extensions, store.Events("aiEvents", aiOwner), store.Review("reviewAiTool", "aiPendingTools", "aiEvents", aiOwner), func(s *engine.Schema) error {
 		fields := gql.Fields{"runId": {Type: gql.NewNonNull(gql.ID)}}
 		if err := s.ExternalMutation("cancelAiRun", "请求取消本人尚未完成的生成任务。", gql.FieldConfigArgument{"runId": {Type: gql.NewNonNull(gql.ID)}}, fields, func(p gql.ResolveParams) (any, error) {
 			owner, err := aiOwner(p.Context)
@@ -112,6 +120,7 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 			name, desc, out := "aiObject", "生成结构化对象，使用 aiEvents 跟随或重放。", fields
 			if chat {
 				name, desc = "aiChat", "发送一条消息，省略 threadId 创建对话，沿用最近 20 轮成功历史。"
+				args["context"] = &gql.ArgumentConfig{Type: contextSources.Input("Ai"), Description: "仅本轮使用，发送前按当前权限读取。"}
 				args["stockTool"] = &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewEnum(gql.EnumConfig{Name: "AiToolApproval", Values: gql.EnumValueConfigMap{"disabled": {Value: "disabled"}, "ask": {Value: "ask"}, "always": {Value: "always"}}})), DefaultValue: "disabled", Description: "按商品编号查询库存并将结果发送给模型。仅本次提问有效。"}
 				args["threadId"] = &gql.ArgumentConfig{Type: gql.ID}
 				out = gql.Fields{"runId": {Type: gql.NewNonNull(gql.ID)}, "threadId": {Type: gql.NewNonNull(gql.ID)}}
@@ -150,6 +159,15 @@ func (my *generation) register(lifetime context.Context, cfg *engine.Config, db 
 				mode := p.Args["stockTool"].(string)
 				who, _ := p.Context.Value(identity{}).(session)
 				actor := session{id: who.id, hash: who.hash}
+				if input, ok := p.Args["context"].(map[string]any); ok {
+					resolve, err := contextSources.Bind(my.api, db, input)
+					if err != nil {
+						return nil, err
+					}
+					req.Context = func(ctx context.Context) (any, error) {
+						return resolve(context.WithValue(actor.context(ctx), toolOwner{}, owner))
+					}
+				}
 				if mode != "disabled" && my.api == nil {
 					return nil, unavailable
 				}

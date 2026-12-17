@@ -446,7 +446,7 @@ export async function discover() {
     !!__schema.subscriptionType?.fields.some((f: Row) => f.name === 'aiEvents')
   generationEnabled.value = streams && actions('aiObject')
   chatEnabled.value = streams && actions('aiChat', 'deleteAiThread','reviewAiTool') &&
-    ['aiThreads', 'aiMessages'].every(name => __schema.queryType.fields.some((f: Row) => f.name === name))
+    ['aiThreads', 'aiMessages', 'aiPendingTools'].every(name => __schema.queryType.fields.some((f: Row) => f.name === name))
   stockWatchEnabled.value =
     sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction', 'restartStockWatch') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'stockWatches')

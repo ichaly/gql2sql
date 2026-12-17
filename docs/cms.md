@@ -22,8 +22,11 @@ subscription Generation($id: ID!, $pos: String) {
 query Replay($id: ID!) {
   aiEvents(runId: $id) { kind body cursor }
 }
-mutation Chat($prompt: String!, $thread: ID, $stock: AiToolApproval! = disabled) {
-  aiChat(prompt: $prompt, threadId: $thread, stockTool: $stock) { threadId runId }
+mutation Chat($prompt: String!, $thread: ID, $stock: AiToolApproval! = disabled, $context: AiContext) {
+  aiChat(prompt: $prompt, threadId: $thread, stockTool: $stock, context: $context) { threadId runId }
+}
+query Pending($after: ID) {
+  aiPendingTools(after: $after, limit: 3) { runId body cursor }
 }
 mutation Review($id: ID!, $question: String!, $allow: Boolean!) {
   reviewAiTool(runId: $id, cursor: $question, allow: $allow) { runId }
@@ -54,11 +57,21 @@ mutation Cancel($id: ID!) {
 
 Messages 每次按轮读取，按时间正序返回。将最早的 turn 作为 before 获取上一页，边界不重复。查询他人对话返回空列表。只有本人能确认删除空闲对话，同时清除本地任务和事件。删除不会撤回提供商已收到的信息。
 
+### 附上上下文
+
+点击「添加上下文」，可附上当前集合页面或已保存记录的编号。可再添加最多十项提示或记录，勾选要提供的字段，也可以为记录填写可视元素标识。发送前点击附件可移除。调用 Chat 时的变量示例如下。
+
+```json
+{"prompt":"看一下","context":{"page":{"collection":"products","item":"1"},"attachments":[{"prompt":"简洁回答"},{"products":{"id":"1","fields":["stock"],"element":"card"}}]}}
+```
+
+附件仅供本轮使用。每次向模型发送请求前，宿主重新读取授权字段。记录不存在或权限不足时停止本轮。对话历史不保存附件快照，模型的回复仍可能引用这些内容。
+
 ### 库存查询审批
 
 提问前可在「本次向模型提供库存」选择「每次询问」或「本轮自动允许」。默认禁用，每轮结束后恢复禁用。允许时会向模型提供该账号可读的商品编号和库存量，后续问答也可能引用回复里的库存信息。模型只能指定一个商品编号，不能提供查询文档。
 
-调用 Chat 时可将 stock 设为 `ask`。订阅 Generation 收到 asking 后展示 body 中的商品编号。将该事件的 cursor 传给 Review 的 question，id 仍用本次 runId。拒绝时只向模型返回拒绝消息。允许后以当前权限执行 `products(id: $id) { id stock }`，结果始终为列表。等待期间可关闭面板再打开，或用 Cancel 停止。审批时间计入两分钟任务上限，过期后请重新提问。
+重新打开助手，点击「待确认」进入对应对话。Pending 返回本人仍有效的待办，使用 runId 翻页，使用 cursor 提交决定。调用 Chat 时可将 stock 设为 `ask`。订阅 Generation 收到 asking 后展示 body 中的商品编号。将该事件的 cursor 传给 Review 的 question，id 仍用本次 runId。拒绝时只向模型返回拒绝消息。允许后以当前权限执行 `products(id: $id) { id stock }`，结果始终为列表。等待期间可关闭面板再打开，或用 Cancel 停止。审批时间计入两分钟任务上限，过期后请重新提问。
 
 `always` 允许本轮内的多次库存查询。`disabled` 不向模型声明这个工具。启用多实例时各实例要共享任务表和引擎游标密钥，才能在另一实例直接复用已收到的游标。
 

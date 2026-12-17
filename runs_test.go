@@ -320,3 +320,39 @@ func TestRunReview(t *testing.T) {
 		}
 	})
 }
+
+func TestPendingReviews(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		runTables(t, db)
+		store := runs.New(db, d, "tasks", "task_events")
+		owner := func(ctx context.Context) (string, error) { return ctx.Value(identity{}).(string), nil }
+		api := setup(t, db, d, &engine.Config{Policy: policy, Extensions: []engine.Extension{store.Events("events", owner), store.Review("review", "pending", "events", owner)}})
+		exec(t, db, `INSERT INTO tasks VALUES
+ ('r3','A','g3',4000000000000,'asking',2),
+ ('r2','A','g2',0,'asking',2),
+ ('r1','A','g1',4000000000000,'asking',2),
+ ('r4','A','g4',4000000000000,'approved',2),
+ ('r5','B','g1',4000000000000,'asking',2)`)
+		exec(t, db, "INSERT INTO task_events SELECT id,1,'run','prompt' FROM tasks")
+		exec(t, db, "INSERT INTO task_events SELECT id,2,state,active_key FROM tasks")
+		ctx := context.WithValue(t.Context(), identity{}, "A")
+		type row = map[string]any
+		counter := &counting{Runner: db}
+		check := func(vars row, want []any) {
+			t.Helper()
+			n := counter.queries.Load()
+			got := success(t, api.ExecuteOn(ctx, counter, `query Page($n:Int=10,$id:ID){pending(limit:$n,after:$id){runId body}}`, "", vars))["pending"]
+			if !reflect.DeepEqual(got, want) || counter.queries.Load() != n+1 {
+				t.Fatal(got, counter.queries.Load())
+			}
+		}
+		want := []any{row{"runId": "r1", "body": "g1"}, row{"runId": "r3", "body": "g3"}}
+		check(nil, want)
+		check(row{"n": 1}, want[:1])
+		check(row{"id": "r1"}, want[1:])
+		check(row{"id": "r3"}, []any{})
+		if len(api.Execute(ctx, `{pending(limit:0){body}}`, "", nil).Errors) == 0 {
+			t.Fatal("invalid limit")
+		}
+	})
+}

@@ -360,14 +360,32 @@ func TestAITool(t *testing.T) {
 		e := page[0].(row)
 		events = append(events, [2]string{e["kind"].(string), e["body"].(string)})
 		if e["kind"] == "asking" {
+			const pending = `{aiPendingTools{runId body cursor}}`
+			get := func(ctx context.Context) []any {
+				result := peer.Execute(ctx, pending, "", nil)
+				if len(result.Errors) != 0 {
+					t.Fatal(result.Errors)
+				}
+				return result.Data.(row)["aiPendingTools"].([]any)
+			}
+			items := get(user)
+			if len(items) != 1 || len(get(session{id: "publisher"}.context(ctx))) != 0 {
+				t.Fatal(items)
+			}
+			item := items[0].(row)
+			if item["runId"] != turn["runId"] || item["body"] != e["body"] {
+				t.Fatal(item)
+			}
 			v := row{"run": turn["runId"], "cursor": e["cursor"]}
 			if len(peer.Execute(session{id: "publisher"}.context(ctx), review, "", v).Errors) == 0 {
 				t.Fatal("foreign approval")
 			}
+			v["cursor"] = item["cursor"]
 			if result := g.api.Execute(user, review, "", v); len(result.Errors) != 0 || result.Data.(row)["reviewAiTool"].(row)["runId"] != turn["runId"] {
 				t.Fatal(result)
 			}
-			if len(peer.Execute(user, review, "", v).Errors) == 0 {
+			v["cursor"] = e["cursor"]
+			if len(get(user)) != 0 || len(peer.Execute(user, review, "", v).Errors) == 0 {
 				t.Fatal("repeated decision")
 			}
 		}
@@ -392,5 +410,105 @@ func TestAITool(t *testing.T) {
 	defer db.Exec("DELETE FROM app_restrictions WHERE id=928770")
 	if got, err := tool.Execute(ctx, ai.Call{Arguments: `{"id":"1"}`}); err == nil || got != "" {
 		t.Fatal("revoked field", got, err)
+	}
+}
+
+func TestAIContext(t *testing.T) {
+	db, d := storageDB(t)
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	type row = map[string]any
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data struct{ Messages []row }
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+			t.Error(err)
+			return
+		}
+		switch calls.Add(1) {
+		case 1:
+			var got row
+			if len(data.Messages) != 1 || data.Messages[0]["role"] != "user" || json.Unmarshal([]byte(data.Messages[0]["content"].(string)), &got) != nil {
+				t.Error(data.Messages)
+				return
+			}
+			want := row{"prompt": "compare", "context": row{"page": row{"collection": "products", "item": "1", "module": "content", "path": "/products/1"}, "attachments": []any{
+				row{"prompt": "short"}, row{"collection": "products", "id": "1", "snapshot": row{"id": "1", "stock": float64(42)}}, row{"collection": "products", "id": "2", "element": "card", "fields": []any{"name"}, "snapshot": row{"id": "2", "name": "帆布旅行袋"}},
+			}}}
+			if !reflect.DeepEqual(got, want) {
+				t.Error(got)
+			}
+		case 2:
+			if !reflect.DeepEqual(data.Messages, []row{{"role": "user", "content": "compare"}, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "again"}}) {
+				t.Error(data.Messages)
+			}
+		default:
+			t.Error("unexpected model request")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	cfg := config(d, security{}, nil)
+	cfg.Refresh = time.Millisecond * 10
+	g := generation{endpoint: srv.URL, model: "test", transport: srv.Client().Transport}
+	if err := g.register(ctx, &cfg, db, d); err != nil {
+		t.Fatal(err)
+	}
+	api, err := engine.New(ctx, db, d, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.api = api
+	user := session{id: "editor"}.context(ctx)
+	const chat = `mutation Attach($text:String!,$thread:ID,$context:AiContext){aiChat(prompt:$text,threadId:$thread,context:$context){threadId runId}}`
+	for _, bad := range []string{`{attachments:[{products:{id:1,fields:[tenant]}}]}`, `{attachments:[{prompt:"x",tags:{id:1,fields:[name]}}]}`, `{attachments:[{prompt:"x",snapshot:{}}]}`, `{attachments:[{prompt:" "}]}`} {
+		if len(api.Execute(user, `mutation{aiChat(prompt:"bad",context:`+bad+`){runId}}`, "", nil).Errors) == 0 {
+			t.Fatal(bad)
+		}
+	}
+	if result := api.Execute(user, `{aiThreads{id}}`, "", nil); len(result.Errors) > 0 || !reflect.DeepEqual(result.Data.(row)["aiThreads"], []any{}) {
+		t.Fatal(result)
+	}
+	vars := row{"text": "compare", "context": row{"page": row{"collection": "products", "item": "1"}, "attachments": []any{
+		row{"prompt": "short"}, row{"products": row{"id": "1", "fields": []any{"stock"}}}, row{"products": row{"id": "2", "fields": []any{"name"}, "element": "card"}},
+	}}}
+	for i, want := range []string{"result", "result", "failed"} {
+		result := api.Execute(user, chat, "", vars)
+		if len(result.Errors) != 0 {
+			t.Fatal(result.Errors)
+		}
+		turn := result.Data.(row)["aiChat"].(row)
+		if i == 0 {
+			defer db.Exec("DELETE FROM __gql2sql_ai_threads WHERE id="+d.Bind(1), turn["threadId"])
+		}
+		stream, err := api.Subscribe(user, `subscription Wait($id:ID!){aiEvents(runId:$id,follow:true){kind body}}`, "", row{"id": turn["runId"]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var events []any
+		for res := range stream {
+			if len(res.Errors) != 0 {
+				t.Fatal(res.Errors)
+			}
+			events = append(events, res.Data.(row)["aiEvents"].([]any)...)
+		}
+		expected := []any{row{"kind": "run", "body": vars["text"]}}
+		if want == "result" {
+			expected = append(expected, row{"kind": "action", "body": "ok"}, row{"kind": "result", "body": "ok"})
+		} else {
+			expected = append(expected, row{"kind": "failed", "body": ""})
+		}
+		if !reflect.DeepEqual(events, expected) {
+			t.Fatal(events)
+		}
+		vars = row{"thread": turn["threadId"], "text": "again"}
+		if i == 1 {
+			vars["context"] = row{"attachments": []any{row{"products": row{"id": "3", "fields": []any{"stock"}}}}}
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatal(calls.Load())
 	}
 }
