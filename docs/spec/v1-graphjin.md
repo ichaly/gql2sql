@@ -109,5 +109,29 @@
 23 行共 47 条记录。按行读取的 compilerDocuments 遇到重名立即失败。需要同一行多个文档时用 documentAt 指定列，或遍历全部样本。已核对下列三组，保留每个静态片段的原始位置。
 
 - compiler 8 条。core/internal/graph/complete_argument_test.go 第 6 行两处非法输入均在执行前失败，第 31 行合法值另验。op_query_text_test.go 第 11、12 行各有完整文档和截取结果。登记时保留片段声明和注释，仅登记全文时拒绝单独截取的操作，见 TestReplay/keywords 和 registered_text。core/internal/psql/role_filter_complete_dialects_test.go 第 11 行两种残缺或多余输入均拒绝，TestCompilerScopes 另用合法筛选和授权结果对照 SQL。
-- other-suite 9 条。TestAgentEvaluation 逐列读取 agent/autonomy_test.go 第 99、100 行的更新、删除及对应计数。在事务内比较写前计数、写入列表、写后计数及实际行，保留其他租户和不匹配订单，最后回滚。agent/eval/method_evidence_test.go 第 27 行三个错误求和示例分别验证未知字段、别名下的逐行值及真实平均值。第 11、23 行两种上游求和文档经显式转换后均对照同一条手写 SQL。未增加自动生成计数或代理评分接口。
-- other-surface 30 条。serv/annotations_test.go 第 122 行和 serv/control_plane_graphql_test.go 第 1452、1825、1873、1928、2027、2066、2114、2238、2256、2278、2300、2312、2332、2406、2435 行，各自包含动态调用和格式化文档字面量。同一次调用只能计一次行为。已核实来源配对，配置搜索、预览和应用等服务层证据仍须逐项关联。
+- other-suite 9 条。serv/annotations_test.go 第 122 行占两条，见下表。其余 7 条由 TestAgentEvaluation 验证。测试逐列读取 agent/autonomy_test.go 第 99、100 行的更新、删除及对应计数。在事务内比较写前计数、写入列表、写后计数及实际行，保留其他租户和不匹配订单，最后回滚。agent/eval/method_evidence_test.go 第 27 行三个错误求和示例分别验证未知字段、别名下的逐行值及真实平均值。第 11、23 行两种上游求和文档经显式转换后均对照同一条手写 SQL。未增加自动生成计数或代理评分接口。
+- other-surface 30 条。serv/control_plane_graphql_test.go 第 1452、1825、1873、1928、2027、2066、2114、2238、2256、2278、2300、2312、2332、2406、2435 行，各自包含动态调用和格式化文档字面量。同一次调用只能计一次行为。逐行判定见[控制面动态调用与文档](#control-pairs)。
+
+### 控制面动态调用与文档 {#control-pairs}
+
+固定上游的 [annotations_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/annotations_test.go#L122) 和 [control_plane_graphql_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/control_plane_graphql_test.go#L1452) 中，以下 16 行各提取到一处动态调用和一处格式化字符串。表内列号依次为调用、字符串。保留全部 32 条来源记录，按行为核对一次。配置管理以模块为边界，按登记的来源名称和版本工作，不引入另一套上游补丁语法。
+
+| 行号和两列 | 上游检查 | 项目预期及实际证据 |
+|---|---|---|
+| annotations 122 (14,50) | 原始目录不合并注释，代理详情按审批和账户呈现 | TestAgentWrites/annotation 三库核对草稿、更新、独占审批和跨账户拒绝，直接查库验证状态。代理详情合并和展示格式归宿主，未验证对等展示 |
+| control_plane 1452 (15,73) | 三种配置配方按相关度首位命中，包含安全说明 | TestCatalogSearch、TestWorkspaceVersions/namespace 核对表名搜索和分页。代理配方、旧配置迁移建议不属于物理目录，排除其排名和说明 |
+| 1825 (13,52) | 预览影响且不改变当前修订 | businessCoordinates 核对删除的字段和参数，发布前仍可读原列。documentPublication 核对文档变更不替换当前目录 |
+| 1873 (13,52) | 应用后实际设置与预览一致 | 发布后要求目录修订与预览一致，被移除列在校验阶段拒绝，原表内容保留。上游 MCP 开关归宿主 |
+| 1928 (11,70) | 拒绝不支持的 MCP 键 | 项目的输入对象不接受任意配置键。businessCoordinates 验证未知 accessMode 在预览前被拒绝 |
+| 2027 (12,71) | 无密钥存储时拒绝明文秘密 | 数据源连接在宿主登记，GraphQL 不接受 connectionString。测试使用占位值确认标准校验拒绝，无预览编号。上游密钥存储模式不适用 |
+| 2066 (14,73) | 单来源预览不改变生效访问设置 | TestWorkspaceComposition 核对已加载和可选来源的区别。预览和保存后来源仍只有 orders |
+| 2114 (13,72) | 应用来源变更，保留未修改项 | TestWorkspaceComposition 核对新增 crm、未加载 unused、远程字段与本地关联。businessCoordinates 另用 SQL 核对同表未变列。上游表分类列表由宿主白名单和策略代替 |
+| 2238 (14,73) | 拒绝非法访问模式、公开写、重复或缺失来源、错误根及冲突分类 | businessCoordinates 检查越过可写白名单、重复表、未知表、未注册策略和未声明配置字段。TestHostLimits 拒绝冲突授权。项目不发布来源根权限补丁及分类列表输入 |
+| 2256 (12,71) | 缺预览编号拒绝应用 | publicationGuards 验证空编号不能发布 |
+| 2278 (14,73) | 取得有效预览编号 | previewID 检查非空编号、到期时间和 64 位目录摘要，publicationGuards 验证过期、跨人和重载后失效 |
+| 2300 (11,70) | 候选正文不匹配时拒绝 | 服务端按指定版本重建候选。publicationGuards 使用其他正文的预览编号发布失败 |
+| 2312 (11,70) | 拒绝未知预览 | 另一工作区的编号在本实例无记录。拒绝后再次读取已发布版本，确认未推进 |
+| 2332 (12,71) | 无效预览产生脱敏失败事件 | configEvents 严格比较查询和订阅中的操作、错误数、变更数和空版本，拒绝读取正文和操作者，撤权后终止 |
+| 2406 (14,73)、2435 (13,72) | 辅助函数先预览再提交 | 项目以保存、预览、发布为单一路径。businessCoordinates 另验证撤权期间无法提交，授权恢复后同一有效预览可发布，独立 SQL 核对数据 |
+
+上述 admin 子测试见 [工作区](../../admin/workspace_test.go)、[事件](../../admin/events_test.go)和[注册文档](../../admin/schema_stream_test.go)。网关组合测试使用两个独立 SQLite 来源。通用管理语义与项目差异分别登记，未将上游专有宿主能力记为通过。

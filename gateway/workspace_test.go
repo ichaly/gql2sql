@@ -32,7 +32,7 @@ func TestWorkspaceComposition(t *testing.T) {
 	}
 	cfg := engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }}
 	customers := pool("customers")
-	if _, err := customers.Exec("ALTER TABLE customers ADD COLUMN order_id INTEGER; INSERT INTO customers VALUES (1,10),(2,10),(3,20)"); err != nil {
+	if _, err := customers.Exec("ALTER TABLE customers ADD COLUMN order_id INTEGER; INSERT INTO customers VALUES (1,10),(2,10),(3,20); ALTER TABLE customers ADD COLUMN engine_config TEXT DEFAULT 'local'"); err != nil {
 		t.Fatal(err)
 	}
 	crm := cfg
@@ -95,18 +95,23 @@ func TestWorkspaceComposition(t *testing.T) {
         gateway:{services:["crm"],relations:[{from:"orders.Orders.recipients",to:"crm.Customers.orderId[]"}]}
     }`
 	preview := execute(`{previewEngineConfig(input:{module:"orders",document:`+document+`}){previewId added}}`, true)
-	for _, coord := range []string{"Query.customers(search:)", "Orders.recipients(search:)"} {
-		if !strings.Contains(preview, coord) {
-			t.Fatal(coord, preview)
-		}
-	}
 	execute(`mutation{saveEngineConfigDraft(input:{module:"orders",expectedRevision:"0",document:`+document+`}){revision}}`, true)
 	sources("0", "orders")
 	var reviewed struct {
-		Data struct{ PreviewEngineConfig struct{ PreviewID string } }
+		Data struct {
+			PreviewEngineConfig struct {
+				PreviewID string
+				Added     []string
+			}
+		}
 	}
 	if err := json.Unmarshal([]byte(preview), &reviewed); err != nil || reviewed.Data.PreviewEngineConfig.PreviewID == "" {
 		t.Fatal(err, preview)
+	}
+	for _, coord := range []string{"Query.customers(search:)", "Orders.recipients(search:)", "Customers.engineConfig"} {
+		if !slices.Contains(reviewed.Data.PreviewEngineConfig.Added, coord) {
+			t.Fatal(coord, preview)
+		}
 	}
 	execute(`mutation{publishEngineConfig(input:{module:"orders",expectedRevision:"1",sourceRevision:"1",previewId:"`+reviewed.Data.PreviewEngineConfig.PreviewID+`"}){revision}}`, true)
 	sources("2", "orders", "crm")

@@ -368,9 +368,6 @@ func (my *Engine) validationHint(doc *ast.Document, issue *gqlerrors.FormattedEr
 	matches := 0
 	lower := strings.ToLower(field)
 	for candidate := range fields {
-		if ManagementField(candidate) {
-			continue
-		}
 		choices = append(choices, candidate)
 		if matches < 2 && len(lower) >= 3 && strings.Contains(strings.ToLower(candidate), lower) {
 			matches++

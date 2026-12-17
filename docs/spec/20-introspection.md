@@ -10,6 +10,8 @@ GraphJin 的部分测试要求按请求角色隐藏操作。项目的自省描�
 
 [OpenAPI 写入测试](../../extensions/openapi/mutation_test.go)通过 HTTP 核对只读与可写两份自省，重载失败仍可调用旧操作。成功撤销后原操作不可见且无法调用，不新增外部请求和事件，未撤销操作仍可见。
 
+管理操作名只在相应根类型占用名称。业务字段 `Profiles.engineConfig` 可与控制台根 `Query.engineConfig` 同名。字段处于公开范围内时，其坐标及参数必须出现在配置预览和目录摘要的输入中。未挂载管理接口的业务实例在未知字段提示中也应列出该列。验证见[工作区](../../admin/workspace_test.go)、[网关](../../gateway/workspace_test.go)和[校验缓存](../../operation_test.go)。
+
 ## 查询示例
 
 [文件源](../extensions.md)按实际登记的公开名生成自省示例。管理端另可查询[已加载的注册文档](../console.md#已加载的注册文档)，业务端无需公开白名单。

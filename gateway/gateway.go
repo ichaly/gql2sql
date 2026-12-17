@@ -265,8 +265,9 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 			if strings.HasPrefix(n, "__") || strings.HasPrefix(n, "EngineAdmin") {
 				continue
 			}
+			root := t == b.schema.Query || t == b.schema.Mutation
 			for _, f := range t.Fields {
-				if !engine.ManagementField(f.Name) && !strings.HasPrefix(f.Name, "__") {
+				if !strings.HasPrefix(f.Name, "__") && !(root && engine.ManagementField(f.Name)) {
 					coordinate := n + "." + f.Name
 					coords[coordinate] = true
 					for _, arg := range f.Arguments {

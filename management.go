@@ -68,8 +68,10 @@ func (my *Engine) Fields() []string {
 			}
 		}
 		if obj, ok := t.(*gql.Object); ok {
+			// Only root operations are reserved. A column may have the same public name.
+			root := my.managed && (obj == my.schema.QueryType() || obj == my.schema.MutationType() || obj == my.schema.SubscriptionType())
 			for f, field := range obj.Fields() {
-				if ManagementField(f) {
+				if root && ManagementField(f) {
 					continue
 				}
 				coordinate := name + "." + f

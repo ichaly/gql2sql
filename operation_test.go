@@ -185,10 +185,10 @@ func TestRepeatedFieldError(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT, private_note TEXT)"); err != nil {
+	if _, err = db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT, private_note TEXT, engine_config TEXT)"); err != nil {
 		t.Fatal(err)
 	}
-	api, err := New(t.Context(), db, sqlite.Dialect{}, Config{Resources: []Resource{{Table: "items", Fields: []string{"id", "label"}}}, Policy: func(context.Context, Access) (Grant, error) { t.Error("unexpected authorization"); return Grant{}, nil }})
+	api, err := New(t.Context(), db, sqlite.Dialect{}, Config{Resources: []Resource{{Table: "items", Fields: []string{"id", "label", "engine_config"}}}, Policy: func(context.Context, Access) (Grant, error) { t.Error("unexpected authorization"); return Grant{}, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestRepeatedFieldError(t *testing.T) {
 		t.Fatal(first.Errors)
 	}
 	want, _ := json.Marshal(first)
-	if strings.Contains(string(want), "privateNote") || !strings.Contains(string(want), "availableFields") {
+	if strings.Contains(string(want), "privateNote") || !strings.Contains(string(want), `"availableFields":["countEngineConfig","countId","countLabel","countRows","cursor","engineConfig","id","label"]`) {
 		t.Fatal(string(want))
 	}
 	check := func() {

@@ -99,6 +99,83 @@ func checkConcurrentAppend(t *testing.T, store versionStore) {
 	}
 }
 
+func checkBusinessCoordinates(t *testing.T, source *Workspace) {
+	ctx, db := t.Context(), source.store.db
+	local := source.options
+	allowed := true
+	local.Identify = func(context.Context) (string, error) {
+		if !allowed {
+			return "", errors.New("revoked")
+		}
+		return "alice", nil
+	}
+	if _, err := db.Exec("CREATE TABLE profiles(id INTEGER PRIMARY KEY,engine_config VARCHAR(16),label VARCHAR(16))"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DROP TABLE profiles")
+	if _, err := db.Exec("INSERT INTO profiles VALUES(1,'local','unchanged')"); err != nil {
+		t.Fatal(err)
+	}
+	local.Module = "profiles"
+	if local.File != "" {
+		local.File += ".profiles"
+	}
+	local.Base.Resources = []engine.Resource{{Table: "profiles", Fields: []string{"id", "engine_config", "label"}, Conditional: []string{"engine_config"}}}
+	w, err := OpenWorkspace(ctx, db, source.store.d, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fields := w.live.Load().fields; slices.Contains(fields, "Query.engineConfig") || slices.Contains(fields, "Mutation.publishEngineConfig") {
+		t.Fatal("management roots included in business coordinates")
+	}
+	const doc = `{exclude:["profiles.engine_config"]}`
+	const read = `{profiles(id:1){engineConfig label}}`
+	const state = `{engineConfig(module:"profiles"){revision loadedRevision catalogRevision}}`
+	mustQuery(t, w, `mutation{saveEngineConfigDraft(input:{module:"profiles",expectedRevision:"0",document:`+doc+`}){revision}}`)
+	initial := mustQuery(t, w, state)
+	for _, bad := range []struct{ document, reason string }{
+		{`{resources:[{table:"profiles",writable:["label"]}]}`, "host disallows label"},
+		{`{resources:[{table:"profiles"},{table:"profiles"}]}`, "duplicate or reserved resource"},
+		{`{resources:[{table:"missing"}]}`, "unknown resource missing"},
+		{`{policy:"missing"}`, "unregistered policy"},
+		{`{resources:[{table:"profiles",accessMode:"unsupported"}]}`, "Unknown field"},
+		{`{gateway:{connectionString:"unused"}}`, "Unknown field"},
+	} {
+		data, errs := query(t, w, `{previewEngineConfig(input:{module:"profiles",document:`+bad.document+`}){previewId}}`)
+		if len(errs) != 1 || !strings.Contains(errs[0]["message"].(string), bad.reason) || data["previewEngineConfig"] != nil || w.previews.Len() != 0 {
+			t.Fatal(bad.document, data, errs)
+		}
+	}
+	preview := mustQuery(t, w, `{previewEngineConfig(input:{module:"profiles",document:`+doc+`}){previewId removed catalogRevision}}`)["previewEngineConfig"].(map[string]any)
+	for _, field := range []string{"Profiles.engineConfig", "Profiles.engineConfig(where:)"} {
+		if !slices.Contains(preview["removed"].([]any), any(field)) {
+			t.Fatal(field, preview)
+		}
+	}
+	apply := `mutation{publishEngineConfig(input:{module:"profiles",expectedRevision:"1",sourceRevision:"1",previewId:"` + preview["previewId"].(string) + `"}){revision}}`
+	allowed = false
+	_, errs := query(t, w, apply)
+	allowed = true
+	if len(errs) != 1 || errs[0]["message"] != "configuration access denied" || !reflect.DeepEqual(initial, mustQuery(t, w, state)) {
+		t.Fatal(errs, initial)
+	}
+	if got, _ := json.Marshal(mustQuery(t, w, read)); string(got) != `{"profiles":[{"engineConfig":"local","label":"unchanged"}]}` {
+		t.Fatal(string(got))
+	}
+	mustQuery(t, w, apply)
+	live := mustQuery(t, w, state)["engineConfig"].(map[string]any)
+	if live["loadedRevision"] != "2" || live["catalogRevision"] != preview["catalogRevision"] {
+		t.Fatal(live, preview)
+	}
+	if data, errs := query(t, w, read); data != nil || len(errs) != 1 || !strings.Contains(errs[0]["message"].(string), `Cannot query field "engineConfig"`) {
+		t.Fatal(data, errs)
+	}
+	var value, label string
+	if err := db.QueryRow("SELECT engine_config,label FROM profiles WHERE id=1").Scan(&value, &label); err != nil || value != "local" || label != "unchanged" {
+		t.Fatal(value, label, err)
+	}
+}
+
 func checkPublicationGuards(t *testing.T, source *Workspace) {
 	// Two independent workspaces edit the same head. A stale
 	// preview may neither publish nor overwrite the winning draft.
@@ -274,6 +351,7 @@ func TestWorkspaceVersions(t *testing.T) {
 			t.Run("configEvents", func(t *testing.T) { checkConfigEvents(t, a) })
 			t.Run("documentPublication", func(t *testing.T) { checkDocumentPublication(t, a) })
 			t.Run("concurrentAppend", func(t *testing.T) { checkConcurrentAppend(t, a.store) })
+			t.Run("businessCoordinates", func(t *testing.T) { checkBusinessCoordinates(t, a) })
 			t.Run("publicationGuards", func(t *testing.T) { checkPublicationGuards(t, a) })
 			ok := func(w *Workspace, doc string) map[string]any { t.Helper(); return mustQuery(t, w, doc) }
 			bad := func(doc string) []map[string]any {
