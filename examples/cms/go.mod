@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	gitee.com/ichaly/gql2sql v0.0.0
+	gitee.com/ichaly/gql2sql/extensions/ai v0.0.0
 	gitee.com/ichaly/gql2sql/extensions/openapi v0.0.0
 	github.com/buke/quickjs-go v0.7.8
 	github.com/ettle/strcase v0.2.0
@@ -55,6 +56,7 @@ require (
 	github.com/tidwall/geodesic v1.52.4 // indirect
 	github.com/tink-crypto/tink-go/v2 v2.9.0 // indirect
 	github.com/tinylib/msgp v1.6.4 // indirect
+	github.com/tmaxmax/go-sse v0.12.0 // indirect
 	github.com/woodsbury/decimal128 v1.3.0 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
@@ -67,3 +69,5 @@ require (
 replace gitee.com/ichaly/gql2sql => ../..
 
 replace gitee.com/ichaly/gql2sql/extensions/openapi => ../../extensions/openapi
+
+replace gitee.com/ichaly/gql2sql/extensions/ai => ../../extensions/ai

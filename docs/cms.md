@@ -6,6 +6,29 @@
 
 页面划分、模型设计与媒体直传方案见[无头 CMS 设计参考](headless-cms-references.md)。
 
+## AI 填写
+
+默认关闭。示例宿主仅在设置 `CMS_AI_ENDPOINT` 时注册生成、取消和只读事件。启用时配置 `CMS_ADMIN_TOKEN` 和 `CMS_AI_MODEL`，按服务需要设置 `CMS_AI_KEY`。地址是完整的 HTTPS Chat Completions 地址，本地无凭证模型可使用 HTTP 的 127.0.0.1 地址。密钥仅由宿主持有。已有库需先安装 [aiDDL](../examples/cms/ai.go) 的两张内部表和到期索引。新库随示例初始化。
+
+具有应用读取权限的登录账号可以生成结构化对象。表单中点击「AI 填写」，输入提示，检查预览后点击「应用到表单」。只发送提示、可编辑文本字段的名称与标签和输出结构，不自动发送当前表单值。应用只改草稿，保存仍走原集合的权限与校验。生成过程中可停止，停止不撤回已发送到模型的请求内容。事件表保留生成片段和最终结果，当前示例没有自动删除策略。
+
+```graphql
+mutation Generate($prompt: String!, $schema: JSON!) {
+  aiObject(prompt: $prompt, outputSchema: $schema) { runId }
+}
+subscription Generation($id: ID!, $pos: String) {
+  aiEvents(runId: $id, after: $pos, follow: true) { kind body cursor }
+}
+query Replay($id: ID!) {
+  aiEvents(runId: $id) { kind body cursor }
+}
+mutation Cancel($id: ID!) {
+  cancelAiRun(runId: $id) { runId }
+}
+```
+
+例如传入 `{"prompt":"给春游活动取一个标题","schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}}`。取回 runId 后传给 Generation 的 id。只有 result 是通过校验的 JSON 文本。输出仅允许结构中声明的属性，嵌套对象同样受限。可选 maxOutputTokens 默认 2048，示例限制为 256 至 8192。一个账号同时只能执行一个生成任务，宿主最长运行两分钟。刷新或订阅不会重新发起任务。
+
 ## 仅新增表单
 
 只给账号授予文章的新增权限和标题字段时，工作台只展示新增入口。提交后提示成功，不请求主键、列表、详情、计数或记录订阅。没有权限填写必填字段时，集合不显示。账号获得读取权限后，刷新权限即可按可读字段浏览记录。

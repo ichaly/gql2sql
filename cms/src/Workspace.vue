@@ -3,6 +3,7 @@ import { minCardWidth, maxCardWidth, templateLimit, cardIcons, useCards } from '
 import ColumnResize from './ColumnResize.vue'
 import { heights, useColumns } from './useColumns'
 import StockWatch from './StockWatch.vue'
+import AiDraft from './AiDraft.vue'
 import NotificationPreference from './NotificationPreference.vue'
 import { useMentions } from './mentions'
 import { useToast } from '@nuxt/ui/composables'
@@ -22,6 +23,7 @@ import {
   invitations,
   notificationPreference,
   stockWatchEnabled,
+  generationEnabled,
   registration,
   request,
   change,
@@ -2303,6 +2305,12 @@ const menus = computed(() => [
               )
             }}
           </p>
+          <AiDraft
+            v-if="generationEnabled && editable && !revision && !stale && !saving"
+            :key="snapshot[c.key]"
+            :fields="formFields"
+            :creating="creating"
+            @apply="Object.assign(edit, $event)" />
           <div class="contents" :inert="!!revision">
             <template v-for="f in formFields" :key="f.name">
               <FolderPath

@@ -14603,3 +14603,75 @@ test('补货提醒分别审核流程与投递，收件人收到一封邮件后�
     sql("DELETE FROM app_accounts WHERE id='" + id + "'")
   }
 })
+
+test('AI 填写仅发送提示和可编辑字段定义，预览后应用并可停止', async ({ page: p, baseURL }) => {
+  const original = schema
+  const requests: RowForGeneration[] = []
+  type RowForGeneration = {
+    messages: { role: string; content: string }[]
+    response_format: { json_schema: { schema: { required: string[] } } }
+  }
+  const model = createServer(async (req, res) => {
+    let raw = ''
+    for await (const part of req) raw += part
+    requests.push(JSON.parse(raw))
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.flushHeaders()
+    if (requests.length > 1) return
+    const content = JSON.stringify({ title: '山间来信', body: '清晨有雾。' })
+    const data = JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })
+    res.end('data: ' + data + '\n\ndata: [DONE]\n\n')
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  const addr = model.address()
+  if (!addr || typeof addr === 'string') throw Error('model not listening')
+  try {
+    expect(schema.getMutationType()?.getFields().aiObject).toBeUndefined()
+    await withPeer(p, baseURL!, {
+      CMS_AI_ENDPOINT: 'http://127.0.0.1:' + addr.port, CMS_AI_MODEL: 'sample',
+      CMS_AI_KEY: '',
+    }, async (origin) => {
+      const endpoint = origin + '/graphql'
+      schema = buildClientSchema((await graphql(p, env.CMS_EDITOR_TOKEN!, getIntrospectionQuery(), endpoint)).data)
+      await p.goto(origin)
+      await p.getByPlaceholder('访问令牌').fill(env.CMS_EDITOR_TOKEN!)
+      await button(p, '进入工作台').click()
+      await button(p, '新增').click()
+      const title = p.getByLabel('文章标题')
+      await title.fill('本地旧标题')
+      await button(p, 'AI 填写').click()
+      await p.getByLabel('生成提示').fill('写一封信')
+      await button(p, '生成').click()
+      await expect(p.getByText('清晨有雾。', { exact: true })).toBeVisible()
+      await expect(title).toHaveValue('本地旧标题')
+      expect(requests).toHaveLength(1)
+      expect(requests[0].messages).toEqual([{ role: 'user', content: '写一封信' }])
+      expect(requests[0].response_format.json_schema.schema.required.sort()).toEqual(['body', 'title'])
+      expect(JSON.stringify(requests)).not.toContain('本地旧标题')
+      await button(p, '应用到表单').click()
+      await expect(title).toHaveValue('山间来信')
+      await expect(p.getByLabel('正文')).toHaveValue('清晨有雾。')
+      expect(sql("SELECT count(*) FROM app_articles WHERE title='山间来信'")).toBe('0')
+      await button(p, 'AI 填写').click()
+      await p.getByLabel('生成提示').fill('暂停')
+      await button(p, '生成').click()
+      await expect.poll(() => requests.length).toBe(2)
+      await button(p, '停止生成').click()
+      await expect.poll(() => sql("SELECT count(*) FROM __gql2sql_ai_runs WHERE state='cancelled' AND active_key IS NULL")).toBe('1')
+      await p.getByRole('dialog').last().getByRole('button', {name:'取消',exact:true}).click()
+      await expect(title).toHaveValue('山间来信')
+      await p.goto(origin)
+      await button(p, 'English').click()
+      await button(p, 'Create').click()
+      await button(p, 'Fill with AI').click()
+      await expect(p.getByLabel('Prompt', {exact:true})).toBeVisible()
+      await expect(button(p, 'Generate')).toBeDisabled()
+      expect(requests).toHaveLength(2)
+    })
+  } finally {
+    schema = original
+    model.closeAllConnections()
+    model.close()
+  }
+})

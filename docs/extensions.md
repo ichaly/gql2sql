@@ -27,6 +27,17 @@ func enableCollections(cfg *engine.Config) {
 - 自定义扩展通过 `Schema.Table` 取得已编译表。静态字段信息不能证明当前用户有权读取。通过 `Readable` 检查依赖，通过 `Allowed` 检查具体操作。注册 `Schema.Query` 的宿主负责各数据源授权，使用回调传入的 Runner。调用 `Table.Lookup` 时投影必须是宿主提供的可信 SQL，声明所有读取列，用户值一律绑定参数。引擎检查字段、分区和行范围。
 - `Schema.CompareAndSwap` 在一次更新中匹配主键、旧值、主键与状态列的读取范围和动作授权条件。目标文本列不得开放通用写入。成功更新一行才运行事务回调。见[独立任务领取用例](../extension_test.go)。
 
+## 有限任务与事件回放
+
+[extensions/runs](../extensions/runs/store.go) 用数据库唯一约束保证同一账号、同一任务组只保留一个活跃任务。适用于需要顺序回放的有限任务。普通追加表仍用表订阅。宿主负责账号与租户校验，任务表和事件表不向业务用户开放 CRUD。表定义见[示例](../examples/cms/ai.go)。账号和任务组使用规范化的稳定标识，不能用客户端提交的账号替代当前身份。
+
+1. 构建时调用 `store := runs.New(db, dialect, runsTable, eventsTable)`，追加 `store.Events("taskEvents", owner)` 到 Config.Extensions。owner 在每轮读取时重新鉴权。跨实例续读需配置相同的专用 CursorKey。
+2. 在已授权的独立操作中调用 `store.Start(ctx, ownerID, group, publicLabel, ttl)`。任务编号由服务器生成，首个 run 事件只保存公开标签。宿主在租约到期前调用 `store.Work(ctx, id, ttl, work)`，执行上下文应有截止时间。工作函数响应取消，用 emit 依次提交 action 事件，结束前停止发送。
+3. `store.Cancel(ctx, ownerID, id)` 直接取消排队任务，执行中的任务进入停止中。工作实例每隔租期的三分之一续约，间隔最长一秒。工作函数退出后提交终态并释放任务组。回收器定期调用 `store.Sweep(ctx)`，每次最多处理 200 个到期任务。失联任务记为失败，已请求停止的记为取消，不自动重放外部副作用。外部系统自己的写入仍需独立保证幂等。
+4. 事件按修订号递增。result 携带最终结果，failed 和 cancelled 不保存错误正文。action 可含部分输出，宿主需决定哪些内容允许保留。单页一次查询同时获得任务状态与事件。已结束的末页交付后自动关闭，末尾重连先返回空列表再关闭。
+
+[extensions/ai](../extensions/ai/object.go) 是可选的独立 Go 模块。PrepareObject 在预约任务之前编译 Draft 7 对象结构，禁止从文件或网络加载外部引用。根对象与 properties、items、组合分支和定义中的对象统一设置 `additionalProperties: false`，覆盖显式 true。模型请求和最终校验使用相同结构。Run 通过 OpenAI 兼容的 Chat Completions 读取 SSE，用 go-sse 解析，首个非空增量立即提交，后续按 1 KiB 或收到新片段时已过 100 ms 合并。单个提示、结构和输出各限 60 KiB，响应流最多读取 8 MiB。仅正常结束且通过 jsonschema 校验的对象可作为 result。配置和调用见[工作台生成示例](cms.md#ai-填写)。
+
 ## 事件订阅依赖
 
 宿主在启用订阅或载入持久化配置前，可通过 [watch.Validate](../extensions/watch/watch.go) 检查同一作用域内完整的启用列表。下例约定 `watchEvents.watchId` 表示事件的来源，来源编号按字符串精确比较。

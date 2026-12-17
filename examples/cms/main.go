@@ -168,6 +168,16 @@ func main() {
 		log.Fatal(err)
 	}
 	cfg := config(dialect, sec, store)
+	if endpoint := os.Getenv("CMS_AI_ENDPOINT"); endpoint != "" {
+		model := os.Getenv("CMS_AI_MODEL")
+		if os.Getenv("CMS_ADMIN_TOKEN") == "" || model == "" {
+			log.Fatal("启用生成任务需配置管理员令牌和模型")
+		}
+		provider := generation{endpoint: endpoint, key: os.Getenv("CMS_AI_KEY"), model: model}
+		if err := provider.register(context.Background(), &cfg, db, dialect); err != nil {
+			log.Fatal(err)
+		}
+	}
 	stock, err := registerStockWatch(&cfg, db, dialect, sec.notices)
 	if err != nil {
 		log.Fatal(err)
@@ -795,7 +805,7 @@ func seed(db *sql.DB, driver string) error {
 		return err
 	}
 	defer tx.Rollback()
-	ddl := uploadDDL + roleDDL + extensionDDL + flowDDL + `
+	ddl := aiDDL + uploadDDL + roleDDL + extensionDDL + flowDDL + `
 CREATE TABLE app_folders(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(255) NOT NULL CHECK(trim(name)<>''),parent_id INTEGER,UNIQUE(id,tenant_id),FOREIGN KEY(parent_id) REFERENCES app_folders(id),FOREIGN KEY(parent_id,tenant_id) REFERENCES app_folders(id,tenant_id));
 CREATE INDEX folder_parent ON app_folders(tenant_id,parent_id,id);
 CREATE TABLE app_asset_presets(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL CHECK(trim(name)<>''),width SMALLINT NOT NULL CHECK(width BETWEEN 1 AND 1024),height SMALLINT NOT NULL CHECK(height BETWEEN 1 AND 1024),fit VARCHAR(12) NOT NULL DEFAULT 'cover' CHECK(fit IN ('cover','contain','inside','fill')),format VARCHAR(8) NOT NULL DEFAULT 'png' CHECK(format IN ('png','jpeg')),quality SMALLINT NOT NULL DEFAULT 85 CHECK(quality BETWEEN 1 AND 100),UNIQUE(tenant_id,name));

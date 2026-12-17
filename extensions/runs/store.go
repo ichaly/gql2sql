@@ -1,0 +1,175 @@
+// Package runs records finite work and its ordered events. The host owns
+// authorization, task execution and the database schema.
+package runs
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"time"
+
+	"gitee.com/ichaly/gql2sql/catalog"
+)
+
+var ErrInactive = errors.New("run unavailable")
+
+type Store struct {
+	db                                  *sql.DB
+	start, claim, renew, cancel, drop   string
+	appendEvent, finish, expired, sweep string
+	record, read                        string
+}
+
+// New expects a unique (owner_ref,active_key) and never reused run IDs.
+// Terminal runs release the key by setting it to NULL.
+func New(db *sql.DB, d catalog.Dialect, runs, events string) *Store {
+	r, e, b := catalog.TableSQL(d, runs), catalog.TableSQL(d, events), d.Bind
+	update := "UPDATE " + r + " SET "
+	live := " WHERE id=" + b(2) + " AND lease_until>" + b(3)
+	advance := "revision=revision+1"
+	release := update + advance + ",active_key=NULL,lease_until=NULL,state="
+	terminal := release + "CASE WHEN state='stopping' THEN 'cancelled' ELSE "
+	return &Store{db: db,
+		start:       "INSERT INTO " + r + "(id,owner_ref,active_key,lease_until,state,revision) VALUES(" + b(1) + "," + b(2) + "," + b(3) + "," + b(4) + ",'queued',1)",
+		claim:       update + "lease_until=" + b(1) + ",state='running'" + live + " AND state='queued'",
+		renew:       update + "lease_until=" + b(1) + live + " AND state='running'",
+		drop:        release + "'cancelled' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state='queued'",
+		cancel:      update + "state='stopping' WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state='running'",
+		appendEvent: update + advance + " WHERE id=" + b(1) + " AND lease_until>" + b(2) + " AND state='running'",
+		finish:      terminal + b(1) + " END" + live + " AND state IN ('running','stopping')",
+		expired:     "SELECT id FROM " + r + " WHERE lease_until<=" + b(1) + " ORDER BY lease_until,id LIMIT 200",
+		sweep:       terminal + "'failed' END WHERE id=" + b(1) + " AND lease_until<=" + b(2),
+		record:      "INSERT INTO " + e + "(run_id,revision,kind,body) SELECT id,revision,CASE state WHEN 'queued' THEN 'run' WHEN 'running' THEN 'action' ELSE state END,CASE WHEN state IN ('cancelled','failed') THEN '' ELSE " + b(1) + " END FROM " + r + " WHERE id=" + b(2),
+		read:        "SELECT e.revision,e.kind,CASE WHEN e.revision=" + b(1) + " THEN '' ELSE e.body END FROM " + r + " r JOIN " + e + " e ON e.run_id=r.id WHERE r.owner_ref=" + b(2) + " AND r.id=" + b(3) + " AND e.revision>=" + b(4) + " ORDER BY e.revision LIMIT " + b(5),
+	}
+}
+
+func changed(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return ErrInactive
+	}
+	return err
+}
+
+// write serializes revision allocation and event insertion on the run row.
+func (my *Store) write(ctx context.Context, id, body, query string, args ...any) error {
+	tx, err := my.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = changed(tx.ExecContext(ctx, query, args...)); err != nil {
+		return err
+	}
+	if err = changed(tx.ExecContext(ctx, my.record, body, id)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Start reserves one active slot. Work must begin before the lease expires.
+func (my *Store) Start(ctx context.Context, owner, slot, body string, ttl time.Duration) (string, error) {
+	if owner == "" || slot == "" || ttl < time.Second {
+		return "", ErrInactive
+	}
+	id := rand.Text()
+	if err := my.write(ctx, id, body, my.start, id, owner, slot, time.Now().Add(ttl).UnixMilli()); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// Cancel requests cooperative cancellation without releasing a busy slot.
+func (my *Store) Cancel(ctx context.Context, owner, id string) error {
+	if err := my.write(ctx, id, "", my.drop, owner, id); !errors.Is(err, ErrInactive) {
+		return err
+	}
+	return changed(my.db.ExecContext(ctx, my.cancel, owner, id))
+}
+
+// Work claims the task once. The callback must respect cancellation and
+// stop emitting before returning. Failures never persist private error text.
+func (my *Store) Work(ctx context.Context, id string, ttl time.Duration, run func(context.Context, func(string) error) (string, error)) error {
+	if ttl < time.Second || run == nil {
+		return ErrInactive
+	}
+	now := time.Now()
+	if err := changed(my.db.ExecContext(ctx, my.claim, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
+		return err
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(min(ttl/3, time.Second))
+		defer ticker.Stop()
+		for {
+			select {
+			case <-work.Done():
+				done <- nil
+				return
+			case <-ticker.C:
+				now := time.Now()
+				if err := changed(my.db.ExecContext(work, my.renew, now.Add(ttl).UnixMilli(), id, now.UnixMilli())); err != nil {
+					if work.Err() != nil {
+						err = nil
+					}
+					cancel()
+					done <- err
+					return
+				}
+			}
+		}
+	}()
+	body, err := run(work, func(body string) error { return my.write(work, id, body, my.appendEvent, id, time.Now().UnixMilli()) })
+	cancel()
+	monitor := <-done
+	state := "result"
+	if err != nil || monitor != nil || ctx.Err() != nil {
+		state = "failed"
+	}
+	final, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	if end := my.write(final, id, body, my.finish, state, id, time.Now().UnixMilli()); end != nil {
+		return end
+	}
+	return errors.Join(err, monitor, ctx.Err())
+}
+
+// Sweep closes at most 200 expired tasks. Each transition rechecks the lease.
+func (my *Store) Sweep(ctx context.Context) (int, error) {
+	now := time.Now().UnixMilli()
+	rows, err := my.db.QueryContext(ctx, my.expired, now)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		err := my.write(ctx, id, "", my.sweep, id, now)
+		if errors.Is(err, ErrInactive) {
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
