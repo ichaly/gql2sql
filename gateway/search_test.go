@@ -73,6 +73,9 @@ func TestJoinedSearch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if key == "id" {
+					checkGuide(t, h, "Find")
+				}
 				doc := `query Find($term:String!){orders(orderBy:{id:asc}){customer(search:$term){id}}}`
 				if key != "id" {
 					doc = `query Find($term:String!){orders(orderBy:{id:asc}){customer(search:$term,orderBy:{searchRank:desc},limit:1){id searchRank}}}`

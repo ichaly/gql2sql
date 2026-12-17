@@ -122,6 +122,7 @@ func TestWatchActionReview(t *testing.T) {
 		live = hash
 		apply("approve", hash, nil)
 		apply("approve", hash, nil)
+		checkWatchGuide(t, api, "Review", hash)
 		p, err := box.Load(ctx, "A", "orders", "v1")
 		if err != nil {
 			t.Fatal(err)

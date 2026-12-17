@@ -12,3 +12,5 @@ import (
 func checkSpecClient(t *testing.T, e *engine.Engine, docs map[string][]string, ids ...string) {}
 
 func checkOperationGuide(t *testing.T, e *engine.Engine, group string, args ...string) {}
+
+func checkWatchGuide(t *testing.T, e *engine.Engine, args ...string) {}

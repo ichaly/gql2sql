@@ -1,3 +1,4 @@
+import { guide } from './guide.mjs'
 import assert from 'node:assert/strict'
 import { parse, validate, printSchema } from 'graphql'
 import { send, discover, checked } from './client.mjs'
@@ -69,13 +70,37 @@ assert.deepEqual(await run(mixed, filter), {
     customers: [{ id: '10' }],
   },
 })
-const page = `query Purchases($filter:OrdersWhere,$size:Int!){
- customers(orderBy:{id:asc}){
-  id
-  latest:orders(where:$filter,orderBy:{amount:desc},limit:$size){id amount}
-  totals:orders{countRows sumAmount}
- }
-}`
+const [withCustomer, page, orderPage, salesByCustomer] = guide(schema, 'gateway', 4, (name) =>
+  ['OrdersWithCustomer', 'Purchases', 'OrderPage', 'SalesByCustomer'].includes(name),
+).map((doc) => doc.loc.source.body)
+assert.deepEqual(await run(withCustomer, { filter: { name: { eq: 'Alice' } } }), {
+  data: {
+    orders: [
+      { id: '1', customer: { name: 'Alice' } },
+      { id: '2', customer: { name: 'Alice' } },
+      { id: '3', customer: null },
+    ],
+  },
+})
+assert.deepEqual(await run(salesByCustomer), {
+  data: {
+    orders: [
+      { buyer: { name: 'Alice' }, countRows: '2', sumAmount: '11' },
+      { buyer: null, countRows: '1', sumAmount: '8' },
+    ],
+  },
+})
+async function boundary(vars, id) {
+  const result = await run(orderPage, { id: '10', ...vars })
+  const cursor = result.data.customers[0].orders[0].cursor
+  assert.ok(cursor)
+  assert.deepEqual(result, { data: { customers: [{ orders: [{ id, cursor }] }] } })
+  return cursor
+}
+const start = await boundary({}, '2')
+const end = await boundary({ after: start }, '1')
+await boundary({ before: end }, '2')
+assert.deepEqual(await run(orderPage, { id: '10', after: end }), { data: { customers: [{ orders: [] }] } })
 assert.deepEqual(await run(page, { filter: { amount: { gte: 3 } }, size: 1 }), {
   data: {
     customers: [

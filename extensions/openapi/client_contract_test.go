@@ -27,6 +27,9 @@ func TestOpenAPIClient(t *testing.T) {
 			status                    int
 		}{
 			{"GET", "/labels/a%2Fb?max_items=3", "", "", 200},
+			{"GET", "/audit?actor_id=u-7", "", "", 200},
+			{"GET", "/alerts", "", "", 200},
+			{"GET", "/items", "", "", 200},
 			{"POST", "/widgets?dry_run=false", json, `{"enabled":false,"extra_items":[{"note_text":null,"sort_key":0},{}],"name":"A"}`, 201},
 			{"PUT", path, json, `{"name":"A"}`, 200},
 			{"PATCH", path, "application/merge-patch+json", `{"name":"A"}`, 202},
@@ -46,15 +49,24 @@ func TestOpenAPIClient(t *testing.T) {
 			if err != nil || r.Method != want.method || r.URL.RequestURI() != want.path || r.Header.Get("Content-Type") != want.media || string(body) != want.body {
 				t.Error(i, r.Method, r.URL.RequestURI(), r.Header.Get("Content-Type"), string(body), err)
 			}
-			if i > 0 {
+			if r.Method != "GET" {
 				ids <- r.Header.Get("X-Request-ID")
 			}
 			w.Header().Set("Content-Type", json)
 			w.WriteHeader(want.status)
-			if i == 0 {
+			switch r.URL.Path {
+			case "/labels/a/b":
 				io.WriteString(w, `[{"full_name":"B"},{"full_name":"A","display":false}]`)
-			} else if want.status != 204 {
-				io.WriteString(w, `{"id":"a/b","name":"A"}`)
+			case "/audit":
+				io.WriteString(w, `{"data":[{"id":"1","action":"edit"}]}`)
+			case "/alerts":
+				io.WriteString(w, `[{"id":"a","severity":"high","warning_count":5},{"id":"b","severity":"low","warning_count":8},{"id":"c","severity":"high","warning_count":7},{"id":"d","severity":"high","warning_count":4}]`)
+			case "/items":
+				io.WriteString(w, `[{"id":"b","rank":2,"title":null},{"id":"a","rank":1,"title":""},{"id":"c","rank":3,"title":"C"}]`)
+			default:
+				if want.status != 204 {
+					io.WriteString(w, `{"id":"a/b","name":"A"}`)
+				}
 			}
 		}))
 		defer srv.Close()
@@ -67,6 +79,13 @@ func TestOpenAPIClient(t *testing.T) {
 				}
 				return nil, nil
 			}}
+		guide := read
+		guide.Document = []byte(guideSpec)
+		guide.Queries = map[string]openapi.Query{
+			"listAuditLogs": {Name: "auditLogs", Envelope: "data"},
+			"alerts":        {Name: "alerts"},
+			"items":         {Name: "gjManagedItem", CursorKey: "id", Counts: true},
+		}
 		write := read
 		write.Document = []byte(widgetSpec)
 		write.Queries = nil
@@ -86,7 +105,7 @@ func TestOpenAPIClient(t *testing.T) {
 		mux := http.NewServeMux()
 		for _, route := range []string{"/off", "/graphql", "/read"} {
 			if route != "/off" {
-				cfg.Extensions = []engine.Extension{read.Register, project.Register, write.Register}
+				cfg.Extensions = []engine.Extension{read.Register, guide.Register, project.Register, write.Register}
 			}
 			cfg.ReadOnly = route == "/read"
 			api, err := engine.New(t.Context(), db, d, cfg)
@@ -110,3 +129,52 @@ func TestOpenAPIClient(t *testing.T) {
 		}
 	})
 }
+
+const guideSpec = `openapi: 3.0.3
+info: {title: Guide, version: "1"}
+paths:
+  /audit:
+    get:
+      operationId: listAuditLogs
+      parameters: [{name: actor_id, in: query, required: true, schema: {type: string}}]
+      responses:
+        '200':
+          description: Audit
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties: {id: {type: string}, action: {type: string}}
+  /alerts:
+    get:
+      operationId: alerts
+      responses:
+        '200':
+          description: Alerts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties: {id: {type: string}, severity: {type: string}, warning_count: {type: integer}}
+  /items:
+    get:
+      operationId: items
+      responses:
+        '200':
+          description: Items
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, rank]
+                  properties: {id: {type: string}, rank: {type: integer}, title: {type: string, nullable: true}}
+`

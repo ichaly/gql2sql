@@ -111,6 +111,7 @@ func TestWatchFlowReview(t *testing.T) {
 		if check(vars("approve"), live, nil, nil, 4) != saved {
 			t.Fatal("changed preview")
 		}
+		checkWatchGuide(t, api, "ReviewFlow", saved)
 		blocked("v1")
 		const rollback = `mutation{a:reviewFlow(keys:["orders"],decision:reject,expectedFlowHash:"flow1"){id} b:reviewFlow(keys:["orders"],decision:approve,expectedFlowHash:"stale"){id}}`
 		if r := api.Execute(ctx, rollback, "", nil); len(r.Errors) != 1 || r.Errors[0].Message != bad {

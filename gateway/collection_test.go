@@ -68,6 +68,7 @@ func TestJoinedCollection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkGuide(t, h, "PeakMonth")
 			gotOffline := request(t, h, "offline", `{healthy:customers(id:10){name} broken:customers(orderBy:{id:asc}){history:orders{id}}}`, nil)
 			if !strings.Contains(gotOffline, `"healthy":[{"name":"Alice"}]`) || !strings.Contains(gotOffline, `"broken":null`) || strings.Count(gotOffline, `"code":"SERVICE_UNAVAILABLE"`) != 3 {
 				t.Fatal(gotOffline)

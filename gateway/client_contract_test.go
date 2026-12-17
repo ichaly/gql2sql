@@ -47,7 +47,7 @@ func TestGatewayClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer crm.Retire()
-			cfg := engine.Config{Policy: policy, Refresh: time.Second, DefaultLimit: 13, Resources: []engine.Resource{{Table: "orders", Tenant: "tenant", Fields: []string{"id", "customer_id", "amount", "status"}, Writable: []string{"amount"}, References: map[string]string{"customer": "customer_id"}, Sums: []string{"amount"}, Groups: []string{"amount"}}}}
+			cfg := engine.Config{Policy: policy, Refresh: time.Second, DefaultLimit: 13, Resources: []engine.Resource{{Table: "orders", Tenant: "tenant", Fields: []string{"id", "customer_id", "amount", "status"}, Writable: []string{"amount"}, References: map[string]string{"customer": "customer_id"}, Sums: []string{"amount"}, Groups: []string{"amount", "customer_id"}}}}
 			sales, err := engine.New(t.Context(), db, source.d, cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -101,4 +101,13 @@ func TestGatewayClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkGuide(t *testing.T, h http.Handler, name string) bool {
+	t.Helper()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), subject{}, "staff")))
+	})
+	testclient.Run(t, handler, "../cms/tests/gateway-guide.mjs", name)
+	return true
 }

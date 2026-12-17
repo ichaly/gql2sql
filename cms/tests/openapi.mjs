@@ -72,6 +72,40 @@ const streamClient = createClient({
   headers: { 'X-Tenant': 'A' },
   retryAttempts: 0,
 })
+const [audit, alerts, totals, tail, users] = guide(schema, 'extensions', 5, (name) =>
+  ['auditLogs', 'FilterAlerts', 'Totals', 'Tail', 'users'].includes(name),
+).map((doc) => doc.loc.source.body)
+assert.deepEqual(await execute(read, users, {}, 'A', '/read'), {
+  users: [{ id: process.argv[3], live: null }],
+})
+assert.deepEqual(await execute(schema, audit), { auditLogs: [{ entry: '1', id: '1', what: 'edit' }] })
+assert.deepEqual(await execute(schema, alerts, { severity: 'high', minimum: 4 }), {
+  alerts: [{ id: 'a', severity: 'high', warningCount: 5 }],
+})
+assert.deepEqual(await execute(schema, totals), {
+  gjManagedItem: [{ countRows: '2', countId: '2', countTitle: '2' }],
+})
+const firstItem = await execute(schema, '{gjManagedItem(limit:1,orderBy:{rank:asc}){id cursor}}')
+const last = firstItem.gjManagedItem[0].cursor
+assert.ok(last)
+assert.deepEqual(firstItem, { gjManagedItem: [{ id: 'a', cursor: last }] })
+checked(schema, tail, { last })
+const items = streamClient.iterate({ query: tail, variables: { last } })
+try {
+  const seen = new Set([last])
+  for (const [id, rank] of [
+    ['b', 2],
+    ['c', 3],
+  ]) {
+    const { value } = await items.next()
+    const cursor = value.data.gjManagedItem[0].cursor
+    assert.ok(cursor && !seen.has(cursor))
+    seen.add(cursor)
+    assert.deepEqual(value, { data: { gjManagedItem: [{ id, rank, cursor }] } })
+  }
+} finally {
+  await items.return()
+}
 const doc = `subscription{labels(${base},follow:true){fullName}}`
 checked(schema, doc)
 const stream = streamClient.iterate({ query: doc })

@@ -40,6 +40,7 @@ func TestWatchHistory(t *testing.T) {
  ('approval','A','orders',302,1,'approval_required',NULL,'','{}',FALSE)`)
 		api := setup(t, db, d, &engine.Config{Policy: policy, Refresh: 20 * time.Millisecond, DefaultLimit: 5, Resources: []engine.Resource{{Table: "watch_events", Tenant: "owner_ref", Groups: []string{"watch_id"}, Fields: []string{"id", "watch_id", "delivery_status", "created_at", "revision"}}}})
 		type row = map[string]any
+		checkWatchGuide(t, api, "Watch")
 		counter := &counting{Runner: db}
 		latest := success(t, api.ExecuteOn(ctx, counter, `{watchEvents(where:{createdAt:{gte:"200"},deliveryStatus:{in:["delivered","suppressed"]}},distinct:[watchId],orderBy:[{createdAt:desc},{revision:desc}]){id watchId}}`, "", nil))
 		if counter.queries.Load() != 1 || !reflect.DeepEqual(latest, row{"watchEvents": []any{row{"id": "evt_209", "watchId": "orders"}, row{"id": "boundary", "watchId": "news"}}}) {

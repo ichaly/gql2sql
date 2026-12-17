@@ -65,6 +65,7 @@ func TestMultiDBDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkGuide(t, h, "Dashboard")
 	// Pin one connection from every single-connection pool simultaneously.
 	t.Run("pools", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

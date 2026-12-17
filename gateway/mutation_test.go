@@ -113,6 +113,20 @@ func TestServiceMutations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if checkGuide(t, h, "ResolveAndNote") {
+				for db, statements := range map[*sql.DB][2]string{
+					tickets: {"SELECT COUNT(*) FROM tickets WHERE id=1 AND status='resolved'", "UPDATE tickets SET status='open' WHERE id=1"},
+					notes:   {"SELECT COUNT(*) FROM notes WHERE id=2 AND body='sorted out'", "DELETE FROM notes WHERE id=2"},
+				} {
+					var n int
+					if err := db.QueryRow(statements[0]).Scan(&n); err != nil || n != 1 {
+						t.Fatal(n, err)
+					}
+					if _, err := db.Exec(statements[1]); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			for _, doc := range []string{
 				`mutation{tickets(id:1,update:{status:"closed"}){id} ...Review} fragment Review on Mutation{ok:confirmNote}`,
 				`mutation{confirmNote ... on Mutation{tickets(id:1,update:{status:"closed"}){id}}}`,

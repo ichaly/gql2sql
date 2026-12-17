@@ -44,6 +44,7 @@ func TestWatchSnooze(t *testing.T) {
 				})
 			}},
 		})
+		checkWatchGuide(t, api, "Snooze")
 		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), identity{}, "A"))
 		defer cancel()
 		sub, err := api.Subscribe(ctx, `subscription{watchEvents(where:{seen:{eq:false}}){countRows}}`, "", nil)

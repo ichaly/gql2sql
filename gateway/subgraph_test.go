@@ -86,6 +86,7 @@ func TestSubgraph(t *testing.T) {
 			}
 			cfg.Extensions = []engine.Extension{sub.Register}
 			api := build()
+			checkGuide(t, api, "Discover")
 			runner := &entityRunner{DB: db}
 			type obj = map[string]any
 			var sdl string
