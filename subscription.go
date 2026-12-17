@@ -15,8 +15,8 @@ import (
 // streamPosition belongs to one subscription worker. A successful nonempty
 // page advances even when its visible fields equal the preceding page.
 type streamPosition struct {
-	after    string
-	advanced bool
+	after          string
+	advanced, done bool
 }
 
 func liveField(root *gql.Field, follow bool) *gql.Field {
@@ -52,14 +52,25 @@ func (my *streamPosition) advance(token string) {
 	my.advanced = true
 }
 
-// CursorQuery publishes a paged extension list and, when refresh is enabled,
-// a subscription. The resolver returns []any and must authorize every page.
-// token encodes the last row under the current ordering and visibility scope.
-func (my *Schema) CursorQuery(name string, field gql.Field, run func(gql.ResolveParams, Runner) (any, error), token func(any) (string, error)) error {
-	if _, ok := field.Type.(*gql.List); !ok || token == nil || field.Args["after"] == nil || field.Args["limit"] == nil || field.Args["follow"] != nil {
+// CursorPage is one authorized page. For follow subscriptions Cursor must
+// identify the last returned row. Done marks a permanent end, even when
+// resuming after the last row. An idle source leaves Done false.
+type CursorPage struct {
+	Rows   []any
+	Cursor string
+	Done   bool
+}
+
+// CursorQuery publishes a paged extension list. The resolver must authorize
+// every page and respect after and limit, including on reconnect.
+func (my *Schema) CursorQuery(name string, field gql.Field, run func(gql.ResolveParams, Runner) (CursorPage, error)) error {
+	if _, ok := field.Type.(*gql.List); !ok || run == nil || field.Args["after"] == nil || field.Args["limit"] == nil || field.Args["follow"] != nil {
 		return errors.New("invalid cursor query")
 	}
-	if err := my.Query(name, field, run); err != nil {
+	if err := my.Query(name, field, func(p gql.ResolveParams, r Runner) (any, error) {
+		page, err := run(p, r)
+		return page.Rows, err
+	}); err != nil {
 		return err
 	}
 	e := my.engine
@@ -73,25 +84,21 @@ func (my *Schema) CursorQuery(name string, field gql.Field, run func(gql.Resolve
 		if err != nil {
 			return nil, err
 		}
-		value, err := root.Resolve(p)
-		if err != nil || pos == nil {
-			return value, err
+		if pos == nil {
+			return root.Resolve(p)
 		}
-		rows, ok := value.([]any)
-		if !ok {
-			return nil, errors.New("expected cursor rows")
+		page, err := run(p, executionFrom(p.Context).runner)
+		if err != nil {
+			return nil, e.failed(p.Context, err)
 		}
-		if len(rows) > 0 {
-			next, err := token(rows[len(rows)-1])
-			if err != nil {
-				return nil, e.failed(p.Context, err)
-			}
-			if next == "" || next == pos.after {
+		if len(page.Rows) > 0 {
+			if page.Cursor == "" || page.Cursor == p.Args["after"] {
 				return nil, errors.New("cursor did not advance")
 			}
-			pos.advance(next)
+			pos.advance(page.Cursor)
 		}
-		return rows, nil
+		pos.done = page.Done
+		return page.Rows, nil
 	}
 	my.subscriptions[name] = live
 	return nil
@@ -240,7 +247,7 @@ func (my *PreparedSubscription) Start(ctx context.Context) (<-chan *gql.Result, 
 					return
 				}
 			}
-			if len(result.Errors) > 0 {
+			if pos.done || len(result.Errors) > 0 {
 				return
 			}
 			select {

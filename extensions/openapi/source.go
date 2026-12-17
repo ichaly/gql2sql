@@ -380,7 +380,17 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 		delete(field.Args, name)
 	}
 	if my.cursors != nil {
-		return schema.CursorQuery(my.query.Name, field, my.resolve, func(row any) (string, error) { return row.(*cursorRow).token() })
+		return schema.CursorQuery(my.query.Name, field, func(p gql.ResolveParams, r engine.Runner) (engine.CursorPage, error) {
+			value, err := my.resolve(p, r)
+			if err != nil {
+				return engine.CursorPage{}, err
+			}
+			page := engine.CursorPage{Rows: value.([]any)}
+			if p.Args["follow"] == true && len(page.Rows) > 0 {
+				page.Cursor, err = page.Rows[len(page.Rows)-1].(*cursorRow).token()
+			}
+			return page, err
+		})
 	}
 	return schema.Query(my.query.Name, field, my.resolve)
 }

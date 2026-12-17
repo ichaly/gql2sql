@@ -34,6 +34,12 @@ subscription Tail($last: ID!) { products(follow: true, after: $last, limit: 1) {
 - 执行检查　每轮重新授权，按排序从上次末行继续，每轮至多一页。首帧可为空，之后无新行不推送。连续两页字段值相同也逐页交付。要求正页长，不支持非零偏移和分组。适用于按稳定键追加的记录，已越过位置的修改、迟提交的较小键以及轮询前已删除的行可能遗漏。省略 follow 时仍为快照。明细窗口按本轮完整可见范围计算，累计量跨页延续。已交付的相邻值或名次发生变化时，追加模式不回发旧行。
 - 原文与断言　[Example_subscriptionWithCursor](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/subs_test.go#L95)
 
+### 有限事件流
+
+[上游线程](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/threads_test.go#L119-L140)在一次 POST 中启动任务并检查 run、action、result、complete 四种 SSE 事件。项目将启动留在突变，订阅只读取事件。复用 GraphQL SSE 的 next 和 complete，避免刷新和断线重连重复执行写操作。
+
+[独立事件源](../../finite_cursor_test.go)逐字节核对四个列表帧 run、action、action、result 和一次 complete。未选择游标也交付两个相同动作。每页读取一次，末页后关闭。末尾重连先返回空列表再关闭。第二页撤权只发通用错误后关闭，首轮原样返回请求游标时报错。此例只验证读取协议。任务启动、持久化、跨实例互斥和取消仍需宿主验收。
+
 ### 持久化订阅位置
 
 [恢复专项](../../cursor_test.go)对照 GraphJin 的[检查点与事件分页](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/watches_test.go#L655-L815)。上游从单独的游标根字段取得位置，服务保存变量和事件。这里从已处理列表的末行读取 `cursor`，宿主将筛选变量和位置一起保存。恢复时复用相同的游标密钥、查询范围和排序，重新鉴权。首次传入 `pos: null`。

@@ -467,7 +467,7 @@ subscription Tail($last: String) {
 
 示例以返回 id、rank 的完整数组为数据源。要求正页长，不能同时指定 before 或 offset。未选择 cursor 仍会推进，断线续读需保留最后一行的 cursor。排序或可见范围变化后旧位置失效。每轮重新授权，缓存未命中时获取整个响应后再分页。轮询间隔应考虑来源容量与数组大小，不适合无界列表。
 
-其他扩展用 Schema.CursorQuery 注册有序列表。解析器按 after 和 limit 提供一页并校验可见范围，回调返回末行游标。引擎统一负责单根校验、轮询、取消和位置推进。[三库对照](spec/16-subscription.md#系统订阅与身份隔离)覆盖外部来源和 SQL。
+其他扩展用 Schema.CursorQuery 注册有序列表。解析器每页重新校验可见范围，按 after 和 limit 返回 `CursorPage`。Rows 是本页列表。开启 follow 时，非空页的 Cursor 必须指向末行且与请求位置不同。仅当来源确定已永久结束时才设置 Done，包括从末行之后重连。暂时无数据时返回空列表且保持 Done 为 false。普通查询和快照订阅只使用 Rows。引擎统一负责单根校验、轮询、取消和位置推进。[三库对照](spec/16-subscription.md#系统订阅与身份隔离)覆盖外部来源和 SQL。
 
 ### 将 GET 操作挂到父记录
 
