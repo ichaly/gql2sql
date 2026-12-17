@@ -300,7 +300,7 @@ func benchmarkSales(b *testing.B, doc string) {
 	exec(b, db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO sales SELECT i,'A',i,2 FROM n")
 	e := setup(b, db, sqlite.Dialect{}, &engine.Config{Policy: policy})
 	ctx := context.WithValue(b.Context(), identity{}, "A")
-	rows := success(b, e.Execute(ctx, doc, "", nil))["sales"].([]any)
+	rows, queries := benchmarkRead(b, ctx, e, db, doc, "sales")
 	if strings.Contains(doc, "sumQty") {
 		checkWindowSQL(b, db, rows, "cost sumQty countRows", "SELECT cost,sum(qty),count(*) FROM sales WHERE tenant_id='A' GROUP BY cost")
 	}
@@ -308,6 +308,7 @@ func benchmarkSales(b *testing.B, doc string) {
 	for b.Loop() {
 		success(b, e.Execute(ctx, doc, "", nil))
 	}
+	b.ReportMetric(float64(queries), "SQL/op")
 }
 
 func BenchmarkAggregateExpression(b *testing.B) {

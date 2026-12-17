@@ -48,6 +48,9 @@ func TestSpecification(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range block.FindAllStringSubmatch(string(data), -1) {
+			if docs[m[1]] != nil {
+				t.Fatalf("duplicate case %s", m[1])
+			}
 			docs[m[1]] = m
 		}
 	}
@@ -158,6 +161,7 @@ func TestSpecification(t *testing.T) {
 				}},
 			}, Arrays: map[string]engine.Array{"tags": {Type: gql.String}, "scores": {Type: gql.Int}}, JSONKeys: map[string]map[string]engine.JSONKey{"doc": {"rank": {Type: gql.Int, Aggregate: true}, "title": {Type: gql.String}}}}}}}
 		e := setup(t, db, d, &cfg)
+		checkSpecClient(t, e, docs)
 		read := func(t *testing.T, id string) (string, map[string]any) {
 			t.Helper()
 			m := docs[id]
@@ -289,6 +293,7 @@ func TestSpecification(t *testing.T) {
 				return "same", nil
 			}
 			f := setup(t, db, d, &config)
+			checkSpecClient(t, f, docs, "X03")
 			success(t, f.Execute(ctx, doc, "", vars))
 			if revisions.Load() != 0 {
 				t.Fatal("table function used a single-table revision")
@@ -441,6 +446,7 @@ func TestSpecification(t *testing.T) {
 				},
 			}}, nil)}
 			cms := setup(t, db, d, &config)
+			checkSpecClient(t, cms, docs, "C01", "C03")
 			ctx := context.WithValue(t.Context(), identity{}, "A")
 			editor := context.WithValue(ctx, role{}, "editor")
 			publisher := context.WithValue(ctx, role{}, "publisher")
@@ -524,6 +530,7 @@ func TestSpecification(t *testing.T) {
 			}
 			disc.Overrides[2].PartitionKey = "id"
 			guarded := setup(t, db, d, &config)
+			checkSpecClient(t, guarded, docs, "H05")
 			ctx := context.WithValue(t.Context(), identity{}, "A")
 			check := func(user context.Context, doc, want string) {
 				t.Helper()
@@ -632,6 +639,7 @@ func TestSpecification(t *testing.T) {
 			reject()
 			disc.Exclude = cfg.Discovery.Exclude
 			geo := setup(t, db, d, &config)
+			checkSpecClient(t, geo, docs, "G01")
 			check := func(user context.Context, q, want string) {
 				t.Helper()
 				c := &counting{Runner: db}
@@ -713,6 +721,7 @@ func TestSpecification(t *testing.T) {
 			}
 			disc.Overrides[2].Search = engine.Search{Columns: []string{"description"}, Config: "english"}
 			search := setup(t, db, d, &config)
+			checkSpecClient(t, search, docs, "S01")
 			check := func(q, want string) {
 				t.Helper()
 				vars["q"] = q
@@ -1010,6 +1019,7 @@ func TestSpecification(t *testing.T) {
 			disc.Overrides = slices.Clone(disc.Overrides)
 			disc.Overrides[2].Arrays = map[string]engine.Array{"scores": {Type: gql.Int, Table: "labels"}, "tags": {Type: gql.String}}
 			linked := setup(t, db, d, &config)
+			checkSpecClient(t, linked, docs, "B03")
 			tx, err := db.Begin()
 			if err != nil {
 				t.Fatal(err)

@@ -5,6 +5,7 @@ package gql2sql_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
@@ -92,4 +93,35 @@ func runClient[T http.Handler](t *testing.T, endpoints map[string]T, name string
 		e.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identity{}, tenant)))
 	})
 	testclient.Run(t, handler, "cms/tests/"+name+".mjs", args...)
+}
+
+// Verify the exact Markdown operations and variables used by TestSpecification.
+// Optional capabilities are checked only on the engine that publishes them.
+func checkSpecClient(t *testing.T, e *engine.Engine, docs map[string][]string, ids ...string) {
+	t.Helper()
+	if len(ids) == 0 {
+		for id := range docs {
+			switch id {
+			case "X03", "C01", "C03", "H05", "G01", "S01", "B03":
+				continue
+			}
+			ids = append(ids, id)
+		}
+		if len(ids) != 65 {
+			t.Fatal("unexpected default case count", len(ids))
+		}
+	}
+	cases := map[string][2]string{}
+	for _, id := range ids {
+		m := docs[id]
+		if m == nil {
+			t.Fatal("missing case", id)
+		}
+		cases[id] = [2]string{m[2], m[3]}
+	}
+	data, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testclient.Run(t, e, "cms/tests/spec.mjs", string(data))
 }

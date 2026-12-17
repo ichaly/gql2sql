@@ -291,7 +291,7 @@ func benchmarkProducts(b *testing.B, cfg *engine.Config, doc string) {
 	}
 	e := setup(b, db, sqlite.Dialect{}, cfg)
 	ctx := context.WithValue(b.Context(), identity{}, "A")
-	page := success(b, e.Execute(ctx, doc, "", nil))["products"].([]any)
+	page, queries := benchmarkRead(b, ctx, e, db, doc, "products")
 	if doc == listPage {
 		checkProductPage(b, db, page, "SELECT id,name FROM products WHERE tenant='A' ORDER BY id LIMIT 50")
 	}
@@ -300,6 +300,7 @@ func benchmarkProducts(b *testing.B, cfg *engine.Config, doc string) {
 	for b.Loop() {
 		success(b, e.Execute(ctx, doc, "", nil))
 	}
+	b.ReportMetric(float64(queries), "SQL/op")
 }
 
 func BenchmarkColumnListOrder(b *testing.B) {

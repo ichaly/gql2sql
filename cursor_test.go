@@ -294,6 +294,7 @@ func BenchmarkNestedCursor(b *testing.B) {
 			if int(c.queries.Load()) != b.N {
 				b.Fatalf("%d statements for %d pages", c.queries.Load(), b.N)
 			}
+			b.ReportMetric(float64(c.queries.Load())/float64(b.N), "SQL/op")
 		})
 	}
 }

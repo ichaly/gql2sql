@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -35,6 +36,19 @@ func benchmarkDatabases(b *testing.B, run func(*testing.B, *sql.DB, catalog.Dial
 			run(b, db, test.d)
 		})
 	}
+}
+
+// Probe the same document outside the timed loop. Keep the normal pooled
+// Execute path for timing and verify it returns the same page as ExecuteOn.
+func benchmarkRead(b *testing.B, ctx context.Context, e *engine.Engine, db *sql.DB, doc, root string) ([]any, int32) {
+	b.Helper()
+	rows := success(b, e.Execute(ctx, doc, "", nil))[root].([]any)
+	c := &counting{Runner: db}
+	got := success(b, e.ExecuteOn(ctx, c, doc, "", nil))[root]
+	if !reflect.DeepEqual(rows, got) || c.queries.Load() != 1 || c.execs.Load() != 0 {
+		b.Fatalf("%s: %d queries, %d writes, pooled %v, counted %v", doc, c.queries.Load(), c.execs.Load(), rows, got)
+	}
+	return rows, c.queries.Load()
 }
 
 // The index and data distribution are fixed so benchstat runs are comparable.
@@ -71,7 +85,7 @@ func BenchmarkConcurrentPage(b *testing.B) {
 		db.SetMaxOpenConns(8)
 		ctx := context.WithValue(b.Context(), identity{}, "tenant1")
 		const doc = "{products(limit:50){id name}}"
-		page := success(b, e.Execute(ctx, doc, "", nil))["products"].([]any)
+		page, queries := benchmarkRead(b, ctx, e, db, doc, "products")
 		checkProductPage(b, db, page, "SELECT id,name FROM bench_products WHERE tenant='tenant1' ORDER BY id LIMIT 50")
 		b.ReportAllocs()
 		b.ResetTimer()
@@ -84,6 +98,9 @@ func BenchmarkConcurrentPage(b *testing.B) {
 				}
 			}
 		})
+		b.StopTimer()
+		b.ReportMetric(float64(queries), "SQL/op")
+		b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "pages/s")
 	})
 }
 

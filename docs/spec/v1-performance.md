@@ -1,5 +1,7 @@
 # v1.0 性能对照
 
+最新一轮见[当前引擎与冻结基线](#schema-recheck)。
+
 2026-12-17，基线 `8b38d5f`，候选 `1418cdc`。同一版本测试代码、同一工具链。两个提交之间只有 table_query.go 的 Go 生产逻辑不同，以 Go overlay 替换这一个文件。基准未并行运行构建、竞态或浏览器任务。
 
 ## 结论与边界
@@ -124,3 +126,72 @@ done
 | 4 | 1635962 / 857687 / 9477 | 1348732 / 861354 / 9482 | 1409141 / 866412 / 9580 | 1438825 / 868156 / 9582 |
 | 5 | 1558725 / 857849 / 9479 | 1431666 / 859847 / 9481 | 1465759 / 865154 / 9578 | 1389822 / 866391 / 9578 |
 | 6 | 1323859 / 863870 / 9486 | 1332714 / 862829 / 9482 | 1370797 / 869785 / 9586 | 1357163 / 868335 / 9583 |
+
+## 当前引擎与冻结基线 {#schema-recheck}
+
+2026-12-18，A 为 `8b38d5f`，B 为 `a06d062` 加本批测试计数。两版采用相同夹具，候选已包含权限、订阅、自省和枚举修复。Apple M1 Max，Go 1.27.4 darwin/arm64，10 个逻辑处理器，SQLite 3.54.1，PostgreSQL 18.4，MySQL 8.4.2，默认构建标签。运行期间没有并行构建或其他测试。
+
+[逐轮样本](../assets/v1-bench.tsv)含预热与复测。每组先 AB 预热 100ms，接着 BA、AB 交替六轮，每个子场景每版每轮至少 1 秒。表内为 A → B 各列中位数，耗时变化取六对比值的中位数。组间不混算。并发每页 50 行。
+
+列表、两种分组及三库并发分页在计时前使用相同文档，比较连接池 Execute 和计数器 ExecuteOn 的完整结果，再独立执行手写 SQL。预检均为 1 查 0 写。计时循环仍用 Execute，不插入计数器。三类关联每次 1 查，三档批写每次 3 查 3 写，均在循环内计数。变量处理不访问数据库。双租户订阅核对首帧、取消和连接归还，未在驱动逐条计数。样本中的短横线表示未采集该指标。历史[资源诊断](#sql-与资源诊断)与本轮分开记录。
+
+### 复现方式
+
+在包含本批基准测试的工作树中执行。两组分别按 scripts/test.sh 建立新的临时数据库并设置两项连接环境变量。首次编译基线时发现旧版 checkWindowSQL 只接收 testing.T，需同时复制 window_test.go 以共用 testing.TB 断言。只替换测试文件。
+
+```sh
+set -eu
+mkdir -p out
+base=$(mktemp -d "$PWD/out/base.XXXXXX")
+git archive 8b38d5f | tar -x -C "$base"
+cp aggregate_test.go cursor_test.go engine_test.go performance_test.go \
+  operation_test.go write_relation_test.go window_test.go "$base/"
+(cd "$base" && go test -c -o ../a.test .)
+go test -c -o out/b.test .
+pattern='^Benchmark(List|Grouping|NestedCursor|NestedRelated|ConcurrentPage|SharedSubscription|SubscriptionVariables)$'
+# 第二组使用 ^Benchmark(ConcurrentPage|SharedSubscription|SubscriptionVariables)$
+duration=100ms
+for order in "a b" "b a" "a b" "b a" "a b" "b a" "a b"; do
+  for v in $order; do
+    "out/$v.test" -test.run '^$' -test.bench "$pattern" -test.benchmem -test.benchtime "$duration" -test.count 1
+  done
+  duration=1s
+done
+```
+
+### 六类负载
+
+| 子场景 | ns/op | 配对变化 | B/op | 分配次数/op | 页/秒 |
+|---|---:|---:|---:|---:|---:|
+| ConcurrentPage/mysql | 247619.5 → 250699 | +2.53% | 61353 → 61342.5 | 967 → 966 | 4038.5 → 3989 |
+| ConcurrentPage/pgx | 163175.5 → 164132 | +0.93% | 62645.5 → 62572 | 876.5 → 875 | 6128.5 → 6093.5 |
+| ConcurrentPage/sqlite3 | 66850.5 → 66616 | -0.86% | 60003 → 59967.5 | 879 → 878 | 14959 → 15012 |
+| Grouping/Explicit | 157384.5 → 157147 | +0.26% | 12465 → 12437 | 207 → 206 | — |
+| Grouping/Inferred | 156478.5 → 158494 | +1.28% | 12406.5 → 12383.5 | 203 → 202 | — |
+| List | 95177 → 95795 | +1.12% | 59110.5 → 59088.5 | 823 → 822 | — |
+| NestedCursor/Cursor | 454024 → 455537.5 | -0.47% | 302058 → 296653 | 3917 → 3707 | — |
+| NestedCursor/Key | 447622 → 446593 | -0.37% | 298554 → 293131 | 3877 → 3667 | — |
+| NestedCursor/Previous | 456511 → 452753 | -1.64% | 302079 → 296685 | 3917 → 3707 | — |
+| NestedRelated/1 | 80376 → 81293 | +1.95% | 23891 → 23891 | 448 → 448 | — |
+| NestedRelated/200 | 536896.5 → 541515.5 | +1.11% | 135694 → 135689 | 1022 → 1021 | — |
+| NestedRelated/50 | 201645.5 → 204364.5 | +2.15% | 50733.5 → 50733.5 | 566 → 566 | — |
+| SharedSubscription/mysql | 980519 → 977664.5 | +0.34% | 27931 → 27886.5 | 442 → 440 | — |
+| SharedSubscription/pgx | 516554 → 515839.5 | -0.36% | 28344 → 28301 | 441 → 439 | — |
+| SharedSubscription/sqlite3 | 63224 → 63361.5 | +0.34% | 27775.5 → 27724.5 | 438 → 436 | — |
+| SubscriptionVariables/cursor | 131.4 → 133.35 | +1.78% | 336 → 336 | 2 → 2 | — |
+| SubscriptionVariables/filter | 2602.5 → 2597 | 0.00% | 2422 → 2422 | 39 → 39 | — |
+
+### 波动复测
+
+首组 17 项配对中位数中最大增幅为 MySQL 并发分页 2.53%。第 4 轮三库并发分页均出现超过 10% 的单轮上浮，订阅及变量处理也有单轮波动。更换临时库并按同样的方法重跑并发与订阅 8 项，最大增幅为 PostgreSQL 并发分页 3.24%。两组均未达到 5% 的稳定退化阈值。三种关联读取均减少 210 次分配。固定负载的结果不代表任意生产请求的延迟上界。
+
+| 子场景 | ns/op | 配对变化 | B/op | 分配次数/op | 页/秒 |
+|---|---:|---:|---:|---:|---:|
+| ConcurrentPage/mysql | 249910 → 255302.5 | +1.26% | 61360 → 61343.5 | 967 → 966 | 4001.5 → 3917 |
+| ConcurrentPage/pgx | 161656 → 167451.5 | +3.24% | 62578.5 → 62585.5 | 876.5 → 875.5 | 6186.5 → 5972.5 |
+| ConcurrentPage/sqlite3 | 68181.5 → 68450 | -0.01% | 60000.5 → 59966 | 879 → 878 | 14666.5 → 14609.5 |
+| SharedSubscription/mysql | 979411 → 1007048 | +0.94% | 27933 → 27885.5 | 442 → 440 | — |
+| SharedSubscription/pgx | 515009.5 → 528287 | +1.41% | 28347.5 → 28297.5 | 441 → 439 | — |
+| SharedSubscription/sqlite3 | 63150.5 → 62982.5 | +0.55% | 27767.5 → 27725.5 | 438 → 436 | — |
+| SubscriptionVariables/cursor | 134.1 → 134.75 | +0.64% | 336 → 336 | 2 → 2 | — |
+| SubscriptionVariables/filter | 2601 → 2600.5 | +0.21% | 2422 → 2422 | 39 → 39 | — |

@@ -29,7 +29,7 @@ export default withMermaid({
   base,
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: base.slice(0, -1) + logoPath }]],
   vite: { optimizeDeps: { entries: [], include: ['mermaid'] } },
-  srcExclude: ['AGENTS.md', 'console/**', 'cms/**'],
+  srcExclude: ['AGENTS.md', 'out/**', 'console/**', 'cms/**'],
   rewrites: { 'README.md': 'index.md' },
   markdown: {
     config(md) {
@@ -42,7 +42,7 @@ export default withMermaid({
           const file = new URL(href, sourceRoot + env.relativePath)
           if (file.origin + file.pathname === sourceRoot + 'README.md') {
             token.attrSet('href', '/' + file.hash)
-          } else if (/\.(go|sh|conf|svg|py|tsv|graphql|vue|ts)$/.test(file.pathname)) {
+          } else if (/\.(go|sh|conf|svg|py|tsv|graphql|vue|ts|mjs)$/.test(file.pathname)) {
             token.attrSet('href', file.href)
           }
         }
