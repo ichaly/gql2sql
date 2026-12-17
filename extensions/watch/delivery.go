@@ -60,15 +60,16 @@ func (my *Inbox) Take(ctx context.Context, ttl time.Duration, resolve ResolveAct
 	item := Delivery{ID: lease.ID, box: my, lease: lease}
 	var raw []byte
 	var event string
+	var allowed int
 	var current, approved sql.NullString
-	err = my.db.QueryRowContext(ctx, my.readDelivery, lease.ID, lease.Until).Scan(&item.Owner, &item.WatchID, &item.Revision, &raw, &item.Truncated, &event, &current, &approved)
+	err = my.db.QueryRowContext(ctx, my.readDelivery, lease.ID, lease.Until).Scan(&item.Owner, &item.WatchID, &item.Revision, &raw, &item.Truncated, &event, &current, &allowed, &approved)
 	if err == sql.ErrNoRows || err == nil && !time.Now().Before(item.Deadline()) {
 		return Delivery{}, 0, ErrStale
 	}
 	if err != nil {
 		return Delivery{}, 0, err
 	}
-	if !current.Valid || event != current.String || event != "" && (event != approved.String || resolve == nil) {
+	if !current.Valid || allowed == 0 || event != current.String || event != "" && (event != approved.String || resolve == nil) {
 		return item.reject(ctx, current.Valid)
 	}
 	if resolve != nil {

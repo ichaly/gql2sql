@@ -2,6 +2,7 @@
 import { minCardWidth, maxCardWidth, templateLimit, cardIcons, useCards } from './useCards'
 import ColumnResize from './ColumnResize.vue'
 import { heights, useColumns } from './useColumns'
+import StockWatch from './StockWatch.vue'
 import NotificationPreference from './NotificationPreference.vue'
 import { useMentions } from './mentions'
 import { useToast } from '@nuxt/ui/composables'
@@ -20,6 +21,7 @@ import Papa from 'papaparse'
 import {
   invitations,
   notificationPreference,
+  stockWatchEnabled,
   registration,
   request,
   change,
@@ -1564,6 +1566,7 @@ const menus = computed(() => [
     <div class="line">
       <h1>{{ label(c) }}</h1>
       <template v-if="inbox">
+        <StockWatch v-if="stockWatchEnabled" />
         <NotificationPreference v-if="notificationPreference" />
         <NotificationComposer v-if="recipients && c.actions.includes('sendNotification')" :directory="recipients" @done="refresh" />
         <UButton

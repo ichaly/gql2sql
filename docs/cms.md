@@ -512,6 +512,31 @@ mutation {
 
 已有示例库升级前须将 `app_notifications.article_id` 改为可空，保留原外键，扩展 `subject` 为 `VARCHAR(120) NOT NULL`，新增可空的 `sender VARCHAR(32)`、`message TEXT`。未启用归档的库还须在 `app_notifications` 新增 `status VARCHAR(12) NOT NULL DEFAULT 'inbox' CHECK(status IN ('inbox','archived'))`，并将索引 `inbox` 按租户、接收人、位置和编号排序。收件人由服务端身份决定。
 
+### 补货提醒
+
+使用普通账号登录，进入通知收件箱，选择「补货提醒」。创建后输入模拟的低库存商品数，先预览，再分别批准流程与通知。模拟数量为零时忽略，正数时通知。预览不会发送消息。两项都批准后开始观察，撤回任一项即可停用。账号仍可从原有邮件偏好决定是否收取邮件。旧示例库须先按[示例建表定义](../examples/cms/stock_watch.go)迁移两张表和索引。
+
+```graphql
+mutation CreateStockWatch { createStockWatch }
+query MyStockWatch {
+  stockWatches { id flowHash actionHash approvedFlowHash approvedHash flowPreview }
+  stockEvents(orderBy: { revision: desc }, limit: 10) { id revision deliveryStatus seen }
+}
+mutation StockFlow($id: ID!, $hash: String!, $decision: WatchFlowDecision!, $samples: [StockSample!]) {
+  reviewStockFlow(keys: [$id], expectedFlowHash: $hash, decision: $decision, samples: $samples) {
+    id approvedFlowHash rejectedFlowHash flowPreview
+  }
+}
+mutation StockAction($id: ID!, $hash: String!, $decision: WatchActionDecision!) {
+  reviewStockAction(keys: [$id], expectedActionHash: $hash, decision: $decision) {
+    id approvedHash rejectedHash
+  }
+}
+subscription Stock { lowStock { countRows } }
+```
+
+首次创建只返回新规则编号。读取本人规则后分别使用 flowHash 和 actionHash。预览传入 preview 及 `[{"count":2}]`，批准传 approve 并省略样本，撤回传 reject。宿主每三秒核对有效规则。当前可见库存低于 20 的商品数量首次为正或变化为正时提醒，重复快照去重。投递前在同一事务内以收件人身份重查补货清单，失去权限或清单已空时不创建通知。通过审核的提醒沿用现有站内通知、邮件队列和账号语言。投递成功后撤回审核不会删除已产生的通知。
+
 ### 邮件通知
 
 宿主设置 `CMS_SMTP_PORT` 连接本机 SMTP 接收器后，邮箱账号可在「通知」页面开启「邮件通知」。默认关闭。未配置 SMTP 时，自省隐藏偏好字段和突变。固定演示令牌无法更改该偏好。

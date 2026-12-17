@@ -168,6 +168,10 @@ func main() {
 		log.Fatal(err)
 	}
 	cfg := config(dialect, sec, store)
+	stock, err := registerStockWatch(&cfg, db, dialect, sec.notices)
+	if err != nil {
+		log.Fatal(err)
+	}
 	market, err := configuredMarketplace(nil, store)
 	if err != nil {
 		log.Fatal(err)
@@ -240,6 +244,7 @@ func main() {
 		go sec.deliver(db, dialect)
 		go sec.deliverNotifications(db, dialect, notices)
 	}
+	go stock.run(context.Background(), e)
 	server := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	log.Printf("CMS http://%s", *addr)
 	log.Fatal(server.ListenAndServe())
@@ -405,6 +410,12 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			if a.Resource == "AppEvent" && (!who.publish || who.role != "admin" && slices.ContainsFunc(a.Fields, clientField)) {
 				return engine.Grant{}, unavailable
 			}
+			if a.Resource == "AppStockWatch" || a.Resource == "AppStockEvent" {
+				if who.id == "" || who.id == "admin" || !who.read {
+					return engine.Grant{}, unavailable
+				}
+				return engine.Grant{Tenant: who.id}, nil
+			}
 			if a.Resource == "AppShare" {
 				if !who.publish {
 					return engine.Grant{}, unavailable
@@ -544,6 +555,8 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			return g, nil
 		},
 		Discovery: &engine.Discovery{Exclude: []string{"app_public_policies", "app_permissions.category_key", "app_permissions.author_key", "app_actor", "app_item_ids", "app_events.change_data", "app_events.category_at_event", "app_products.cover_kind", "app_assets.image_flag", "app_store", "app_storage", "app_uploads", "app_parts", "app_bookmarks", "app_sessions", "app_accounts.avatar_kind", "app_site_settings.image_kind", "app_notification_mail", "app_accounts.email_notifications", "app_accounts.ui_language", "app_accounts.ui_appearance", "app_accounts.last_page", "app_accounts.password_hash", "app_accounts.otp_secret", "app_accounts.otp_step"}, Overrides: []engine.Resource{
+			{Name: "AppStockEvent", Table: "app_stock_events", Tenant: "owner_ref", Fields: []string{"id", "revision", "delivery_status", "created_at", "seen"}, Operations: []string{"get", "list"}},
+			{Name: "AppStockWatch", Table: "app_stock_watches", Tenant: "owner_ref", Fields: []string{"id", "action_hash", "approved_hash", "rejected_hash", "flow_hash", "approved_flow_hash", "rejected_flow_hash", "flow_preview"}, Operations: []string{"get", "list"}},
 			{Table: "app_dashboard_readers", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
 			{Table: "app_role_choices", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
 			{Table: "app_low_stock", View: &engine.View{Key: "id"}, Fields: []string{"id", "name", "stock"}},
@@ -757,6 +770,9 @@ func seed(db *sql.DB, driver string) error {
 			if err := db.QueryRow("SELECT count(id)+count(tenant_id)+count(name)+count(kind)+count(bundle)+count(source)+count(release_tag)+count(enabled)+count(partial_flag)+count(operation_key) FROM app_extensions WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移扩展配置表 app_extensions: %w", err)
 			}
+			if err := db.QueryRow("SELECT count(w.flow_preview)+count(e.delivery_status) FROM app_stock_watches w,app_stock_events e WHERE 1=0").Scan(&id); err != nil {
+				return fmt.Errorf("请先迁移补货提醒和投递表: %w", err)
+			}
 		}
 		return err
 	}
@@ -789,7 +805,7 @@ CREATE INDEX asset_uploader ON app_assets(tenant_id,uploaded_by,id);
 CREATE INDEX asset_recent ON app_assets(tenant_id,uploaded_at,id);
 CREATE TABLE app_registration_settings(id INT PRIMARY KEY CHECK(id=1),tenant_id VARCHAR(20) NOT NULL,enabled SMALLINT NOT NULL CHECK(enabled IN (0,1)),email_filter TEXT NOT NULL,default_role VARCHAR(20),verify_email SMALLINT NOT NULL CHECK(verify_email IN (0,1)),FOREIGN KEY(tenant_id,default_role) REFERENCES app_roles(tenant_id,name));
 CREATE TABLE app_accounts(id VARCHAR(32) PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(80) NOT NULL,email VARCHAR(254) UNIQUE,last_name VARCHAR(80),first_name VARCHAR(80),title TEXT,location TEXT,description TEXT,avatar_id INTEGER,avatar_kind SMALLINT NOT NULL DEFAULT 1 CHECK(avatar_kind=1),email_notifications BOOLEAN NOT NULL DEFAULT FALSE,last_page VARCHAR(512) NOT NULL DEFAULT '',theme_overrides JSON,ui_appearance VARCHAR(7) NOT NULL DEFAULT 'inherit' CHECK(ui_appearance IN ('inherit','auto','light','dark')),ui_language VARCHAR(5) NOT NULL DEFAULT 'zh-CN' CHECK(ui_language IN ('zh-CN','en-US')),password_hash VARCHAR(80),otp_secret VARCHAR(128),otp_step BIGINT NOT NULL DEFAULT 0,role VARCHAR(20),status VARCHAR(20) NOT NULL DEFAULT 'active',CHECK(status IN ('draft','suspended','archived') OR (status='active' AND (email IS NULL OR password_hash IS NOT NULL)) OR (status='unverified' AND email IS NOT NULL AND password_hash IS NOT NULL) OR (status='invited' AND email IS NOT NULL AND password_hash IS NULL)),UNIQUE(id,tenant_id),FOREIGN KEY(tenant_id,role) REFERENCES app_roles(tenant_id,name),FOREIGN KEY(avatar_id) REFERENCES app_assets(id),FOREIGN KEY(avatar_id,tenant_id,avatar_kind) REFERENCES app_assets(id,tenant_id,image_flag));
-CREATE INDEX account_avatar ON app_accounts(avatar_id,tenant_id);
+` + stockWatchDDL + `CREATE INDEX account_avatar ON app_accounts(avatar_id,tenant_id);
 INSERT INTO app_accounts(id,tenant_id,name,role) VALUES ('editor','A','内容编辑','editor'),('reader','A','内容读者','reader'),('publisher','A','内容发布者','publisher'),('other','B','另一工作区编辑','editor');
 CREATE TABLE app_sessions(digest VARCHAR(64) PRIMARY KEY,account_id VARCHAR(32) NOT NULL,kind VARCHAR(16) NOT NULL,expires BIGINT NOT NULL,delivery TEXT,retry_at BIGINT NOT NULL DEFAULT 0,FOREIGN KEY(account_id) REFERENCES app_accounts(id) ON DELETE CASCADE);
 CREATE INDEX account_sessions ON app_sessions(account_id);

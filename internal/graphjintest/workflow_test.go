@@ -178,8 +178,8 @@ func TestWatchWorkflow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		exec(`CREATE TABLE delivery_rules(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40),action_hash VARCHAR(64),approved_hash VARCHAR(64))`)
-		exec("INSERT INTO delivery_rules VALUES('notify','user_1','" + digest + "','" + digest + "')")
+		exec(`CREATE TABLE delivery_rules(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40),action_hash VARCHAR(64),flow_hash VARCHAR(64) NOT NULL DEFAULT '',approved_flow_hash VARCHAR(64),rejected_flow_hash VARCHAR(64),flow_preview TEXT,approved_hash VARCHAR(64))`)
+		exec("INSERT INTO delivery_rules(id,owner_ref,action_hash,approved_hash) VALUES('notify','user_1','" + digest + "','" + digest + "')")
 		defer exec("DROP TABLE delivery_rules")
 		exec(`CREATE TABLE delivery_events(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40),watch_id VARCHAR(40),revision BIGINT,data_json TEXT,data_truncated BOOLEAN,retry_at BIGINT,delivery_status VARCHAR(20),delivery_attempts INT4,receipt_json TEXT,completed_at BIGINT,action_hash VARCHAR(64))`)
 		defer exec("DROP TABLE delivery_events")

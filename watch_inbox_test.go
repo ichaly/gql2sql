@@ -26,7 +26,7 @@ func inboxFixture(t *testing.T, db *sql.DB, d catalog.Dialect) *watch.Inbox {
 	exec(t, db, `CREATE TABLE watch_rules(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40) NOT NULL,fence VARCHAR(40) NOT NULL,
  revision BIGINT NOT NULL DEFAULT 0,state VARCHAR(12) NOT NULL DEFAULT 'active',
  data_hash VARCHAR(64) NOT NULL DEFAULT '',cursor_value TEXT NOT NULL,last_error VARCHAR(160),
- updated_at BIGINT NOT NULL DEFAULT 0,expires_at BIGINT,action_hash VARCHAR(64) NOT NULL DEFAULT '',approved_hash VARCHAR(64),rejected_hash VARCHAR(64))`)
+ updated_at BIGINT NOT NULL DEFAULT 0,expires_at BIGINT,action_hash VARCHAR(64) NOT NULL DEFAULT '',flow_hash VARCHAR(64) NOT NULL DEFAULT '',approved_flow_hash VARCHAR(64),rejected_flow_hash VARCHAR(64),flow_preview TEXT,approved_hash VARCHAR(64),rejected_hash VARCHAR(64))`)
 	t.Cleanup(func() { exec(t, db, "DROP TABLE watch_rules") })
 	exec(t, db, `CREATE TABLE watch_events(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(40) NOT NULL,watch_id VARCHAR(40) NOT NULL,
  revision BIGINT NOT NULL,data_hash VARCHAR(64) NOT NULL,data_json TEXT NOT NULL,data_truncated BOOLEAN NOT NULL,
@@ -35,6 +35,7 @@ func inboxFixture(t *testing.T, db *sql.DB, d catalog.Dialect) *watch.Inbox {
  created_at BIGINT NOT NULL,digest_at BIGINT,window_ms BIGINT,severity VARCHAR(8),summary TEXT,is_digest BOOLEAN NOT NULL DEFAULT FALSE,
  UNIQUE(owner_ref,watch_id,revision,is_digest))`)
 	t.Cleanup(func() { exec(t, db, "DROP TABLE watch_events") })
+	exec(t, db, "CREATE INDEX preview_history ON watch_events(owner_ref,watch_id,is_digest,data_truncated,created_at,revision)")
 	exec(t, db, "CREATE INDEX digest_due ON watch_events(digest_at,id)")
 	exec(t, db, "CREATE INDEX digest_members ON watch_events(owner_ref,watch_id,delivery_status,window_ms,action_hash,created_at,revision)")
 	exec(t, db, "CREATE INDEX watch_due ON watch_events(retry_at,id)")

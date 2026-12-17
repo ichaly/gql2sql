@@ -94,6 +94,26 @@ mutation Review($id: ID!, $hash: String!, $decision: WatchActionDecision!) {
 
 keys 只能有一个本人可见的规则编号。批准用 approve，拒绝用 reject。两种操作都会清空相反决定，并按标准资源列表返回最新状态。只有 approvedHash 或 rejectedHash 与 actionHash 一致时相应决定有效。定义变更时宿主应更换 fence 并清除历史决定。动作审核不处理流程预览或流程批准。
 
+### 订阅流程预览与审核
+
+所有 Inbox 规则表都需要 `flow_hash VARCHAR(64) NOT NULL DEFAULT ''` 和可空的 `approved_flow_hash VARCHAR(64)`。启用审核时另加可空的 `rejected_flow_hash VARCHAR(64)` 和 `flow_preview TEXT`，四列均只读。对历史采样建立索引 `(owner_ref,watch_id,is_digest,data_truncated,created_at,revision)`。
+
+用 `box.ReviewFlow("WatchRule", flow)` 注册 reviewFlow。[完整示例](../watch_flow_review_test.go)中的 FlowPreview 由宿主提供。Sample 定义可自省的样本输入，Resolve 在审核事务内检查归属和历史读取权限并重算流程摘要，Run 在同一事务期间只评估指定版本，不发消息。历史样本是原始结果对象，数字为 json.Number。宿主负责校验和归一化两种来源，限制运行时间。仅允许 notify、digest、discard 三种结果。
+
+```graphql
+mutation ReviewFlow($id: ID!, $decision: WatchFlowDecision!, $hash: String!, $samples: [TemperatureSample!], $limit: Int) {
+  reviewFlow(keys: [$id], decision: $decision, expectedFlowHash: $hash, samples: $samples, eventLimit: $limit) {
+    id approvedFlowHash rejectedFlowHash approvedHash flowPreview
+  }
+}
+```
+
+preview 只更新预览。approve 未指定样本或数量时优先复用同版本的成功预览，否则重新评估。可显式传入 1 至 20 条样本，或通过 eventLimit 选取最近 1 至 20 条完整原始事件，默认 20 条。无样本时报错。预览只保存版本、时间、状态与各类数量，运行失败时本次批准无效。reject 不能带样本或数量。撤回批准时会轮换 fence，调度端须重新领取。
+
+空 flow_hash 沿用普通收件箱语义。有流程时，仅当流程和所有必要动作都获批才允许加载与推进。手动暂停和过期条件始终独立。宿主更新流程时须将新流程摘要纳入 ActionHash 的 settings，同事务更新两个摘要、清除相关审核记录并轮换 fence。只改投递配置时保留流程批准。
+
+在已授权并锁定规则的事务中，从旧行取得 watch.ReviewVersion，调用 `box.Revise(ctx, tx, owner, id, old, actionHash, flowHash)`。一次条件更新核对归属、旧 fence 与两个旧摘要并返回新 fence。流程变化却沿用原非空动作摘要时拒绝更新。只在事务提交后向工作进程发布新 fence。
+
 ### 暂缓未读提醒
 
 [可运行示例](../watch_snooze_test.go)只使用标准表字段、输入校验和行条件。事件表增加可空的 snoozed_until BIGINT，允许收件人在本人范围内修改。普通 BIGINT 以 GraphQL String 传递十进制 Unix 毫秒，清除时显式传 null。写入时通过 ValidateInput 拒绝过去的时间。未读徽标的 count 操作通过 Grant.MatchAny 允许时间为空或不晚于当前时间的两组记录。每次订阅刷新重新计算截止时间，因此到期不依赖清理任务或额外写入。只把这个条件用于未读计数，列表仍能找到暂缓记录。
@@ -110,6 +130,20 @@ subscription Badge {
 ```
 
 示例只开放未读徽标所需的计数策略。宿主应保留租户与行条件，另有其他统计口径时不要给全部聚合套用相同条件。示例按订阅刷新周期访问数据库，未启用依赖外部版本通知的跳过策略。
+
+### 订阅任务恢复与流程结果
+
+`Inbox.Active(ctx, actionHash, flowHash)` 按宿主已解析的两个摘要按主键升序列出有效、未过期且批准齐全的 Assignment，不受公开列表页长限制。每个任务含归属、编号和当前 fence，仅供调度使用。`watch.Supervise` 轮询宿主提供的任务列表，去重后启动观察函数。相同任务沿用原订阅，列表读取失败时保留当前订阅，观察函数退出后在下轮重试。任务移除或 fence 变化会取消旧观察，父上下文取消时等待观察函数退出。观察函数须响应取消，错误回调可被多个任务并发调用。
+
+[补货提醒](../examples/cms/stock_watch.go)复用一份 PrepareSubscription 计划，每条规则使用归属账号独立启动。观察函数在成功帧到达后调用 Position.Record。按以下方式选择 Frame 的 Outcome，不要把订阅查询错误传作成功帧。
+
+| 流程结果 | 存储和投递 |
+|---|---|
+| 默认 Deliver | 直接排期或使用 Window 进入摘要队列 |
+| Suppressed | 推进检查点并写入已读的 suppressed 事件，不排期 |
+| FlowFailed | 推进检查点并写入未读的 flow_failed 事件，无投递回执及排期 |
+
+后两种结果禁止设置摘要窗口。预览和执行使用同一决策函数。入队前检查批准，实际发送前仍需用当前账号权限检查数据。
 
 ### 后台投递调度
 

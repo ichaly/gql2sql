@@ -135,6 +135,7 @@ export async function registrationSettings(admin: boolean, signal?: AbortSignal)
 export const recovery = signalRef(false),
   factors = signalRef(false)
 export const sessionTools = signalRef(false)
+export const stockWatchEnabled = signalRef(false)
 export const notificationPreference = signalRef(false)
 export const accountPreferences = signalRef(false)
 export const projectEnabled = signalRef(false)
@@ -439,6 +440,9 @@ export async function discover() {
     actions('setAccountLanguage', 'setAccountAppearance', 'setLastPage') &&
     __schema.queryType.fields.some((f: Row) => f.name === 'accountPreferences')
   notificationPreference.value = accountPreferences.value && actions('setEmailNotifications')
+  stockWatchEnabled.value =
+    sessionTools.value && actions('createStockWatch', 'reviewStockFlow', 'reviewStockAction') &&
+    __schema.queryType.fields.some((f: Row) => f.name === 'stockWatches')
   projectEnabled.value =
     __schema.queryType.fields.some((f: Row) => f.name === 'loginProjects') &&
     loginProjectFields.every((name) =>

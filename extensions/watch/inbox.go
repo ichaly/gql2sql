@@ -21,14 +21,14 @@ import (
 // The host owns migrations, authorization and assignment of a fresh fence
 // whenever a definition changes, is recreated or moves to another worker.
 type Inbox struct {
-	db                               *sql.DB
-	d                                catalog.Dialect
-	cleanup                          [3]cleanupQuery
-	limit                            int
-	rules, load, advance, insert     string
-	digest                           digestQueries
-	queue                            outbox.Queue[string]
-	readDelivery, complete, approved string
+	db                                                      *sql.DB
+	d                                                       catalog.Dialect
+	cleanup                                                 [3]cleanupQuery
+	limit                                                   int
+	rules, samples, load, advance, insert, terminal, active string
+	digest                                                  digestQueries
+	queue                                                   outbox.Queue[string]
+	readDelivery, complete, approved                        string
 }
 
 var ErrStale = errors.New("watch position no longer current")
@@ -41,17 +41,24 @@ func NewInbox(db *sql.DB, d catalog.Dialect, rules, events string, limit int) (*
 	}
 	r, e := catalog.TableSQL(d, rules), catalog.TableSQL(d, events)
 	b := d.Bind
-	const eligible = "(action_hash='' OR action_hash=approved_hash)"
+	const action = "(action_hash='' OR action_hash=approved_hash)"
+	const flow = "(flow_hash='' OR flow_hash=approved_flow_hash)"
+	const eligible = action + " AND " + flow
+	const enabled = " AND state='active' AND (flow_hash='' OR (flow_hash=approved_flow_hash AND " + action + "))"
+	base := "INSERT INTO " + e + "(id,owner_ref,watch_id,revision,data_hash,data_json,data_truncated,created_at,action_hash,delivery_status,retry_at,seen) SELECT " +
+		b(1) + ",owner_ref,id,revision,data_hash," + b(2) + "," + b(3) + ",updated_at,action_hash,"
 	return &Inbox{db: db, d: d, rules: r, cleanup: cleanupQueries(d, r, e), limit: limit,
+		active:       "SELECT owner_ref,id,fence FROM " + r + " WHERE state='active' AND " + eligible + " AND action_hash=" + b(1) + " AND flow_hash=" + b(2) + " AND (expires_at IS NULL OR expires_at>" + b(3) + ") ORDER BY id",
+		samples:      "SELECT owner_ref,watch_id,data_json FROM " + e + " WHERE owner_ref=" + b(1) + " AND watch_id=" + b(2) + " AND data_truncated=FALSE AND is_digest=FALSE ORDER BY created_at DESC,revision DESC LIMIT " + b(3),
 		digest:       digestSQL(d, r, e, eligible),
 		queue:        outbox.New[string](db, d, events, "id"),
-		readDelivery: "SELECT e.owner_ref,e.watch_id,e.revision,e.data_json,e.data_truncated,e.action_hash,r.action_hash,r.approved_hash FROM " + e + " e LEFT JOIN " + r + " r ON r.id=e.watch_id AND r.owner_ref=e.owner_ref WHERE e.id=" + b(1) + " AND e.retry_at=" + b(2) + " AND e.delivery_status='pending'",
+		readDelivery: "SELECT e.owner_ref,e.watch_id,e.revision,e.data_json,e.data_truncated,e.action_hash,r.action_hash,CASE WHEN r.flow_hash='' OR r.flow_hash=r.approved_flow_hash THEN 1 ELSE 0 END,r.approved_hash FROM " + e + " e LEFT JOIN " + r + " r ON r.id=e.watch_id AND r.owner_ref=e.owner_ref WHERE e.id=" + b(1) + " AND e.retry_at=" + b(2) + " AND e.delivery_status='pending'",
 		approved:     " AND EXISTS (SELECT 1 FROM " + r + " r WHERE r.id=" + e + ".watch_id AND r.owner_ref=" + e + ".owner_ref AND r.action_hash=" + e + ".action_hash AND " + eligible + ")",
 		complete:     "UPDATE " + e + " SET retry_at=NULL, delivery_status=" + b(1) + ", delivery_attempts=delivery_attempts+" + b(2) + ", receipt_json=" + b(3) + ", completed_at=" + b(4) + " WHERE id=" + b(5) + " AND retry_at=" + b(6) + " AND delivery_status='pending'",
-		load:         "SELECT owner_ref,id,fence,revision,data_hash,cursor_value FROM " + r + " WHERE owner_ref=" + b(1) + " AND id=" + b(2) + " AND state='active' AND (expires_at IS NULL OR expires_at>" + b(3) + ")",
-		advance:      "UPDATE " + r + " SET data_hash=" + b(1) + ",cursor_value=" + b(2) + ",revision=revision+1,last_error=NULL,updated_at=" + b(3) + " WHERE owner_ref=" + b(4) + " AND id=" + b(5) + " AND fence=" + b(6) + " AND revision=" + b(7) + " AND state='active' AND (expires_at IS NULL OR expires_at>" + b(8) + ")",
-		insert: "INSERT INTO " + e + "(id,owner_ref,watch_id,revision,data_hash,data_json,data_truncated,created_at,action_hash,delivery_status,retry_at) SELECT " +
-			b(1) + ",owner_ref,id,revision,data_hash," + b(2) + "," + b(3) + ",updated_at,action_hash,CASE WHEN " + eligible + " THEN 'pending' ELSE 'approval_required' END,CASE WHEN " + eligible + " THEN CAST(" + b(4) + " AS DECIMAL(19,0)) END FROM " + r + " WHERE owner_ref=" + b(5) + " AND id=" + b(6),
+		load:         "SELECT owner_ref,id,fence,revision,data_hash,cursor_value FROM " + r + " WHERE owner_ref=" + b(1) + " AND id=" + b(2) + enabled + " AND (expires_at IS NULL OR expires_at>" + b(3) + ")",
+		advance:      "UPDATE " + r + " SET data_hash=" + b(1) + ",cursor_value=" + b(2) + ",revision=revision+1,last_error=NULL,updated_at=" + b(3) + " WHERE owner_ref=" + b(4) + " AND id=" + b(5) + " AND fence=" + b(6) + " AND revision=" + b(7) + enabled + " AND (expires_at IS NULL OR expires_at>" + b(8) + ")",
+		insert:       base + "CASE WHEN " + eligible + " THEN 'pending' ELSE 'approval_required' END,CASE WHEN " + eligible + " THEN CAST(" + b(4) + " AS DECIMAL(19,0)) END,FALSE FROM " + r + " WHERE owner_ref=" + b(5) + " AND id=" + b(6),
+		terminal:     base + b(4) + ",NULL," + b(5) + " FROM " + r + " WHERE owner_ref=" + b(6) + " AND id=" + b(7),
 	}, nil
 }
 
@@ -119,7 +126,13 @@ func (my Position) Record(ctx context.Context, result *gql.Result, frame Frame) 
 	}
 	// Keep the queue's (retry_at, id) index chronological within each second.
 	eventID := strconv.FormatInt(now, 10) + rand.Text()
-	if frame.Window > 0 {
+	if frame.Outcome != Deliver {
+		status := "suppressed"
+		if frame.Outcome == FlowFailed {
+			status = "flow_failed"
+		}
+		err = oneRow(tx.ExecContext(ctx, store.terminal, eventID, data, truncated, status, frame.Outcome == Suppressed, my.owner, my.id))
+	} else if frame.Window > 0 {
 		ms := frame.Window.Milliseconds()
 		err = oneRow(tx.ExecContext(ctx, store.digest.queue, eventID, data, truncated, now+ms, ms, level(frame.Severity), frame.Summary, my.owner, my.id))
 	} else {

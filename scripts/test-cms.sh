@@ -10,7 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 CMS_TEST_DB="$work/demo.db" CMS_TEST_DRIVER='' pnpm test
 if [ "$#" -eq 2 ]; then
- suite='^Test(Registry.*|OperationModule.*|FlowPath|PanelLayout|FolderBatch|StorageQuota|ObjectSweep|AssetReplace|AccountLanguage|Registration|Invitation|RoleRestrictions|RoleHierarchy|Policies|RestrictionBatch|ActivityIdentity|ActivityChanges|ActivityMembership|ActivityProductCascade|ActivityTagCascade|ActivityTagRace|ActivityExternalTags)$'
+ suite='^Test(Registry.*|OperationModule.*|FlowPath|StockWatch|PanelLayout|FolderBatch|StorageQuota|ObjectSweep|AssetReplace|AccountLanguage|Registration|Invitation|RoleRestrictions|RoleHierarchy|Policies|RestrictionBatch|ActivityIdentity|ActivityChanges|ActivityMembership|ActivityProductCascade|ActivityTagCascade|ActivityTagRace|ActivityExternalTags)$'
  docker exec "$1" createdb -U postgres cms_e2e
  docker exec "$2" mysql -uroot -e 'CREATE DATABASE cms_e2e CHARACTER SET utf8mb4'
  dsn="postgres://postgres@$(docker port "$1" 5432/tcp)/cms_e2e?sslmode=disable"

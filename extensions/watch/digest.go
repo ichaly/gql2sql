@@ -12,14 +12,27 @@ import (
 	"gitee.com/ichaly/gql2sql/catalog"
 )
 
+// FlowOutcome distinguishes non-deliverable events from regular frames.
+type FlowOutcome uint8
+
+const (
+	Deliver FlowOutcome = iota
+	Suppressed
+	FlowFailed
+)
+
 // Frame describes a successful observation. A zero Window requests immediate delivery.
 type Frame struct {
+	Outcome           FlowOutcome
 	Cursor            string
 	Window            time.Duration
 	Severity, Summary string
 }
 
 func (my Frame) validate() error {
+	if my.Outcome > FlowFailed || my.Outcome != Deliver && my.Window != 0 {
+		return errors.New("invalid flow outcome")
+	}
 	if my.Window == 0 && my.Severity == "" && my.Summary == "" {
 		return nil
 	}
