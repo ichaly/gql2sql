@@ -4,7 +4,7 @@ gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通
 
 **[在线文档](https://ichaly.github.io/gql2sql/)**　·　**[接入引擎](docs/discovery.md)**　·　**[理解源码](docs/source.md)**　·　**[运行样例](examples/README.md)**
 
-[开发计划与用例规格](docs/spec/README.md)记录下一版目标。下文描述当前版本。
+[v1.0 验收报告](docs/spec/v1.md#release) · [性能基准与复现方法](docs/spec/v1-performance.md#schema-recheck) · [开发计划与用例规格](docs/spec/README.md)
 
 核心包可以单独使用。宿主按需注册[可选扩展](docs/extensions.md)，示例中的业务角色、发布流程和数据表由宿主定义。
 
