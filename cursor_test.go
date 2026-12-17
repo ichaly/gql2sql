@@ -271,6 +271,15 @@ func BenchmarkNestedCursor(b *testing.B) {
 			if len(rows) != 100 {
 				b.Fatal(len(rows))
 			}
+			bound := "r.id > 1"
+			if tc.boundary == "before" {
+				bound = "r.id < 2"
+			}
+			var parents int
+			const joined = "SELECT count(DISTINCT u.id) FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE "
+			if err := c.Runner.(*sql.DB).QueryRow(joined+bound+" AND r.id=?", tc.want).Scan(&parents); err != nil || parents != len(rows) {
+				b.Fatal(err, parents)
+			}
 			for _, v := range rows {
 				roles := v.(map[string]any)["roles"].([]any)
 				if len(roles) != 1 || roles[0].(map[string]any)["id"] != tc.want {

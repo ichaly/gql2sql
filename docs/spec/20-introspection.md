@@ -18,6 +18,8 @@ GraphJin 的部分测试要求按请求角色隐藏操作。项目的自省描�
 
 [上游目录示例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/catalog/table_links_test.go#L96-L155)通过目录卡片提供查询。项目用标准自省字段说明，按命名规约替换下划线，保留根列表、单个父对象与子列表。[五份文档](../../internal/graphjintest/table_links_test.go)分别在对应根或关联字段的说明中逐字匹配，随后三库各执行一条 SQL，独立核对账户、七条订阅、统计和每个父级的子项上限。[边界测试](../../query_examples_test.go)检查同表两条外键、自关联、隐藏列、禁用聚合和页长 2。自省零业务 SQL。CMS [客户端验收](../../cms/tests/content.spec.ts)从 GraphQL.js 重建 schema，校验生成的文档，再执行商品列表、分类和统计，通过独立 SQL 比较全部值与顺序。SQLite 示例库实测 138 份，其中关联 60 份。
 
+[商品示例契约测试](v1.md#自省生成查询与真实执行)从标准自省构造两个租户的比较、值列表及排序查询。
+
 ## 查询结果列
 
 [使用方法](../operations.md#查询结果列) · [引擎测试](../../result_columns_test.go) · [GraphJin 三库对照](../../internal/graphjintest/result_columns_test.go)

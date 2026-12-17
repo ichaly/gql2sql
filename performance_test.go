@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
+	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
+	gql "github.com/gql-go/graphql"
 )
 
 func benchmarkDatabases(b *testing.B, run func(*testing.B, *sql.DB, catalog.Dialect)) {
@@ -68,7 +71,8 @@ func BenchmarkConcurrentPage(b *testing.B) {
 		db.SetMaxOpenConns(8)
 		ctx := context.WithValue(b.Context(), identity{}, "tenant1")
 		const doc = "{products(limit:50){id name}}"
-		success(b, e.Execute(ctx, doc, "", nil))
+		page := success(b, e.Execute(ctx, doc, "", nil))["products"].([]any)
+		checkProductPage(b, db, page, "SELECT id,name FROM bench_products WHERE tenant='tenant1' ORDER BY id LIMIT 50")
 		b.ReportAllocs()
 		b.ResetTimer()
 		b.RunParallel(func(pb *testing.PB) {
@@ -80,5 +84,83 @@ func BenchmarkConcurrentPage(b *testing.B) {
 				}
 			}
 		})
+	})
+}
+
+// Compare the complete page before starting the benchmark timer.
+func checkProductPage(b *testing.B, db *sql.DB, page []any, query string) {
+	b.Helper()
+	rows, err := db.Query(query)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer rows.Close()
+	for _, item := range page {
+		var id, name string
+		if !rows.Next() {
+			b.Fatal("unexpected product", item, rows.Err())
+		}
+		if err := rows.Scan(&id, &name); err != nil {
+			b.Fatal(err)
+		}
+		row := item.(map[string]any)
+		if row["id"] != id || row["name"] != name {
+			b.Fatal(row, id, name)
+		}
+	}
+	if rows.Next() || rows.Err() != nil {
+		b.Fatal("incomplete page", rows.Err())
+	}
+}
+
+// Start both subscribers before receiving either page. The ticker must not
+// contribute polling delays to the measured startup and teardown cost.
+func BenchmarkSharedSubscription(b *testing.B) {
+	benchmarkDatabases(b, func(b *testing.B, db *sql.DB, d catalog.Dialect) {
+		exec(b, db, "CREATE TABLE feed_rows(id INTEGER PRIMARY KEY,tenant_id VARCHAR(8))")
+		b.Cleanup(func() { exec(b, db, "DROP TABLE feed_rows") })
+		exec(b, db, "INSERT INTO feed_rows VALUES(1,'A'),(2,'A'),(3,'B'),(4,'A')")
+		e := setup(b, db, d, &engine.Config{Policy: policy, Refresh: time.Hour})
+		plan, err := e.PrepareSubscription(b.Context(), `subscription{feedRows(follow:true,after:2,limit:1){id}}`, "", nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		var want [2]string
+		for i, tenant := range []string{"A", "B"} {
+			if err := db.QueryRow("SELECT id FROM feed_rows WHERE tenant_id="+d.Bind(1)+" AND id>2 ORDER BY id LIMIT 1", tenant).Scan(&want[i]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		start := func(ctx context.Context, tenant string) <-chan *gql.Result {
+			stream, err := plan.Start(context.WithValue(ctx, identity{}, tenant))
+			if err != nil {
+				b.Fatal(err)
+			}
+			return stream
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			ctx, cancel := context.WithCancel(b.Context())
+			streams := [...]<-chan *gql.Result{start(ctx, "A"), start(ctx, "B")}
+			for i, stream := range streams {
+				result, ok := <-stream
+				if !ok {
+					b.Fatal("missing first frame")
+				}
+				rows := success(b, result)["feedRows"].([]any)
+				if len(rows) != 1 || rows[0].(map[string]any)["id"] != want[i] {
+					b.Fatal(rows)
+				}
+			}
+			cancel()
+			for _, stream := range streams {
+				if _, ok := <-stream; ok {
+					b.Fatal("frame after cancellation")
+				}
+			}
+		}
+		if n := db.Stats().InUse; n != 0 {
+			b.Fatal("connections still in use", n)
+		}
 	})
 }

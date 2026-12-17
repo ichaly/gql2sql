@@ -1175,6 +1175,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		plain = []string{"1"}
 	}
 	var ordering, window, directOrder []string
+	pageKey := "1"
 	nulls, _ := my.dialect.(catalog.NullOrdering)
 	for i, f := range orders {
 		name := "_o" + strconv.Itoa(i)
@@ -1191,7 +1192,12 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			expr = "_v" + strconv.Itoa(slices.IndexFunc(root.projection.slots, func(s querySlot) bool { return s.name == f }))
 		}
 		directOrder = append(directOrder, orderTerm(nulls, expr, scan[i]))
-		window = append(window, orderTerm(nulls, "_pageRows."+name, directions[i]))
+		// A formula reuses its projected _v slot instead of adding an _o column.
+		if len(orders) == 1 && directions[i] == "ASC" {
+			pageKey = "_pageRows." + name
+		} else {
+			window = append(window, orderTerm(nulls, "_pageRows."+name, directions[i]))
+		}
 	}
 	if len(projections) == 0 {
 		projections = append(projections, "1 AS _unit")
@@ -1332,15 +1338,12 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		root.direct = sqlPage(plain, directOrder, true)
 	}
 	page := sqlPage(projections, ordering, false)
-	key := "1"
-	if len(window) == 1 && directions[0] == "ASC" {
-		key = "_pageRows._o0"
-	} else if len(window) > 0 {
-		key = "ROW_NUMBER() OVER (ORDER BY " + strings.Join(window, ",") + ")"
+	if len(window) > 0 {
+		pageKey = "ROW_NUMBER() OVER (ORDER BY " + strings.Join(window, ",") + ")"
 	}
 	row := my.json.JSONRow(values)
 
-	root.sql = my.json.JSONList("SELECT " + row + " AS _value," + key + " AS _key FROM (" + page + ") _pageRows")
+	root.sql = my.json.JSONList("SELECT " + row + " AS _value," + pageKey + " AS _key FROM (" + page + ") _pageRows")
 	return root, nil
 }
 

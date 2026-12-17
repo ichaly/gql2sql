@@ -3081,12 +3081,15 @@ test('持久化仪表盘聚合复用授权字段与单次请求', async ({ page:
   await inventory.getByRole('button', { name: '编辑面板' }).click()
   await expect(indicator).toHaveValue('countDistinctCategoryId')
   const stockRows = "from app_products where tenant_id='A'"
-  const uncategorized = await graphql(
+  const fixtures = await graphql(
     p,
     env.CMS_EDITOR_TOKEN!,
-    'mutation{products(insert:{name:"未分类计数样品",price:0}){id categoryId}}',
+    'mutation{products(insert:[{name:"未分类计数样品",price:0},{name:"同分类计数样品",price:0,category:{connect:2}}]){id categoryId}}',
   )
-  expect(uncategorized.data.products).toEqual([{ id: expect.anything(), categoryId: null }])
+  expect(fixtures.data.products).toEqual([
+    { id: expect.anything(), categoryId: null },
+    { id: expect.anything(), categoryId: '2' },
+  ])
   const [rows, known, unique] = sql(
     `select count(*), count(category_id), count(distinct category_id) ${stockRows}`,
   ).split('|')
@@ -3104,9 +3107,13 @@ test('持久化仪表盘聚合复用授权字段与单次请求', async ({ page:
     await inventory.getByRole('button', { name: '编辑面板' }).click()
     await expect(indicator).toHaveValue(metric)
   }
-  const [{ id }] = uncategorized.data.products
-  const removed = await graphql(p, env.CMS_EDITOR_TOKEN!, `mutation{products(id:${id},delete:true){id}}`)
-  expect(removed.data.products).toEqual([{ id }])
+  const [{ id }, { id: same }] = fixtures.data.products
+  const removed = await graphql(
+    p,
+    env.CMS_EDITOR_TOKEN!,
+    `mutation{products(where:{id:{in:[${id},${same}]}},delete:true){id}}`,
+  )
+  expect(removed.data.products).toEqual([{ id }, { id: same }])
   expect(validate(schema, parse(conditionalValue))).toEqual([])
   const priced = await graphql(p, env.CMS_EDITOR_TOKEN!, conditionalValue)
   expect(priced.errors).toBeFalsy()
@@ -8148,10 +8155,11 @@ test('批量创建未送达时回执不误报成功，切换账号清除待核�
     return route.continue()
   })
   await button(p, '批量上传').click()
+  const buffer = Buffer.from('unsaved')
   await p.locator('input[multiple][type=file]').setInputFiles({
     name: 'not-delivered.txt',
     mimeType: 'text/plain',
-    buffer: Buffer.from('unsaved'),
+    buffer,
   })
   await button(p, '开始上传').click()
   await expect(p.getByText('未收到保存确认，请重试以核对结果。')).toBeVisible()
@@ -8167,6 +8175,11 @@ test('批量创建未送达时回执不误报成功，切换账号清除待核�
     await p.evaluate(() => Object.keys(sessionStorage).some((k) => k.includes(':receipt:'))),
   ).toBe(false)
   expect(checks).toBe(1)
+  const { sha256 } = uploadDoc(buffer).variables
+  const cancelled = await graphql(p, env.CMS_EDITOR_TOKEN!, `mutation{cancelUpload(sha256:"${sha256}")}`)
+  expect(cancelled.data).toEqual({ cancelUpload: true })
+  expect(sql('select count(*) from app_parts')).toBe('0')
+  expect(sql('select count(*) from app_uploads')).toBe('0')
 })
 
 async function withPeer(

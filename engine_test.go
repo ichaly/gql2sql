@@ -262,8 +262,11 @@ func TestMetadataErrors(t *testing.T) {
 		}
 	}
 }
+
+const listPage = "{products(limit:50){id name}}"
+
 func BenchmarkList(b *testing.B) {
-	benchmarkProducts(b, configured(), "{products(limit:50){id name}}")
+	benchmarkProducts(b, configured(), listPage)
 }
 
 func BenchmarkListOrder(b *testing.B) {
@@ -288,7 +291,10 @@ func benchmarkProducts(b *testing.B, cfg *engine.Config, doc string) {
 	}
 	e := setup(b, db, sqlite.Dialect{}, cfg)
 	ctx := context.WithValue(b.Context(), identity{}, "A")
-	success(b, e.Execute(ctx, doc, "", nil))
+	page := success(b, e.Execute(ctx, doc, "", nil))["products"].([]any)
+	if doc == listPage {
+		checkProductPage(b, db, page, "SELECT id,name FROM products WHERE tenant='A' ORDER BY id LIMIT 50")
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {

@@ -139,6 +139,9 @@ func TestAggregateExpression(t *testing.T) {
 		check(`query($e:SalesExpression!){sales(distinct:[bucket],orderBy:{aggregate:desc}){bucket aggregate(expr:$e)}}`, `{"sales":[{"aggregate":14,"bucket":"y"},{"aggregate":8,"bucket":"x"}]}`, map[string]any{"e": map[string]any{"sum": map[string]any{"mul": []any{map[string]any{"column": "qty"}, map[string]any{"value": 2}}}}})
 		check(`{sales(where:{id:{eq:42}}){aggregate(expr:`+local+`)}}`, `{"sales":[{"aggregate":null}]}`, nil)
 		check(`{a:sales{aggregate(expr:`+rel+`)} b:sales{aggregate(expr:`+local+`)}}`, `{"a":[{"aggregate":30}],"b":[{"aggregate":23}]}`, nil)
+		// The single ascending page key must reference the selected formula, even after another slot.
+		check(`{a:sales(orderBy:{aggregate:asc}){countRows amount:aggregate(expr:`+rel+`)} b:sales(where:{id:{eq:42}},orderBy:{aggregate:asc}){aggregate(expr:`+local+`)}}`, fmt.Sprintf(`{"a":[{"amount":%d,"countRows":"4"}],"b":[{"aggregate":null}]}`, revenue), nil)
+		check(`{rates(id:1){sales(orderBy:{aggregate:asc}){aggregate(expr:`+local+`)}}}`, `{"rates":[{"sales":[{"aggregate":12}]}]}`, nil)
 		check(`{rates(id:1){sales{aggregate(expr:`+local+`)}}}`, `{"rates":[{"sales":[{"aggregate":12}]}]}`, nil)
 		check(`{sales{aggregate(expr:{sub:[{max:{related:{rate:{column:price}}}},{min:{related:{rate:{column:price}}}}]})}}`, `{"sales":[{"aggregate":0}]}`, nil)
 		check(`{sales(distinct:[bucket],orderBy:{aggregate:descNullsLast}){bucket x:aggregate(expr:`+rel+`)}}`, `{"sales":[{"bucket":"x","x":30},{"bucket":"y","x":null}]}`, nil)
@@ -297,7 +300,10 @@ func benchmarkSales(b *testing.B, doc string) {
 	exec(b, db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO sales SELECT i,'A',i,2 FROM n")
 	e := setup(b, db, sqlite.Dialect{}, &engine.Config{Policy: policy})
 	ctx := context.WithValue(b.Context(), identity{}, "A")
-	success(b, e.Execute(ctx, doc, "", nil))
+	rows := success(b, e.Execute(ctx, doc, "", nil))["sales"].([]any)
+	if strings.Contains(doc, "sumQty") {
+		checkWindowSQL(b, db, rows, "cost sumQty countRows", "SELECT cost,sum(qty),count(*) FROM sales WHERE tenant_id='A' GROUP BY cost")
+	}
 	b.ReportAllocs()
 	for b.Loop() {
 		success(b, e.Execute(ctx, doc, "", nil))

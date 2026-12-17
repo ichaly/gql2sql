@@ -6,6 +6,8 @@
 
 [编译器聚合对照](22-compatibility.md#编译器写入与聚合约定)覆盖聚合包装的项目映射、真实表名冲突、无主键表、别名和订阅首帧。
 
+[表达式排序回归](v1.md#自省生成查询与真实执行)覆盖多根、子关系和空集。按 aggregate 排序时只选择一个表达式，别名及其前面的输出字段不影响排序。
+
 ## A01 全局统计 {#a01}
 
 [可空列计数](22-compatibility.md#可空列计数与跨来源结果)区分所有可见行、非空值及不同非空值。列值为 0 时参与计数，null 不参与列计数。别名仅改变响应键，不能改变所选列、统计函数或授权。独立 CMS 在同一商品集合上比较 countRows、countCategoryId 和 countDistinctCategoryId，分别以 COUNT(*)、COUNT(category_id) 和 COUNT(DISTINCT category_id) 为准。

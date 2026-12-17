@@ -1196,6 +1196,16 @@ const checkedEdit = `mutation Changes($links:NodesRelatedUpdates!){
     nodes(where:{id:{eq:1},name:{eq:"old"}},expectedCount:1,update:{name:"root"},returnRows:false,related:$links){id}
 }`
 
+const treeNames = "CASE WHEN id=1 THEN 'root' WHEN parent_id=1 THEN 'middle' ELSE 'leaf' END"
+
+func checkTreeNames(t testing.TB, db *sql.DB, n int, want string) {
+	t.Helper()
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM nodes WHERE name=" + want).Scan(&count); err != nil || count != 2*n+1 {
+		t.Fatal(err, count, n)
+	}
+}
+
 func TestNestedRelatedLimit(t *testing.T) {
 	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
 		api := relatedTree(t, db, d, 200)
@@ -1226,7 +1236,7 @@ func TestNestedRelatedLimit(t *testing.T) {
 			if len(data["nodes"].([]any)) != 0 || c.queries.Load() != 3 || c.execs.Load() != 3 {
 				t.Fatal(data, c.queries.Load(), c.execs.Load())
 			}
-			if err := tx.QueryRow("SELECT count(*) FROM nodes WHERE name=CASE WHEN id=1 THEN 'root' WHEN parent_id=1 THEN 'middle' ELSE 'leaf' END").Scan(&n); err != nil || n != 401 {
+			if err := tx.QueryRow("SELECT count(*) FROM nodes WHERE name=" + treeNames).Scan(&n); err != nil || n != 401 {
 				t.Fatal(n, err)
 			}
 			if err := tx.Rollback(); err != nil {
@@ -1265,9 +1275,9 @@ func TestNestedRelatedCommit(t *testing.T) {
 				})
 				verify := func(want string, checks, events int) {
 					t.Helper()
-					var count int
-					if err := db.QueryRow("SELECT count(*) FROM nodes WHERE name=" + want).Scan(&count); err != nil || count != 2*n+1 || checked != checks || notified != events {
-						t.Fatal(err, count, checked, notified)
+					checkTreeNames(t, db, n, want)
+					if checked != checks || notified != events {
+						t.Fatal(checked, notified)
 					}
 				}
 				args := checkedTree(n, true)
@@ -1287,7 +1297,7 @@ func TestNestedRelatedCommit(t *testing.T) {
 				if len(data["nodes"].([]any)) != 0 {
 					t.Fatal(data)
 				}
-				verify("CASE WHEN id=1 THEN 'root' WHEN parent_id=1 THEN 'middle' ELSE 'leaf' END", 2, 1)
+				verify(treeNames, 2, 1)
 			})
 		})
 	}
@@ -1330,6 +1340,12 @@ func benchmarkTree(b *testing.B, doc string, individual bool) {
 					b.Fatal(r.Errors, c.queries.Load(), c.execs.Load())
 				}
 			}
+			checkTreeNames(b, db, n, "'old'")
+			data := success(b, api.Execute(ctx, doc, "", args))
+			if len(data["nodes"].([]any)) != 0 {
+				b.Fatal(data)
+			}
+			checkTreeNames(b, db, n, treeNames)
 			b.ReportMetric(6, "SQL/op")
 		})
 	}

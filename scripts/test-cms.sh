@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../cms"
 pnpm install --frozen-lockfile
 pnpm build
-node --test tests/search.mjs
+node --test tests/search.mjs tests/contract.mjs
 pnpm exec playwright install chromium
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

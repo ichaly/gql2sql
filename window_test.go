@@ -168,7 +168,7 @@ func TestWindowFrameBounds(t *testing.T) {
 	})
 }
 
-func checkWindowSQL(t *testing.T, db *sql.DB, data []any, selectFields, query string) {
+func checkWindowSQL(t testing.TB, db *sql.DB, data []any, selectFields, query string) {
 	t.Helper()
 	rows, err := db.Query(query)
 	if err != nil {

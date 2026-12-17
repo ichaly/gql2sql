@@ -112,6 +112,7 @@ go.work.sum
 !/cms/src/**/*.ts
 !/cms/src/**/*.css
 !/cms/tests/*.ts
+!/cms/tests/*.mjs
 /cms/components.d.ts
 /cms/auto-imports.d.ts
 /cms/node_modules/
