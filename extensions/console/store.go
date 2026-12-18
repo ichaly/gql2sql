@@ -40,8 +40,7 @@ type Version struct {
 
 func (my versionStore) migrate(ctx context.Context) error {
 	if my.file != "" {
-		_, err := my.fileVersions()
-		return err
+		return nil // Loading the published version validates the entire file.
 	}
 	d, ok := my.d.(configDialect)
 	if !ok {
@@ -83,7 +82,9 @@ func (my versionStore) migrate(ctx context.Context) error {
 	if !slices.Equal(idx, want) {
 		return errors.New("incompatible configuration index")
 	}
-	return nil
+	// Also check the latest draft's format, without loading the document.
+	_, err = my.rows(ctx, "", 0, 1, false)
+	return err
 }
 func (my versionStore) rows(ctx context.Context, kind string, before int64, limit int, withDocument bool) ([]Version, error) {
 	if my.file != "" {
@@ -139,6 +140,14 @@ func (my versionStore) rows(ctx context.Context, kind string, before int64, limi
 	}
 	return out, rows.Err()
 }
+func (my versionStore) revision(ctx context.Context, n int64, withDocument bool) ([]Version, error) {
+	vs, err := my.rows(ctx, "", n+1, 1, withDocument)
+	if err == nil && len(vs) > 0 && vs[0].Revision != strconv.FormatInt(n, 10) {
+		return nil, nil
+	}
+	return vs, err
+}
+
 func (my versionStore) latest(ctx context.Context, kind string) (Version, error) {
 	vs, err := my.rows(ctx, kind, 0, 1, true)
 	if err != nil || len(vs) == 0 {
@@ -181,7 +190,7 @@ func (my versionStore) add(ctx context.Context, expected int64, kind, actor stri
 		}
 		return v, err
 	}
-	args := []any{my.module, expected + 1, kind, 1, string(doc), source, actor, now.UnixMicro()}
+	args := []any{my.module, expected + 1, kind, 1, v.Document, source, actor, now.UnixMicro()}
 	// History is append-only and contiguous. Require the predecessor by
 	// primary key, then let the new primary key arbitrate concurrent appends.
 	// Reading MAX here locks the insertion gap under InnoDB repeatable read.

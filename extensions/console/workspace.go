@@ -1,6 +1,7 @@
 package console
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -62,7 +63,8 @@ type configPreview struct {
 }
 
 type Workspace struct {
-	api      *engine.Management
+	rules    map[string]*engine.Resource
+	api      *engine.Management // Keep generated fields separate from reusable host options.
 	page     []byte
 	services []string
 	previews *lru.Cache[string, configPreview]
@@ -81,13 +83,19 @@ func Open(ctx context.Context, db *sql.DB, d catalog.Dialect, opts Options) (*Wo
 	if db == nil || d == nil || !moduleName.MatchString(opts.Module) || opts.Enabled && opts.Identify == nil || opts.Base.Policy == nil || opts.Poll < 0 {
 		return nil, errors.New("invalid workspace options")
 	}
-	if opts.Prefix == "" {
-		opts.Prefix = "/"
-	}
+	opts.Prefix = cmp.Or(opts.Prefix, "/")
 	if !basePath.MatchString(opts.Prefix) {
 		return nil, errors.New("invalid console prefix")
 	}
 	w := &Workspace{options: opts, api: opts.Base.Management, store: versionStore{db: db, d: d, module: opts.Module, file: opts.File}}
+	rules := opts.Base.Resources
+	if opts.Base.Discovery != nil {
+		rules = opts.Base.Discovery.Overrides
+	}
+	w.rules = make(map[string]*engine.Resource, len(rules))
+	for i := range rules {
+		w.rules[rules[i].Table] = &rules[i]
+	}
 	if g := opts.Registry.Gateway; g != nil {
 		names, err := g.ServiceNames()
 		if err != nil {
@@ -111,9 +119,6 @@ func Open(ctx context.Context, db *sql.DB, d catalog.Dialect, opts Options) (*Wo
 		}
 		w.api = api
 		if err := w.store.migrate(ctx); err != nil {
-			return nil, err
-		}
-		if _, err := w.store.latest(ctx, ""); err != nil {
 			return nil, err
 		}
 	}
@@ -174,53 +179,31 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, err
 	}
-	if base := baseConfig.Resources; base != nil {
-		// Explicit host lists are a ceiling for newly exposed relation keys and junction tables.
-		for _, rel := range doc.Many {
-			if !slices.ContainsFunc(base, func(r engine.Resource) bool { return r.Table == rel.Table }) {
-				return nil, fmt.Errorf("unavailable junction table %s", rel.Table)
-			}
-		}
-		for _, r := range doc.Resources {
-			i := slices.IndexFunc(base, func(v engine.Resource) bool { return v.Table == r.Table })
-			if i < 0 {
-				return nil, fmt.Errorf("unknown resource %s", r.Table)
-			}
-			var keys []string
-			for _, j := range r.Joins {
-				keys = append(keys, j.Column)
-			}
-			for _, c := range r.Relations {
-				keys = append(keys, c.Column)
-			}
-			for _, c := range r.References {
-				keys = append(keys, c.Column)
-			}
-			for _, key := range keys {
-				if !slices.Contains(base[i].Fields, key) || key == base[i].Tenant || slices.Contains(doc.Exclude, r.Table+"."+key) {
-					return nil, fmt.Errorf("unavailable relation key %s.%s", r.Table, key)
-				}
-			}
-		}
-	}
 	if doc.Tables != nil {
 		names, err := baseConfig.CatalogTables(ctx, my.store.db, my.store.d)
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range doc.Tables {
-			if catalog.Internal(name) || !slices.Contains(names, name) {
-				return nil, fmt.Errorf("unknown table %s", name)
+		// Validate selected names and derive exclusions in catalog order.
+		hidden := make(map[string]bool, len(names))
+		for _, name := range names {
+			if !catalog.Internal(name) {
+				hidden[name] = true
 			}
 		}
+		for _, name := range doc.Tables {
+			if _, ok := hidden[name]; !ok {
+				return nil, fmt.Errorf("unknown table %s", name)
+			}
+			hidden[name] = false
+		}
+		for _, name := range doc.Exclude {
+			delete(hidden, name)
+		}
 		for _, name := range names {
-			if catalog.Internal(name) || slices.Contains(doc.Tables, name) || slices.Contains(doc.Exclude, name) {
-				continue
+			if hidden[name] && (baseConfig.Resources == nil || my.rules[name] != nil) {
+				doc.Exclude = append(doc.Exclude, name)
 			}
-			if baseConfig.Resources != nil && !slices.ContainsFunc(baseConfig.Resources, func(r engine.Resource) bool { return r.Table == name }) {
-				continue
-			}
-			doc.Exclude = append(doc.Exclude, name)
 		}
 	}
 	// A discovered tenant_id already scopes this resource; a visual override cannot change that boundary.
@@ -228,26 +211,19 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 		if r.Tenant == "" || r.Tenant == "tenant_id" || baseConfig.Resources != nil {
 			continue
 		}
-		inherited := ""
-		if base := baseConfig.Discovery; base != nil {
-			for _, v := range base.Overrides {
-				if v.Table == r.Table {
-					inherited = v.Tenant
-				}
-			}
+		if host := my.rules[r.Table]; host != nil && host.Tenant != "" {
+			continue
 		}
-		if inherited == "" {
-			metadata, err := baseConfig.Catalog.Reader(my.store.db, my.store.d)
-			if err != nil {
-				return nil, err
-			}
-			cols, err := metadata.Columns(ctx, my.store.db, r.Table)
-			if err != nil {
-				return nil, err
-			}
-			if slices.ContainsFunc(cols, func(c catalog.Column) bool { return c.Name == "tenant_id" }) {
-				return nil, errors.New("cannot replace inferred tenant_id")
-			}
+		metadata, err := snapshot.Reader(my.store.db, my.store.d)
+		if err != nil {
+			return nil, err
+		}
+		cols, err := metadata.Columns(ctx, my.store.db, r.Table)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(cols, func(c catalog.Column) bool { return c.Name == "tenant_id" }) {
+			return nil, errors.New("cannot replace inferred tenant_id")
 		}
 	}
 	cfg, err := doc.apply(baseConfig, my.options.Registry)
@@ -279,12 +255,11 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 			return nil, err
 		}
 	}
-	var fields []string
-	if schema, ok := handler.(interface{ Fields() []string }); ok {
-		fields = schema.Fields()
-	} else {
-		fields = e.Fields()
+	schema, ok := handler.(interface{ Fields() []string })
+	if !ok {
+		schema = e
 	}
+	fields := schema.Fields()
 	settings, err := options(data)
 	if err != nil {
 		return nil, err
@@ -415,100 +390,21 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 			data["publishedRevision"], data["publishedDocument"] = pub.Revision, pub.Document
 		}
 		data["hostReadOnly"] = my.options.Base.ReadOnly
-		data["locked"] = []string(nil)
-		if my.options.Base.Discovery != nil {
-			data["locked"] = my.options.Base.Discovery.Exclude
-		}
+		data["locked"] = cmp.Or(my.options.Base.Discovery, &engine.Discovery{}).Exclude
 		if selected("bindings") {
 			reg := my.options.Registry
 			data["bindings"] = map[string]any{"policies": slices.Sorted(maps.Keys(reg.Policies)), "caches": slices.Sorted(maps.Keys(reg.Revisions)), "actions": slices.Sorted(maps.Keys(reg.Actions)), "services": my.services, "errors": slices.Sorted(maps.Keys(reg.Errors))}
 		}
 		return data, nil
 	case "engineCatalog", "engineNamespace":
-		srv := directory{db: my.store.db, dialect: my.store.d, base: my.options.Base}
-		srv.base.Catalog = my.live.Load().catalog
-		selected := engine.Projection(p.Info)
 		if name == "engineNamespace" {
 			args = nil
 		}
-		names, err := srv.catalogNames(ctx, args)
-		if err != nil {
-			return nil, err
-		}
-		if name == "engineCatalog" && len(names) == 0 {
-			return []map[string]any{}, nil
-		}
-		var comments catalog.Comments
-		metadata, err := srv.base.Catalog.Reader(srv.db, srv.dialect)
-		if err != nil {
-			return nil, err
-		}
-		var estimates map[string]int64
-		if reader, ok := metadata.(catalog.Estimates); ok && (selected("estimatedRows") || selected("estimatedTables")) {
-			estimates, err = reader.RowEstimates(ctx, srv.db)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if name == "engineNamespace" {
-			count := 0
-			for _, table := range names {
-				if _, ok := estimates[table]; ok {
-					count++
-				}
-			}
-			return map[string]any{"module": my.options.Module, "tableCount": len(names), "estimatedTables": count}, nil
-		}
-		tables, err := srv.tables(ctx, names, selected)
-		if err != nil {
-			return nil, err
-		}
-		if reader, ok := metadata.(catalog.CommentReader); ok && (selected("comment") || selected("columns")) {
-			comments, err = reader.Comments(ctx, srv.db)
-			if err != nil {
-				return nil, err
-			}
-		}
-		var term catalogSearch
-		if selected("score") {
-			term = searchTerm(args)
-		}
-		out := make([]map[string]any, 0, len(names))
-		for _, t := range names {
-			v := tables[t]
-			base := my.options.Base
-			rules := base.Resources
-			if base.Discovery != nil {
-				rules = base.Discovery.Overrides
-			}
-			i := slices.IndexFunc(rules, func(r engine.Resource) bool { return r.Table == t })
-			var viewKey any
-			if i >= 0 && rules[i].View != nil {
-				viewKey = rules[i].View.Key
-			}
-			var lockedFields []string
-			restrictFields := i >= 0 && (rules[i].Fields != nil || base.Resources != nil)
-			columns := make([]map[string]any, 0, len(v.Columns))
-			for _, c := range v.Columns {
-				if restrictFields && !slices.Contains(rules[i].Fields, c.Name) || base.Discovery != nil && slices.Contains(base.Discovery.Exclude, "*."+c.Name) {
-					lockedFields = append(lockedFields, c.Name)
-				}
-				columns = append(columns, map[string]any{
-					"name": c.Name, "type": c.Type, "comment": comments[t][c.Name],
-					"required": c.Required, "default": c.Default, "primary": c.Primary, "generated": c.Generated,
-				})
-			}
-			var estimate any
-			if n, ok := estimates[t]; ok {
-				estimate = strconv.FormatInt(n, 10)
-			}
-			out = append(out, map[string]any{"name": t, "score": term.score(t), "estimatedRows": estimate, "viewKey": viewKey, "comment": comments[t][""], "columns": columns, "locked": base.Resources != nil && i < 0, "lockedFields": lockedFields, "foreignKeys": v.ForeignKeys, "uniqueKeys": v.UniqueKeys, "loaders": slices.Sorted(maps.Keys(my.options.Registry.Loaders[t]))})
-		}
-		return out, nil
+		return my.catalog(ctx, args, engine.Projection(p.Info))
 	case "engineConfigHistory", "engineConfigEvents":
-		limit := 20
-		if n, ok := args["first"].(int); ok {
-			limit = n
+		limit, ok := args["first"].(int)
+		if !ok {
+			limit = 20
 		}
 		if limit < 1 || limit > 100 {
 			return nil, errors.New("first must be 1..100")
@@ -524,19 +420,15 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 				return nil, err
 			}
 		}
-		projects := engine.Projection(p.Info)
+		withDocument := engine.Projection(p.Info)("document")
 		if arg := args["revision"]; arg != nil {
-			n, e := parseRevision(arg)
-			if e != nil {
-				return nil, e
+			n, err := parseRevision(arg)
+			if err != nil {
+				return nil, err
 			}
-			vs, e := my.store.rows(ctx, "", n+1, 1, projects("document"))
-			if e == nil && len(vs) > 0 && vs[0].Revision != fmt.Sprint(n) {
-				vs = nil
-			}
-			return vs, e
+			return my.store.revision(ctx, n, withDocument)
 		}
-		return my.store.rows(ctx, "", before, limit, projects("document"))
+		return my.store.rows(ctx, "", before, limit, withDocument)
 	}
 	return my.configure(name, actor, args, p)
 }
@@ -610,7 +502,7 @@ func (my *Workspace) configure(name, actor string, args map[string]any, p gql.Re
 	if err != nil || n == 0 {
 		return nil, errors.New("source revision required")
 	}
-	versions, err := my.store.rows(ctx, "", n+1, 1, true)
+	versions, err := my.store.revision(ctx, n, true)
 	if err != nil {
 		return nil, err
 	}
@@ -618,7 +510,7 @@ func (my *Workspace) configure(name, actor string, args map[string]any, p gql.Re
 	if name == "restoreEngineConfig" {
 		wanted = "publish"
 	}
-	if len(versions) != 1 || versions[0].Revision != fmt.Sprint(n) || versions[0].Kind != wanted || wanted == "draft" && n != expected {
+	if len(versions) != 1 || versions[0].Kind != wanted || wanted == "draft" && n != expected {
 		return nil, errors.New("invalid source revision")
 	}
 	data = []byte(versions[0].Document)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 )
@@ -58,7 +59,7 @@ func TestCatalogProjection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := s.tables(t.Context(), names, func(field string) bool { return field == tc.field })
+		rows, err := s.tables(t.Context(), d, names, func(field string) bool { return field == tc.field })
 		if err != nil || len(rows) != 100 || d.columns != tc.columns || d.relations != tc.relations || d.unique != tc.unique {
 			t.Fatal(tc.field, err, len(rows), d.columns, d.relations, d.unique)
 		}
@@ -76,7 +77,7 @@ func BenchmarkCatalogIndex(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				rows, err := s.tables(b.Context(), names, selectField)
+				rows, err := s.tables(b.Context(), s.dialect, names, selectField)
 				if err != nil || len(rows) != 100 {
 					b.Fatal(err, len(rows))
 				}
@@ -91,8 +92,8 @@ func TestCatalogPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.tables(t.Context(), names, func(string) bool { return true })
-	if err != nil || len(rows) != 2 || len(rows["sample10"].Columns) != 2 || len(rows["sample11"].Columns) != 2 || d.columns != 2 || d.relations != 2 || d.unique != 1 {
+	rows, err := s.tables(t.Context(), d, names, func(string) bool { return true })
+	if err != nil || len(rows) != 2 || rows[0].Name != "sample10" || rows[1].Name != "sample11" || len(rows[0].Columns) != 2 || len(rows[1].Columns) != 2 || d.columns != 2 || d.relations != 2 || d.unique != 1 {
 		t.Fatal(err, rows, d)
 	}
 }
@@ -113,7 +114,7 @@ func TestCatalogSearch(t *testing.T) {
 		if err != nil || len(names) != 1 || names[0] != tc.name || catalogSearch("sample1").score(tc.name) != tc.score {
 			t.Fatal(tc, names, err)
 		}
-		if _, err = s.tables(t.Context(), names, func(string) bool { return true }); err != nil {
+		if _, err = s.tables(t.Context(), d, names, func(string) bool { return true }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -131,5 +132,28 @@ func BenchmarkCatalogSearch(b *testing.B) {
 		if err != nil || len(names) != 5 || names[0] != "sample0" {
 			b.Fatal(err, names)
 		}
+	}
+}
+
+func BenchmarkCatalogQuery(b *testing.B) {
+	s, d := catalogFixture(b)
+	base := engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }}
+	w, err := Open(b.Context(), s.db, d, Options{Enabled: true, Module: "bench", Base: base, Identify: func(context.Context) (string, error) { return "admin", nil }})
+	if err != nil {
+		b.Fatal(err)
+	}
+	api := w.live.Load().engine
+	defer api.Retire()
+	for _, selection := range []string{"name", "name lockedFields", "name columns{name type}"} {
+		b.Run(selection, func(b *testing.B) {
+			query := `{engineCatalog(module:"bench"){` + selection + `}}`
+			b.ReportAllocs()
+			for b.Loop() {
+				result := api.Execute(b.Context(), query, "", nil)
+				if len(result.Errors) != 0 || len(result.Data.(map[string]any)["engineCatalog"].([]any)) != 100 {
+					b.Fatal(result.Errors)
+				}
+			}
+		})
 	}
 }

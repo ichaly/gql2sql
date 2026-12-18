@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	engine "gitee.com/ichaly/gql2sql"
@@ -12,15 +14,29 @@ import (
 )
 
 type directory struct {
-	db      *sql.DB
-	dialect catalog.Dialect
-	base    engine.Config
+	rules     map[string]*engine.Resource
+	term      catalogSearch
+	estimates map[string]int64
+	db        *sql.DB
+	dialect   catalog.Dialect
+	base      engine.Config
+	loaders   map[string]map[string]engine.Loader
+}
+
+type columnInfo struct {
+	Name, Type, Comment                   string
+	Required, Default, Primary, Generated bool
 }
 
 type tableInfo struct {
-	Columns     []catalog.Column
-	ForeignKeys []catalog.Relation
-	UniqueKeys  [][]string
+	Name, Comment          string
+	ViewKey, EstimatedRows any
+	Score                  int
+	Locked                 bool
+	LockedFields, Loaders  []string
+	Columns                []columnInfo
+	ForeignKeys            []catalog.Relation
+	UniqueKeys             [][]string
 }
 
 type catalogSearch string
@@ -62,7 +78,8 @@ func (my *directory) catalogNames(ctx context.Context, args map[string]any) ([]s
 	if args == nil {
 		return names, nil
 	}
-	if term := searchTerm(args); term != "" {
+	my.term = searchTerm(args)
+	if term := my.term; term != "" {
 		// Group matches before paging. Fetch column and constraint metadata only for the page.
 		var groups [3][]string
 		for _, name := range names {
@@ -88,11 +105,40 @@ func (my *directory) catalogNames(ctx context.Context, args map[string]any) ([]s
 	return names, nil
 }
 
-func (my *directory) tables(ctx context.Context, tables []string, selected func(string) bool) (map[string]tableInfo, error) {
-	metadata, err := my.base.Catalog.Reader(my.db, my.dialect)
+func (my *Workspace) catalog(ctx context.Context, args map[string]any, selected func(string) bool) (any, error) {
+	dir := directory{db: my.store.db, dialect: my.store.d, base: my.options.Base, loaders: my.options.Registry.Loaders, rules: my.rules}
+	dir.base.Catalog = my.live.Load().catalog
+	names, err := dir.catalogNames(ctx, args)
 	if err != nil {
 		return nil, err
 	}
+	if args != nil && len(names) == 0 {
+		return []tableInfo{}, nil
+	}
+	metadata, err := dir.base.Catalog.Reader(dir.db, dir.dialect)
+	if err != nil {
+		return nil, err
+	}
+	if reader, ok := metadata.(catalog.Estimates); ok && (selected("estimatedRows") || selected("estimatedTables")) {
+		dir.estimates, err = reader.RowEstimates(ctx, dir.db)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if args == nil {
+		count := 0
+		for _, table := range names {
+			if _, ok := dir.estimates[table]; ok {
+				count++
+			}
+		}
+		return map[string]any{"module": my.options.Module, "tableCount": len(names), "estimatedTables": count}, nil
+	}
+	return dir.tables(ctx, metadata, names, selected)
+}
+
+func (my *directory) tables(ctx context.Context, metadata catalog.ColumnReader, tables []string, selected func(string) bool) ([]tableInfo, error) {
+	var err error
 	var unique catalog.KeySets
 	if keys, ok := metadata.(catalog.UniqueKeys); ok && selected("uniqueKeys") {
 		unique, err = keys.UniqueKeys(ctx, my.db, tables)
@@ -100,22 +146,61 @@ func (my *directory) tables(ctx context.Context, tables []string, selected func(
 			return nil, err
 		}
 	}
-	result := map[string]tableInfo{}
-	for _, table := range tables {
-		info := tableInfo{UniqueKeys: unique.Columns(table)}
-		if selected("columns") || selected("lockedFields") {
-			info.Columns, err = metadata.Columns(ctx, my.db, table)
-			if err != nil {
-				return nil, err
-			}
+	columns, locked := selected("columns"), selected("lockedFields")
+	var comments catalog.Comments
+	if reader, ok := metadata.(catalog.CommentReader); ok && (selected("comment") || columns) {
+		comments, err = reader.Comments(ctx, my.db)
+		if err != nil {
+			return nil, err
 		}
-		if refs, ok := metadata.(catalog.Relations); ok && selected("foreignKeys") {
+	}
+	var exclude []string
+	if d := my.base.Discovery; d != nil {
+		exclude = d.Exclude
+	}
+	refs, _ := metadata.(catalog.Relations)
+	foreign, loaders := selected("foreignKeys"), selected("loaders")
+	result := make([]tableInfo, len(tables))
+	for i, table := range tables {
+		info := &result[i]
+		info.Name, info.Comment, info.UniqueKeys = table, comments[table][""], unique.Columns(table)
+		info.Score = my.term.score(table)
+		if n, ok := my.estimates[table]; ok {
+			info.EstimatedRows = strconv.FormatInt(n, 10)
+		}
+		if loaders && len(my.loaders[table]) > 0 {
+			info.Loaders = slices.Sorted(maps.Keys(my.loaders[table]))
+		}
+		if foreign && refs != nil {
 			info.ForeignKeys, _, err = refs.Relations(ctx, my.db, table)
 			if err != nil {
 				return nil, err
 			}
 		}
-		result[table] = info
+		rule := my.rules[table]
+		info.Locked = my.base.Resources != nil && rule == nil
+		if rule != nil && rule.View != nil {
+			info.ViewKey = rule.View.Key
+		}
+		if !columns && !locked {
+			continue
+		}
+		cols, err := metadata.Columns(ctx, my.db, table)
+		if err != nil {
+			return nil, err
+		}
+		if columns {
+			info.Columns = make([]columnInfo, len(cols))
+		}
+		restrict := rule != nil && (rule.Fields != nil || my.base.Resources != nil)
+		for j, c := range cols {
+			if locked && (restrict && !slices.Contains(rule.Fields, c.Name) || slices.Contains(exclude, "*."+c.Name)) {
+				info.LockedFields = append(info.LockedFields, c.Name)
+			}
+			if columns {
+				info.Columns[j] = columnInfo{c.Name, c.Type, comments[table][c.Name], c.Required, c.Default, c.Primary, c.Generated}
+			}
+		}
 	}
 	return result, nil
 }

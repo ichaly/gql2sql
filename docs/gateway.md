@@ -4,6 +4,8 @@
 
 独立组合调用 `gateway.Compose(ctx, cfg)`。由[控制台](console.md)按发布版本选择下游时，宿主在 `console.Open` 前设置 `opts.Registry.Gateway = cfg`。两种场景共用同一个组合器，下游地址、认证和传输均由宿主提供。
 
+原先通过 `gateway.New` 传入 URL 列表的宿主，改用 `gateway.Compose`。把每个地址写入 `gateway.Config.Services` 中一个有唯一名称的 `gateway.Service`，将原传输器传给 `Config.Transport`。纯 HTTPS 服务与本地引擎共用[同一配置](#关系配置)。
+
 ## 组合入口的公开范围
 
 客户端向组合入口发送标准自省查询。组合后的 Query 和 Mutation 列出各服务实际提供的根字段，跨服务关联参数从目标集合取得。组合入口不提供 Subscription、增量响应指令 `@defer` 和单服务的 `@columns`。需要订阅或列说明时请求对应引擎。

@@ -21,7 +21,7 @@ import (
 
 func TestTwoServices(t *testing.T) {
 	certs := x509.NewCertPool()
-	var urls []string
+	var services []gateway.Service
 	for _, name := range []string{"Book", "Product"} {
 		db, err := sql.Open("sqlite3", ":memory:")
 		if err != nil {
@@ -39,11 +39,11 @@ func TestTwoServices(t *testing.T) {
 		srv := httptest.NewTLSServer(e)
 		defer srv.Close()
 		certs.AddCert(srv.Certificate())
-		urls = append(urls, srv.URL)
+		services = append(services, gateway.Service{Name: name, URL: srv.URL})
 	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: certs, MinVersion: tls.VersionTLS12}}
 	defer transport.CloseIdleConnections()
-	h, err := gateway.New(t.Context(), urls, transport)
+	h, err := gateway.Compose(t.Context(), gateway.Config{Services: services, Transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -862,6 +862,35 @@ func TestConfigurationFieldBounds(t *testing.T) {
 	}
 }
 
+func TestHostRelationKeys(t *testing.T) {
+	base := engine.Config{Resources: []engine.Resource{{Table: "users", Tenant: "tenant_id", Fields: []string{"id", "org_id", "tenant_id"}}}}
+	for _, key := range []string{"org_id", "tenant_id", "secret"} {
+		for _, r := range []Resource{
+			{Table: "users", Joins: []LocalJoin{{Name: "org", Column: key, Table: "orgs"}}},
+			{Table: "users", References: []NamedColumn{{Name: "org", Column: key}}},
+			{Table: "users", Relations: []NamedColumn{{Name: "org", Column: key}}},
+		} {
+			d := Document{Resources: []Resource{r}}
+			if key == "org_id" {
+				if _, err := d.apply(base, Registry{}); err != nil {
+					t.Fatal(err)
+				}
+				d.Exclude = []string{"users.org_id"}
+			}
+			if _, err := d.apply(base, Registry{}); err == nil || err.Error() != "unavailable relation key users."+key {
+				t.Fatalf("key %q on %+v: %v", key, r, err)
+			}
+		}
+	}
+	if _, err := (Document{Many: []engine.Many{{Table: "private"}}}).apply(base, Registry{}); err == nil || err.Error() != "unavailable junction table private" {
+		t.Fatal(err)
+	}
+	r := base.Resources[0]
+	if len(r.Joins)+len(r.Relations)+len(r.References) != 0 || !slices.Equal(r.Fields, []string{"id", "org_id", "tenant_id"}) {
+		t.Fatalf("mutated host resource: %+v", r)
+	}
+}
+
 func TestWorkspaceRecovery(t *testing.T) {
 	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "recovery.db"))
 	if err != nil {

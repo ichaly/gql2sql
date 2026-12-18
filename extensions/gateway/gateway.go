@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,14 +36,6 @@ type Config struct {
 	// Token obtains an audience-specific bearer token from the host. Schema is
 	// true only for startup introspection. Errors abort before a request is sent.
 	Token func(ctx context.Context, service string, schema bool) (string, error)
-}
-
-func New(ctx context.Context, urls []string, transport http.RoundTripper) (http.Handler, error) {
-	c := Config{Transport: transport}
-	for i, url := range urls {
-		c.Services = append(c.Services, Service{Name: strconv.Itoa(i), URL: url})
-	}
-	return Compose(ctx, c)
 }
 
 type local struct{ engine *engine.Engine }
@@ -185,6 +176,8 @@ func (my *plans) Retrieve(ctx *federation.PlanningContext, _ *string, planner fe
 	}
 	return plan, err
 }
+
+// Compose combines explicitly named local engines and trusted HTTPS services.
 func Compose(ctx context.Context, c Config) (http.Handler, error) {
 	if len(c.Services) == 0 {
 		return nil, errors.New("at least one service required")
@@ -279,7 +272,7 @@ func Compose(ctx context.Context, c Config) (http.Handler, error) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
-			http.Error(w, "POST required", 405)
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)

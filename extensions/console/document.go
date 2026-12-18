@@ -1,6 +1,7 @@
 package console
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,7 +79,17 @@ type Registry struct {
 	Loaders   map[string]map[string]engine.Loader // physical table => field name => loader
 }
 
-func restrict(base, override []string) ([]string, error) {
+// Copy before adding workspace entries: a host may reuse its configuration.
+func extend[V any](base map[string]V, n int) map[string]V {
+	out := make(map[string]V, len(base)+n)
+	maps.Copy(out, base)
+	return out
+}
+
+func restrict(base, override []string, explicit bool) ([]string, error) {
+	if explicit && base == nil {
+		base = []string{}
+	}
 	if override == nil {
 		return base, nil
 	}
@@ -122,9 +133,7 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			if host.Tenant != "" && more.Tenant != "" && host.Tenant != more.Tenant {
 				return engine.Grant{}, errors.New("conflicting tenant grants")
 			}
-			if more.Tenant == "" {
-				more.Tenant = host.Tenant
-			}
+			more.Tenant = cmp.Or(more.Tenant, host.Tenant)
 			if host.MatchAny != nil {
 				if more.MatchAny != nil && !reflect.DeepEqual(host.MatchAny, more.MatchAny) {
 					return engine.Grant{}, errors.New("conflicting scope alternatives")
@@ -133,10 +142,7 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			}
 			more.Inherit = more.Inherit || host.Inherit
 			more.AllowUnboundedRead = host.AllowUnboundedRead && more.AllowUnboundedRead
-			more.Match = maps.Clone(more.Match)
-			if more.Match == nil {
-				more.Match = map[string]any{}
-			}
+			more.Match = extend(more.Match, len(host.Match))
 			for k, v := range host.Match {
 				if x, ok := more.Match[k]; ok && !reflect.DeepEqual(x, v) {
 					return engine.Grant{}, errors.New("conflicting row grants")
@@ -160,15 +166,12 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			return cfg, errors.New("host requires registered documents")
 		}
 		var err error
-		cfg.Documents, err = restrict(base.Documents, my.Documents)
+		cfg.Documents, err = restrict(base.Documents, my.Documents, false)
 		if err != nil {
 			return cfg, err
 		}
 	}
-	cfg.Actions = maps.Clone(base.Actions)
-	if cfg.Actions == nil {
-		cfg.Actions = map[string]engine.Action{}
-	}
+	cfg.Actions = extend(base.Actions, len(my.Actions))
 	for _, key := range my.Actions {
 		a, ok := registry.Actions[key]
 		if _, exists := cfg.Actions[key]; !ok || exists {
@@ -176,16 +179,18 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 		}
 		cfg.Actions[key] = a
 	}
-	var disc engine.Discovery
-	if base.Discovery != nil {
-		disc = *base.Discovery
-	}
-	disc.Exclude = append(slices.Clone(disc.Exclude), my.Exclude...)
-	rows := slices.Clone(disc.Overrides)
+	disc := *cmp.Or(base.Discovery, &engine.Discovery{})
+	rows := disc.Overrides
 	explicit := base.Resources != nil
 	if explicit {
-		rows = slices.Clone(base.Resources)
+		rows = base.Resources
+		for _, rel := range my.Many {
+			if !slices.ContainsFunc(rows, func(r engine.Resource) bool { return r.Table == rel.Table }) {
+				return cfg, fmt.Errorf("unavailable junction table %s", rel.Table)
+			}
+		}
 	}
+	rows = slices.Clone(rows)
 	seen := map[string]bool{}
 	for _, r := range my.Resources {
 		if seen[r.Table] || catalog.Internal(r.Table) {
@@ -201,27 +206,28 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			rows = append(rows, engine.Resource{Table: r.Table})
 		}
 		v := &rows[i]
-		if r.Name != "" {
-			if v.Name != "" && v.Name != r.Name {
-				return cfg, errors.New("host owns resource name")
-			}
-			v.Name = r.Name
+		// Joins may use an unselected host field but never its tenant key or an excluded field.
+		hostFields, hostTenant := v.Fields, v.Tenant
+		allowed := func(key string) bool {
+			return !explicit || slices.Contains(hostFields, key) && key != hostTenant && !slices.Contains(my.Exclude, r.Table+"."+key)
 		}
-		if r.Tenant != "" {
-			if v.Tenant != "" && v.Tenant != r.Tenant {
-				return cfg, errors.New("host owns tenant key")
+		for _, j := range r.Joins {
+			if !allowed(j.Column) {
+				return cfg, fmt.Errorf("unavailable relation key %s.%s", r.Table, j.Column)
 			}
-			v.Tenant = r.Tenant
 		}
+		if r.Name != "" && v.Name != "" && v.Name != r.Name {
+			return cfg, errors.New("host owns resource name")
+		}
+		if r.Tenant != "" && v.Tenant != "" && v.Tenant != r.Tenant {
+			return cfg, errors.New("host owns tenant key")
+		}
+		v.Name, v.Tenant = cmp.Or(v.Name, r.Name), cmp.Or(v.Tenant, r.Tenant)
 		for _, pair := range []struct {
 			dst *[]string
 			src []string
 		}{{&v.Fields, r.Fields}, {&v.Conditional, r.Conditional}, {&v.Writable, r.Writable}, {&v.Operations, r.Operations}, {&v.Groups, r.Groups}, {&v.Sums, r.Sums}} {
-			original := *pair.dst
-			if explicit && original == nil && pair.dst != &v.Operations {
-				original = []string{}
-			}
-			value, err := restrict(original, pair.src)
+			value, err := restrict(*pair.dst, pair.src, explicit && pair.dst != &v.Operations)
 			if err != nil {
 				return cfg, err
 			}
@@ -231,11 +237,7 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			if !v.Search.CrossField && (v.Search.Columns != nil || v.Search.Config != "") {
 				return cfg, errors.New("host owns indexed search")
 			}
-			allowed := v.Search.Columns
-			if explicit && allowed == nil {
-				allowed = []string{}
-			}
-			columns, err := restrict(allowed, r.Search)
+			columns, err := restrict(v.Search.Columns, r.Search, explicit)
 			if err != nil {
 				return cfg, err
 			}
@@ -245,12 +247,8 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			}
 		}
 		if len(r.Joins) > 0 {
-			v.Joins = maps.Clone(v.Joins)
-			if v.Joins == nil {
-				v.Joins = map[string]engine.Join{}
-			}
+			v.Joins = extend(v.Joins, len(r.Joins))
 			for _, j := range r.Joins {
-
 				if _, ok := v.Joins[j.Name]; ok {
 					return cfg, errors.New("duplicate join")
 				}
@@ -264,12 +262,9 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			if len(pair.src) == 0 {
 				continue
 			}
-			m := maps.Clone(*pair.dst)
-			if m == nil {
-				m = map[string]string{}
-			}
+			m := extend(*pair.dst, len(pair.src))
 			for _, c := range pair.src {
-				if v.Fields != nil && !slices.Contains(v.Fields, c.Column) {
+				if !allowed(c.Column) || v.Fields != nil && !slices.Contains(v.Fields, c.Column) {
 					return cfg, fmt.Errorf("unavailable relation key %s.%s", r.Table, c.Column)
 				}
 				if _, ok := m[c.Name]; ok {
@@ -280,10 +275,7 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			*pair.dst = m
 		}
 		if len(r.Loaders) > 0 {
-			v.Loaders = maps.Clone(v.Loaders)
-			if v.Loaders == nil {
-				v.Loaders = map[string]engine.Loader{}
-			}
+			v.Loaders = extend(v.Loaders, len(r.Loaders))
 			for _, name := range r.Loaders {
 				l := registry.Loaders[r.Table][name]
 				if l.Load == nil || v.Loaders[name].Load != nil {
@@ -312,23 +304,28 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			if !slices.Contains(v.Fields, col) {
 				return cfg, fmt.Errorf("unknown exclusion %s", path)
 			}
-			for _, dst := range []*[]string{&v.Fields, &v.Conditional, &v.Writable, &v.Groups, &v.Sums} {
-				*dst = slices.DeleteFunc(slices.Clone(*dst), func(f string) bool { return f == col })
-			}
+			excludeColumns(v, func(f string) bool { return f == col })
 		}
 		cfg.Resources = rows
 	} else {
+		disc.Exclude = append(slices.Clone(disc.Exclude), my.Exclude...)
 		rows = slices.DeleteFunc(rows, func(r engine.Resource) bool { return r.View == nil && slices.Contains(disc.Exclude, r.Table) })
 		for i := range rows {
 			r := &rows[i]
-			for _, items := range []*[]string{&r.Fields, &r.Conditional, &r.Writable, &r.Groups, &r.Sums} {
-				*items = slices.DeleteFunc(slices.Clone(*items), func(f string) bool {
-					return slices.Contains(disc.Exclude, r.Table+"."+f) || slices.Contains(disc.Exclude, "*."+f)
-				})
-			}
+			excludeColumns(r, func(f string) bool {
+				return slices.Contains(disc.Exclude, r.Table+"."+f) || slices.Contains(disc.Exclude, "*."+f)
+			})
 		}
 		disc.Overrides = rows
 		cfg.Discovery = &disc
 	}
 	return cfg, nil
+}
+
+func excludeColumns(r *engine.Resource, match func(string) bool) {
+	for _, fields := range []*[]string{&r.Fields, &r.Conditional, &r.Writable, &r.Groups, &r.Sums} {
+		if slices.ContainsFunc(*fields, match) {
+			*fields = slices.DeleteFunc(slices.Clone(*fields), match)
+		}
+	}
 }
