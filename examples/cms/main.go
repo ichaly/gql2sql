@@ -21,8 +21,8 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite/extended"
+	"gitee.com/ichaly/gql2sql/examples/tree"
 	"gitee.com/ichaly/gql2sql/extensions/cms"
-	"gitee.com/ichaly/gql2sql/extensions/hierarchy"
 	"gitee.com/ichaly/gql2sql/extensions/textfilter"
 	"github.com/ettle/strcase"
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -600,7 +600,8 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			{Table: "app_assets", Arrays: map[string]engine.Array{"tags": {Type: gql.String}}, Writable: []string{"name", "folder_id", "file_data", "upload_id", "filename_download", "description", "tags", "location", "focal_x", "focal_y"}, Presets: []string{"uploaded_by"}, TextInputs: map[string]engine.TextInput{"file_data": store.uploadInput(d)}, Derived: map[string]engine.Derived{"file_data": {Columns: []string{"file_version", "image_flag", "preview", "mime_type", "file_size", "width", "height"}, Compute: fileMetadata}}},
 			{Table: "app_comments", Presets: []string{"author"}, Writable: []string{"body", "article_id"}},
 			{Table: "app_notifications", Writable: []string{"state", "status"}, Operations: []string{"get", "count", "list", "update", "delete"}},
-			{Table: "app_roles", Writable: []string{"name", "description", "icon", "parent_id"}},
+			{Table: "app_folders", Acyclic: []string{"parent_id"}},
+			{Table: "app_roles", Acyclic: []string{"parent_id"}, Writable: []string{"name", "description", "icon", "parent_id"}},
 			{Table: "app_accounts", JSONKeys: themeKeys, Writable: slices.Concat([]string{"name", "role", "status"}, profileColumns), Operations: []string{"list", "get", "count", "update"}},
 			{Table: "app_events", Loaders: map[string]engine.Loader{"changes": eventChanges(), "operationVisible": operationVisible(d)}, Writable: []string{}, Operations: []string{"list", "get", "count"}, Polymorphic: map[string]engine.Polymorphic{"item": {Kind: "collection", ID: "item_id", Targets: targets}}},
 			{Table: "app_activity", Operations: []string{"list", "get", "count"}},
@@ -702,7 +703,7 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 	registerShares(&cfg, collections, d)
 	cfg.Extensions = append(cfg.Extensions, validateRoles, validateLanguages, validateSite, validateContent, commentMentions(d, sec.notices), panelLayout(d), cms.Register(collections, defaults), store.chunks(), serviceHealth(store, sec.publicURL))
 	registerFolders(&cfg, d)
-	cfg.Actions["moveRoles"] = hierarchy.Move(d, "app_roles", "AppRole")
+	cfg.Actions["moveRoles"] = tree.Move(d, "AppRole", engine.Tree{Table: "app_roles", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
 	registerUploads(&cfg, d)
 	store.registerMedia(&cfg, d)
 	clock := translationClock(d)

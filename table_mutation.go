@@ -348,7 +348,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 			return data, err
 		}
 		if len(ids) == 0 {
-			if op == "update" && m.validateRows == nil && len(filter) == 1 {
+			if op == "update" && len(filter) == 1 && !m.checksPatch(patch) {
 				if k, ok := filter[my.names[m.key]].(map[string]any); ok && len(k) == 1 && k["eq"] != nil {
 					ids := []any{k["eq"]}
 					if err := my.changeRows(p.Context, e, runner, op, patch, ids, g); err != nil {
@@ -460,7 +460,7 @@ func (my *tableSchema) changeRows(ctx context.Context, e *Engine, runner Runner,
 		}
 	}
 	if op == "update" {
-		my.model.trackRows(ctx, ids)
+		trackWrites(ctx, my.model, ids, patch)
 	}
 	return nil
 }
@@ -610,7 +610,7 @@ func (my *tableSchema) assign(ctx context.Context, s *statement, patch map[strin
 // enforces the read scope. Otherwise perform the authorized transactional read.
 func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op string, patch map[string]any, grant Grant, filter map[string]any, locked []any) ([]map[string]any, bool, error) {
 	m := my.model
-	if op == "update" && m.validateRows != nil {
+	if op == "update" && m.checksPatch(patch) {
 		return nil, false, nil
 	}
 	var keys []string
@@ -776,7 +776,8 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 			return existing, err
 		}
 	}
-	leaf := m.afterInsert == nil && m.validateRows == nil && !hasChildren && (batch.parent != "" || batch.discard)
+	validate := m.validateRows != nil || len(m.Acyclic) > 0
+	leaf := m.afterInsert == nil && !validate && !hasChildren && (batch.parent != "" || batch.discard)
 	for i := range rows {
 		if order != nil {
 			i = order[i]
@@ -833,7 +834,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 	if leaf {
 		return nil, nil
 	}
-	m.trackRows(ctx, ids)
+	trackWrites[any](ctx, m, ids, nil)
 	if err := my.insertChildren(e, ctx, r, items, ids, depth); err != nil {
 		return nil, err
 	}

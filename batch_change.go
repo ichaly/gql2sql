@@ -229,7 +229,7 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 	if _, err := r.ExecContext(ctx, "UPDATE "+catalog.TableSQL(e.dialect, m.Table)+" SET "+strings.Join(sets, ",")+s.where(), s.args...); err != nil {
 		return e.failed(ctx, err)
 	}
-	m.trackRows(ctx, ids)
+	trackWrites(ctx, m, ids, columns)
 	return nil
 }
 

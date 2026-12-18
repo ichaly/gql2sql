@@ -11,7 +11,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
-	"gitee.com/ichaly/gql2sql/extensions/hierarchy"
+	"gitee.com/ichaly/gql2sql/examples/tree"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -56,10 +56,10 @@ func TestWriteGuideClient(t *testing.T) {
 		exec(t, db, "INSERT INTO entries(tenant_id,id,title) VALUES('A',10,'ten'),('A',11,'eleven'),('A',12,'twelve'),('B',13,'hidden')")
 		exec(t, db, "INSERT INTO variants VALUES('A',8,1,2,'old'),('A',9,2,2,'other')")
 		exec(t, db, "INSERT INTO orders VALUES('A',1,2,2,'old'),('A',2,1,2,'old'),('A',3,1,2,'old'),('B',4,1,2,'old')")
-		cfg := engine.Config{Policy: policy, Discovery: &engine.Discovery{CompositeReads: true}}
+		cfg := engine.Config{Policy: policy, Discovery: &engine.Discovery{CompositeReads: true, Overrides: []engine.Resource{{Table: "nodes", Acyclic: []string{"parent_id"}}}}}
 		api := setup(t, db, d, &cfg)
 		defer api.Retire()
-		cfg.Actions = map[string]engine.Action{"moveNodes": hierarchy.Move(d, "nodes", "Node")}
+		cfg.Actions = map[string]engine.Action{"moveNodes": tree.Move(d, "Node", engine.Tree{Table: "nodes", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})}
 		cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "nodes", Writable: []string{"name"}}}}
 		tree := setup(t, db, d, &cfg)
 		defer tree.Retire()
@@ -70,6 +70,7 @@ func TestWriteGuideClient(t *testing.T) {
 			guideCount{"SELECT COUNT(*) FROM entries WHERE folder_id IS NULL AND id IN (2,13)", 2},
 			guideCount{"SELECT COUNT(*) FROM entries e JOIN folders f ON e.folder_id=f.id WHERE f.name='归档' AND e.id IN(10,11)", 2},
 			guideCount{"SELECT COUNT(*) FROM notes n JOIN entries e ON n.entry_id=e.id JOIN folders f ON e.folder_id=f.id WHERE f.name='工作' AND e.name='材料' AND n.name IN('校对','归档')", 2},
+			guideCount{"SELECT COUNT(*) FROM nodes WHERE id=1 AND parent_id IS NULL AND name='R'", 1},
 			guideCount{"SELECT COUNT(*) FROM nodes WHERE (tenant_id='B' AND id=5 AND parent_id=1 AND name='old') OR (id=3 AND parent_id=6) OR (id=4 AND parent_id=1 AND name='L')", 3},
 			guideCount{"SELECT COUNT(*) FROM orders WHERE (note='old' AND id IN (1,4)) OR (id=2 AND note='first') OR (id=3 AND note='done')", 4},
 			guideCount{"SELECT COUNT(*) FROM variants WHERE (id=8 AND title='last') OR (id=9 AND title='other')", 2},

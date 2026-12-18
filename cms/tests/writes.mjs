@@ -73,6 +73,12 @@ assert.deepEqual(await run(tx.EditBranches), {
 assert.deepEqual(await run(tx.EditTree), {
   nodes: [{ name: 'M', parent: { name: 'R' }, nodes: [{ name: 'L' }] }],
 })
+assert.match(schema.getMutationType().getFields().nodes.description, /parentId 的上级链不能成环/)
+const cycle = 'mutation{nodes(id:1,update:{parentId:4,name:"cycle"}){id}}'
+checked(schema, cycle)
+const rejected = await send(cycle)
+assert.equal(rejected.data, null)
+assert.deepEqual(rejected.errors.map((e) => e.message), ['invalid ancestor path'])
 const direct = 'mutation{nodes(id:4,update:{parentId:1}){id}}'
 assert.deepEqual(validate(schema, parse(direct)), [])
 assert.ok(validate(tree, parse(direct)).length)

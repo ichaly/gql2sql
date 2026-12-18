@@ -81,6 +81,8 @@ type Search struct {
 }
 
 type Resource struct {
+	// Acyclic lists writable self-reference columns checked independently at commit.
+	Acyclic []string
 	// SortField opts into manual ordering by a writable integer column.
 	SortField string
 	// PartitionKey requires bounded read predicates on this exposed physical column.
@@ -578,7 +580,17 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			}
 			addRead(name, t, required(gql.NewList(required(t.row))), args, desc)
 		}
-		if mutation := t.mutation(e); mutation != nil {
+		mutation := t.mutation(e)
+		m.Acyclic = slices.Clone(m.Acyclic)
+		for i, col := range m.Acyclic {
+			if !slices.Contains(t.selfKeys, col) || m.listColumn(col) || slices.Contains(m.Acyclic[:i], col) {
+				return nil, fmt.Errorf("invalid acyclic relation %s.%s", m.Table, col)
+			}
+			if mutation != nil {
+				mutation.Description += " " + t.names[col] + " 的上级链不能成环。"
+			}
+		}
+		if mutation != nil {
 			mutations[name] = mutation
 		}
 	}
@@ -1207,7 +1219,7 @@ func (my *Engine) execute(ctx context.Context, scope *execution, doc *ast.Docume
 	result = gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: doc, OperationName: name, Args: vars, Context: ctx})
 	if len(result.Errors) == 0 {
 		for _, check := range scope.checks {
-			if err := check.model.validateRows(ctx, scope.runner, check.ids); err != nil {
+			if err := check.validate(ctx, my, scope.runner); err != nil {
 				return failure(err.Error())
 			}
 		}

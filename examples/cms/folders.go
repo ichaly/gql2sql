@@ -7,12 +7,12 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/hierarchy"
+	"gitee.com/ichaly/gql2sql/examples/tree"
 	gql "github.com/gql-go/graphql"
 )
 
 func registerFolders(cfg *engine.Config, d catalog.Dialect) {
-	move := hierarchy.Move(d, "app_folders", "AppFolder")
+	move := tree.Move(d, "AppFolder", engine.Tree{Table: "app_folders", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
 	move.UpdateTargets = true
 	cfg.Actions["moveFolders"] = move
 	cfg.Actions["removeFolders"] = removeFolders(d)

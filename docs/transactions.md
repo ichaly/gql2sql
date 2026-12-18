@@ -186,12 +186,33 @@ return true, nil
 
 [返回模块目录](../README.md)
 
-## 批量更换上级
+## 自关联防环
 
-[层级扩展](../extensions/hierarchy/move.go)适用于具有 `id`、`tenant_id`、`parent_id` 的自关联表。宿主使用可信配置给出物理表名和资源名，并允许指定动作操作当前租户整棵树。带额外 Match 条件或 MatchAny 的授权会拒绝执行。普通更新和 upsert 的更新分支须禁止直接写 `parent_id`，创建时仍可指定上级。
+在资源的 `Acyclic` 中列出需要防环的物理列名。例如 `units` 的主键是 `code`，上级列是 `trunk_ref`，租户列是 `org`。没有租户列的表可省略 `Tenant`。配置可用于 `Config.Resources` 或自动发现的覆盖项。
 
 ```go
-cfg.Actions["moveNodes"] = hierarchy.Move(d, "nodes", "Node")
+cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{
+    Table: "units", Tenant: "org", Acyclic: []string{"trunk_ref"},
+}}}
+```
+
+普通突变 `mutation { units(id: "a", update: {trunkRef: "c"}) { code trunkRef } }` 即可换上级。传 `null` 解除父子关系。需要核对旧值时使用 `changes.expected`。客户端可以从突变的自省说明中看到受约束的公开字段。
+
+- 只接受指向本表单列主键的可写标量关联，可由数据库外键或 `Resource.Joins` 声明。字段写错、重复、只读或数组关联会在构建时失败。同表多列分别判断，普通自关联默认允许环。
+- 新增会检查实际保存的上级，包括数据库默认值。更新只检查被赋值的受约束列。批量、嵌套和 upsert 沿用同一规则。全部根字段成功后，按列合并本次写入的主键，每 200 个键一次递归查询。每条链必须在本租户内到达空上级。没有全表预检，检查深度受数据库递归能力限制，独立于查询 `walk` 的 16 层上限。
+- 支持行锁的数据库按主键顺序锁定祖先并复核实际连接。环、断链和跨租户路径返回 `invalid ancestor path`，直接指定不可见目标仍由原关联权限拒绝。引擎持有的事务整体回滚。`ExecuteOn` 使用外部事务时，调用方须在出错后回滚。
+- 自定义动作或其他程序直接执行 SQL 由宿主负责约束。需要锁定祖先时，可信动作可调用 `engine.Tree.LockAncestors`。列名只能来自配置。动作须先授权，在同一事务传入当前租户并核对返回的主键和路径。`roots` 指定向上追溯的起点，`extra` 只锁定并读取指定行，省去读取旧路径的开销。
+
+见[三库测试](../acyclic_test.go)和[自关联写入规格](spec/07-recursive.md#acyclic)。
+
+## 批量更换上级
+
+[移动示例](../examples/tree/move.go)为 CMS 的目录和角色提供专用交互。宿主允许指定动作操作当前租户整棵树，带额外 Match 条件或 MatchAny 的授权会拒绝执行。示例禁止普通更新和 upsert 的更新分支直接更换上级，创建时仍可指定上级。普通资源只需上面的 `Acyclic` 配置。
+
+```go
+cfg.Actions["moveNodes"] = tree.Move(d, "Node", engine.Tree{
+    Table: "nodes", Key: "id", Parent: "parent_id", Tenant: "tenant_id",
+})
 ```
 
 ```graphql
@@ -202,7 +223,7 @@ mutation Move($items: [ParentChange!]!, $parent: ID) {
 
 显式提交 1 至 200 个节点。每项包括主键 `id` 和原上级 `previous`，顶层节点的原上级为 null。新上级由整批共享，省略或为 null 表示移至顶层。一次递归查询读取目标路径和待移动节点，支持行锁的数据库按主键顺序加锁。发现重复、旧位置不符、越界或环路时取消整批。仅对实际变化的节点执行一次 UPDATE。见[独立测试](../hierarchy_test.go)。
 
-也可通过[按条件选择动作目标](extensions.md#按条件选择动作目标)提交同一突变，例如 `moveNodes(where:{parentId:{eq:1}},expectedCount:201,parent:3)`。选择器先锁定匹配行并读取原上级。层级扩展每 200 项复核一次目的路径和旧位置，整次操作只提交一次。
+也可通过[按条件选择动作目标](extensions.md#按条件选择动作目标)提交同一突变，例如 `moveNodes(where:{parentId:{eq:1}},expectedCount:201,parent:3)`。选择器先锁定匹配行并读取原上级。示例动作每 200 项复核一次目的路径和旧位置，整次操作只提交一次。
 
 ## 新增默认值
 

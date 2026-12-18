@@ -795,6 +795,8 @@ query ByDescendant($path: CategoriesWalkWhere!) {
 
 `walk` 在同一条 SQL 内使用递归公共表表达式筛选可见主键。聚合、关联和返回字段复用普通列表查询。多条指向自身的外键没有默认遍历方向，仍可用各自的普通关联查询。
 
+需要树形结构时，在资源上配置 [`Acyclic`](transactions.md#自关联防环)。引擎复用标准表突变和已声明的自关联，按事务最终状态检查上级链。读取 `walk` 可独立使用。
+
 ## 写入后不回读
 
 只需提交数据时，在表突变上指定 `returnRows: false`。GraphQL 仍要求选择集，可以只选 `__typename`。

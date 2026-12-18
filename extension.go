@@ -183,22 +183,23 @@ func (my *Schema) ValidateRows(table, description string, check func(context.Con
 }
 
 type rowCheck struct {
-	model *model
-	ids   []any
+	model  *model
+	column string
+	ids    []any
 }
 
-func (my *model) trackRows(ctx context.Context, ids []any) {
-	if my.validateRows == nil || len(ids) == 0 {
+func (my *model) trackRows(ctx context.Context, column string, ids []any) {
+	if len(ids) == 0 {
 		return
 	}
 	scope := executionFrom(ctx)
 	for i, check := range scope.checks {
-		if check.model == my {
+		if check.model == my && check.column == column {
 			scope.checks[i].ids = append(check.ids, ids...)
 			return
 		}
 	}
-	scope.checks = append(scope.checks, rowCheck{my, slices.Clip(ids)})
+	scope.checks = append(scope.checks, rowCheck{my, column, slices.Clip(ids)})
 }
 
 // Query installs a read-only resolver on the operation's runner. The resolver
