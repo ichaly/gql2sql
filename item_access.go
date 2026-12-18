@@ -111,15 +111,11 @@ func (my *Table) VisibleKeys(ctx context.Context, r Runner, ids []any, viewers [
 	}
 	key := d.Quote(my.Key())
 	s.conditions = []string{inList(&s, key, ids)}
-	rows, err := r.QueryContext(ctx, "SELECT "+key+","+strings.Join(projections, ",")+" FROM "+catalog.TableSQL(d, my.schema.model.Table)+s.where(), s.args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	query := "SELECT " + key + "," + strings.Join(projections, ",") + " FROM " + catalog.TableSQL(d, my.schema.model.Table) + s.where()
 	var id any
-	flags, dest := scopeDestinations(len(projections), &id)
-	for rows.Next() {
-		if err := rows.Scan(dest...); err != nil {
+	flags, dest := scanDestinations[bool](len(projections), &id)
+	for err := range scanRows(ctx, r, query, s.args, dest...) {
+		if err != nil {
 			return nil, err
 		}
 		if b, ok := id.([]byte); ok {
@@ -131,16 +127,7 @@ func (my *Table) VisibleKeys(ctx context.Context, r Runner, ids []any, viewers [
 			}
 		}
 	}
-	return result, rows.Err()
-}
-
-func scopeDestinations(n int, dest ...any) ([]bool, []any) {
-	flags := make([]bool, n)
-	dest = slices.Grow(dest, n)
-	for i := range flags {
-		dest = append(dest, &flags[i])
-	}
-	return flags, dest
+	return result, nil
 }
 
 // ItemAccess checks a visible primary key without loading any record values.
@@ -230,16 +217,10 @@ func (my *Table) ItemAccess(ctx context.Context, r Runner, id any, selection Ite
 	}
 	s.match(m.key, "=", id)
 	s.restrictGrants(visible, lookup)
-	rows, err := r.QueryContext(ctx, "SELECT "+strings.Join(projections, ",")+" FROM "+catalog.TableSQL(e.dialect, m.Table)+s.where(), s.args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return nil, rows.Err()
-	}
-	flags, dest := scopeDestinations(len(projections))
-	if err := rows.Scan(dest...); err != nil {
+	query := "SELECT " + strings.Join(projections, ",") + " FROM " + catalog.TableSQL(e.dialect, m.Table) + s.where()
+	flags, dest := scanDestinations[bool](len(projections))
+	found, err := scanOne(ctx, r, query, s.args, dest...)
+	if err != nil || !found {
 		return nil, err
 	}
 	access := &ItemAccess{Delete: flags[del], Update: []string{}, Memberships: []string{}, Transitions: []string{}}

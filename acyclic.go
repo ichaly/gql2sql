@@ -79,7 +79,7 @@ type Tree struct{ Table, Key, Parent, Tenant string }
 // tenant. Standard writes already hold locks on their authorized roots.
 func (my Tree) LockAncestors(ctx context.Context, r Runner, d catalog.Dialect, tenant string, roots []any, extra ...any) (map[string]*string, error) {
 	table, key, col := catalog.TableSQL(d, my.Table), d.Quote(my.Key), d.Quote(my.Parent)
-	c := tableCompiler{statement: statement{dialect: d}}
+	c := tableCompiler{dialect: d}
 	next := col
 	n := len(roots) + len(extra)
 	if n == 0 {
@@ -104,21 +104,17 @@ func (my Tree) LockAncestors(ctx context.Context, r Runner, d catalog.Dialect, t
 	}
 	// UNION bounds malformed cycles. Lock and re-read the physical rows, as
 	// another writer may have changed a link since the recursive snapshot.
-	rows, err := r.QueryContext(ctx, "WITH RECURSIVE __paths AS (SELECT "+key+","+next+" FROM "+table+" WHERE "+seed+
-		" UNION SELECT f."+key+",f."+col+scope+" FROM "+table+" f JOIN __paths a ON f."+key+"=a."+col+join+
-		") SELECT f."+key+",f."+col+" FROM "+table+" f JOIN __paths a ON f."+key+"=a."+key+join+" ORDER BY f."+key+c.targetLock("f"), c.args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	query := "WITH RECURSIVE __paths AS (SELECT " + key + "," + next + " FROM " + table + " WHERE " + seed +
+		" UNION SELECT f." + key + ",f." + col + scope + " FROM " + table + " f JOIN __paths a ON f." + key + "=a." + col + join +
+		") SELECT f." + key + ",f." + col + " FROM " + table + " f JOIN __paths a ON f." + key + "=a." + key + join + " ORDER BY f." + key + c.targetLock("f")
 	parents := make(map[string]*string, n)
-	for rows.Next() {
-		var id string
-		var parent *string
-		if err := rows.Scan(&id, &parent); err != nil {
+	var id string
+	var parent *string
+	for err := range scanRows(ctx, r, query, c.args, &id, &parent) {
+		if err != nil {
 			return nil, err
 		}
 		parents[id] = parent
 	}
-	return parents, rows.Err()
+	return parents, nil
 }

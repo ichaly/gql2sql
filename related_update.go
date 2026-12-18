@@ -1,9 +1,9 @@
 package gql2sql
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 
@@ -34,10 +34,7 @@ func (my *tableSchema) relatedUpdates(roots gql.Fields) {
 		} else {
 			args["update"].Type = required(args["update"].Type)
 		}
-		if fields == nil {
-			fields = gql.InputObjectConfigFieldMap{}
-		}
-		fields[name] = &gql.InputObjectFieldConfig{Description: "按已有外键更新 " + name + "，同时检查读取和修改权限。", Type: gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Related" + strcase.ToPascal(name) + "Update", Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
+		ensureMap(&fields)[name] = &gql.InputObjectFieldConfig{Description: "按已有外键更新 " + name + "，同时检查读取和修改权限。", Type: gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Related" + strcase.ToPascal(name) + "Update", Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
 			if next := target.Args["related"]; next != nil {
 				args["related"] = &gql.InputObjectFieldConfig{Type: next.Type, Description: "以上一层命中的记录为范围，继续更新已有关系。最多八层。"}
 			}
@@ -158,7 +155,7 @@ func (my *tableSchema) linkFields(fields, names []string, patch map[string]any) 
 
 // Lock the source under both scopes before resolving any staged input.
 func (my *tableSchema) updateRelated(ctx context.Context, e *Engine, r Runner, s *statement, writes map[string][]relationWrite, patch map[string]any, tenant string) ([]any, error) {
-	names := slices.Sorted(maps.Keys(writes))
+	names := sortedKeys(writes)
 	rebind := false
 	fields := []string{my.model.key}
 	for _, name := range names {
@@ -267,7 +264,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 	if batch == nil && len(patch) == 0 {
 		return errors.New("related update requires a nonempty patch without rebinding")
 	}
-	c := tableCompiler{engine: e, statement: statement{dialect: e.dialect}}
+	c := tableCompiler{engine: e, dialect: e.dialect}
 	q := e.dialect.Quote
 	reads := []string{m.key}
 	used := map[string]bool{m.key: true}
@@ -295,9 +292,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 				return errors.New("related list update requires where")
 			}
 			limit = w.expected
-			if limit == 0 {
-				limit = 200
-			}
+			limit = cmp.Or(limit, 200)
 		} else {
 			limit = len(parents)
 		}
@@ -325,7 +320,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 	next := writes[0].next
 	var names []string
 	if len(next) > 0 {
-		names = slices.Sorted(maps.Keys(next))
+		names = sortedKeys(next)
 		var err error
 		reads, err = t.linkFields(reads, names, patch)
 		if err != nil {
@@ -335,7 +330,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 			used[f] = true
 		}
 	}
-	filters := slices.Sorted(maps.Keys(used))
+	filters := sortedKeys(used)
 	read, err := e.authorize(ctx, m, Access{Action: "list", Fields: filters, Filters: filters, Reads: reads})
 	if err != nil {
 		return err
@@ -350,7 +345,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 	if batch != nil {
 		inputs = m.inputNames(batch.inputs, batch.patches...)
 	} else {
-		inputs = m.inputNames(slices.Sorted(maps.Keys(patch)), patch)
+		inputs = m.inputNames(sortedKeys(patch), patch)
 	}
 	g, err := e.authorize(ctx, m, Access{Action: "update", Inputs: inputs, Filters: filters, Fields: slices.Concat(inputs, filters)})
 	if err != nil {

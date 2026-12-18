@@ -3,7 +3,6 @@ package gql2sql
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -58,7 +57,7 @@ func (my *tableSchema) linkUnions(tables map[string]*tableSchema) error {
 		}
 		u := unionField{kind: kind, id: id}
 		var types []*gql.Object
-		for _, tag := range slices.Sorted(maps.Keys(spec.Targets)) {
+		for _, tag := range sortedKeys(spec.Targets) {
 			target := tables[spec.Targets[tag]]
 			if tag == "" || target == nil || target.model.key == "" || target.model.types[target.model.key] == nil || !target.model.allows("list") || slices.Contains(types, target.row) {
 				return fmt.Errorf("invalid union target %s.%s[%q]", m.Table, name, tag)
@@ -105,7 +104,7 @@ func (my *tableCompiler) countBranches(n int) error {
 
 // CASE prevents evaluation of unrelated target subqueries. Each branch goes
 // through the usual field selection, row policy, nested SQL and loader paths.
-func (my *tableCompiler) selectUnion(u unionField, name, alias string, p gql.ResolveParams, depth int, add func(querySlot, string, bool)) error {
+func (my *tableCompiler) selectUnion(u unionField, name, alias string, p gql.ResolveParams, depth int, add func(querySlot, string)) error {
 	if err := my.countBranches(len(u.branches)); err != nil {
 		return err
 	}
@@ -121,7 +120,7 @@ func (my *tableCompiler) selectUnion(u unionField, name, alias string, p gql.Res
 		if err != nil {
 			return err
 		}
-		add(querySlot{name: "\x00" + name, kind: "union", child: child.projection}, "CASE WHEN "+test+" THEN "+child.sql+" END", true)
+		add(querySlot{name: "\x00" + name, kind: "union", child: child.projection}, "CASE WHEN "+test+" THEN "+child.render(false)+" END")
 	}
 	return nil
 }

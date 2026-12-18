@@ -57,7 +57,7 @@ func (my *tableSchema) jsonFields(d catalog.Dialect) ([]string, error) {
 	my.objects = make(map[string]jsonObject, len(m.JSONKeys))
 	m.jsonPaths = make(map[string][]string, len(m.JSONKeys))
 	my.merges = map[string]string{}
-	for _, col := range slices.Sorted(maps.Keys(m.JSONKeys)) {
+	for _, col := range sortedKeys(m.JSONKeys) {
 		keys := m.JSONKeys[col]
 		if m.types[col] != jsonColumn || len(keys) == 0 {
 			return nil, fmt.Errorf("invalid JSON column %s.%s", m.Table, col)
@@ -66,7 +66,7 @@ func (my *tableSchema) jsonFields(d catalog.Dialect) ([]string, error) {
 			return nil, fmt.Errorf("cannot derive from a partial JSON update on %s", col)
 		}
 		obj := jsonObject{keys: map[string]string{}}
-		for _, key := range slices.Sorted(maps.Keys(keys)) {
+		for _, key := range sortedKeys(keys) {
 			def := keys[key]
 			name := strcase.ToCamel(key)
 			kind := def.kind()
@@ -218,7 +218,7 @@ func (my *statement) assignment(m *model, col string, value any) string {
 	if !ok {
 		return my.bindColumn(m, col, value)
 	}
-	keys := slices.Sorted(maps.Keys(patch))
+	keys := sortedKeys(patch)
 	values := make([]string, 0, len(keys))
 	var remove []string
 	for _, k := range keys {

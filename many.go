@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -219,17 +220,12 @@ func bindMany(p *model, r Many, tables map[string]*model, hidden map[string]map[
 	names[p.Name] = p
 	attach := func(src, dst *model, from, to End, set string) error {
 		field := from.Field
-		if field == "" {
-			field = dst.PublicName
-		}
+		field = cmp.Or(field, dst.PublicName)
 		ref, _ := strings.CutSuffix(field, "Key")
 		if !publicField(field) || src.types[src.key] == nil || src.columns[field].Name != "" || src.links[field].target != nil || src.Loaders[field].Load != nil || src.References[ref] != "" || src.References[field] != "" || src.many[field].target != nil {
 			return fmt.Errorf("%s.%s: conflicting collection name or hidden primary key; configure Many fields", src.Name, field)
 		}
-		if src.many == nil {
-			src.many = map[string]collection{}
-		}
-		src.many[field] = collection{p, dst, from.Column, to.Column, set, r.AfterSet}
+		ensureMap(&src.many)[field] = collection{p, dst, from.Column, to.Column, set, r.AfterSet}
 		return nil
 	}
 	if err := attach(left, right, r.From, r.To, r.Set); err != nil {

@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	gql "github.com/gql-go/graphql"
@@ -62,14 +61,7 @@ func editableMany(d catalog.Dialect, p *model, r Many, unique []catalog.UniqueKe
 }
 
 func memberID(v any) string {
-	switch id := v.(type) {
-	case time.Time:
-		return id.Format(time.RFC3339Nano)
-	case []byte:
-		return string(id)
-	default:
-		return loaderKey(v)
-	}
+	return loaderKey(databaseValue(v))
 }
 
 func membershipIDs(raw []any) map[string]bool {
@@ -146,7 +138,7 @@ func (my *Engine) replaceMembers(ctx context.Context, src *model, field string, 
 		maps.Copy(keys, set.old)
 		maps.Copy(keys, set.want)
 	}
-	for part := range slices.Chunk(slices.Sorted(maps.Keys(keys)), 400) {
+	for part := range slices.Chunk(sortedKeys(keys), 400) {
 		if err = my.lockMembers(ctx, db, c.target, target.Match, part, "target"); err != nil {
 			return 0, err
 		}
@@ -172,7 +164,7 @@ func (my *Engine) replaceMembers(ctx context.Context, src *model, field string, 
 				remove = append(remove, id, k)
 			}
 		}
-		after := slices.Sorted(maps.Keys(set.want))
+		after := sortedKeys(set.want)
 		for _, k := range after {
 			if set.old[k] {
 				continue
@@ -183,7 +175,7 @@ func (my *Engine) replaceMembers(ctx context.Context, src *model, field string, 
 			}
 		}
 		if c.afterSet != nil {
-			events = append(events, MembershipChange{ID: id, Before: slices.Sorted(maps.Keys(set.old)), After: after})
+			events = append(events, MembershipChange{ID: id, Before: sortedKeys(set.old), After: after})
 		}
 	}
 	for part := range slices.Chunk(remove, 400) {
@@ -235,14 +227,9 @@ func (my *Engine) readMembers(ctx context.Context, db Runner, c collection, scop
 	q := my.dialect.Quote
 	pair := q(c.from) + "," + q(c.to)
 	query := "SELECT " + pair + " FROM " + catalog.TableSQL(my.dialect, c.pivot.Table) + s.where() + " ORDER BY " + pair + " LIMIT " + s.bind(200*len(ids)+1) + my.dialect.(lockingDialect).LockRows()
-	rows, err := db.QueryContext(ctx, query, s.args...)
-	if err != nil {
-		return my.failed(ctx, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var from, to any
-		if err := rows.Scan(&from, &to); err != nil {
+	var from, to any
+	for err := range scanRows(ctx, db, query, s.args, &from, &to) {
+		if err != nil {
 			return my.failed(ctx, err)
 		}
 		set := sets[memberID(from)]
@@ -253,9 +240,6 @@ func (my *Engine) readMembers(ctx context.Context, db Runner, c collection, scop
 		if len(set.old) > 200 {
 			return errors.New("existing membership exceeds limit")
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return my.failed(ctx, err)
 	}
 	return nil
 }

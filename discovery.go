@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -41,10 +42,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 	if err != nil {
 		return nil, nil, err
 	}
-	options := c.Discovery
-	if options == nil {
-		options = &Discovery{}
-	}
+	options := cmp.Or(c.Discovery, &Discovery{})
 	hidden := map[string]map[string]bool{}
 	for _, path := range options.Exclude {
 		table, field, hasField := strings.Cut(path, ".")
@@ -55,10 +53,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		if !valid {
 			return nil, nil, fmt.Errorf("unknown exclusion %q", path)
 		}
-		if hidden[table] == nil {
-			hidden[table] = map[string]bool{}
-		}
-		hidden[table][field] = true
+		fieldSet(hidden, table)[field] = true
 	}
 	overrides := map[string]Resource{}
 	for _, r := range options.Overrides {
@@ -74,9 +69,6 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		}
 		r := overrides[table]
 		r.Table = table
-		if r.Name == "" {
-			r.Name = resourceName(table)
-		}
 		resources = append(resources, r)
 	}
 	if len(resources) == 0 && c.Management == nil {
@@ -94,10 +86,7 @@ func excludeColumns(hidden map[string]map[string]bool, r Resource, cols []catalo
 	}
 	for _, c := range cols {
 		if global[c.Name] {
-			if hidden[r.Table] == nil {
-				hidden[r.Table] = map[string]bool{}
-			}
-			hidden[r.Table][c.Name] = true
+			fieldSet(hidden, r.Table)[c.Name] = true
 		}
 	}
 	for _, fn := range r.Functions {
@@ -156,7 +145,9 @@ func numeric(c catalog.Column) bool {
 	return c.Type == "money" || t == gql.Int || t == gql.Float || c.Type == "int8" || c.Type == "bigint" || strings.HasPrefix(c.Type, "decimal") || strings.HasPrefix(c.Type, "numeric")
 }
 func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
-	var fields, groups, writes, sums []string
+	// Preserve explicit empty allowlists. Populate only unspecified capabilities.
+	fields, groups, sums := r.Fields == nil, r.Groups == nil, r.Sums == nil
+	writes := r.View == nil && r.Writable == nil
 	for field, col := range r.References {
 		if hidden[col] {
 			return fmt.Errorf("excluded column %s.%s used by reference %s", r.Table, col, field)
@@ -171,55 +162,43 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 		r.Tenant = "tenant_id"
 	}
 	for _, c := range cols {
-		if hidden[c.Name] || c.Name == r.Tenant || r.Fields != nil && !slices.Contains(r.Fields, c.Name) {
+		if hidden[c.Name] || c.Name == r.Tenant || !fields && !slices.Contains(r.Fields, c.Name) {
 			continue
 		}
 		typ := scalar(r.fieldKind(c))
 		if !identifier.MatchString(c.Name) || typ == nil && !c.Primary {
 			continue
 		}
-		fields = append(fields, c.Name)
-		if typ != jsonColumn && r.Arrays[c.Name].Table == "" && r.TextInputs[c.Name].Key == nil {
-			groups = append(groups, c.Name)
+		if fields {
+			r.Fields = append(r.Fields, c.Name)
 		}
-		if _, embedded := r.JSONRows[c.Name]; !embedded && r.derivedSource(c.Name) == "" && !c.Primary && !c.Generated && !slices.Contains(r.Presets, c.Name) {
-			writes = append(writes, c.Name)
+		if groups && typ != jsonColumn && r.Arrays[c.Name].Table == "" && r.TextInputs[c.Name].Key == nil {
+			r.Groups = append(r.Groups, c.Name)
 		}
-		if !c.Primary && numeric(c) {
-			sums = append(sums, c.Name)
+		if _, embedded := r.JSONRows[c.Name]; writes && !embedded && r.derivedSource(c.Name) == "" && !c.Primary && !c.Generated && !slices.Contains(r.Presets, c.Name) {
+			r.Writable = append(r.Writable, c.Name)
+		}
+		if sums && !c.Primary && numeric(c) {
+			r.Sums = append(r.Sums, c.Name)
 		}
 	}
-	if r.Fields == nil {
-		r.Fields = fields
-	}
+	r.Delete = r.Delete || r.View == nil
 	for _, f := range r.Fields {
 		if hidden[f] {
 			return fmt.Errorf("%s.%s is excluded", r.Table, f)
 		}
 	}
-	if r.View == nil {
-		if r.Writable == nil {
-			r.Writable = writes
-		}
-		r.Delete = true
-	}
-	if r.Groups == nil {
-		r.Groups = groups
-	}
-	if r.Sums == nil {
-		r.Sums = sums
-	}
 	return nil
 }
 
 func resourceName(table string) string {
-	var name string
-	for _, word := range strings.Split(inflection.Singular(table), "_") {
+	var name strings.Builder
+	for word := range strings.SplitSeq(inflection.Singular(table), "_") {
 		if word != "" {
-			name += strings.ToUpper(word[:1]) + word[1:]
+			name.WriteString(strings.ToUpper(word[:1]) + word[1:])
 		}
 	}
-	return name
+	return name.String()
 }
 
 // CatalogTables lists physical tables and only the views registered by the host.

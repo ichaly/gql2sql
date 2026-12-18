@@ -143,11 +143,11 @@ func newTableSchema(d catalog.Dialect, m *model, comments map[string]string, sor
 		if m.listColumn(f) {
 			continue
 		}
-		_, key, member := strings.Cut(f, ".")
-		name := strcase.ToCamel(f)
-		if member {
-			name = strcase.ToCamel(key)
+		name := f
+		if _, key, member := strings.Cut(f, "."); member {
+			name = key
 		}
+		name = strcase.ToCamel(name)
 		if name == "" || !identifier.MatchString(name) || t.physical[name] != "" {
 			return nil, fmt.Errorf("%s: invalid or conflicting column %s (%s)", m.Table, f, t.physical[name])
 		}
@@ -156,47 +156,34 @@ func newTableSchema(d catalog.Dialect, m *model, comments map[string]string, sor
 		if numberOutput != gql.String && m.types[f] == gql.String && numeric(column) {
 			m.types[f] = numberOutput
 		}
-		textType := m.types[f] == gql.String && !numeric(column) && !strings.Contains(column.Type, "time") && column.Type != "date" && column.Type != "uuid"
-		ops := columnComparisons(m.types[f], textType)
-		textComparison := "TextComparison"
-		if _, ok := d.(catalog.Regexp); ok && textType {
-			textComparison = "RegexTextComparison"
-			ops = append(ops, comparison{"regex", "REGEXP", "使用数据库正则表达式匹配，区分大小写。"}, comparison{"iRegex", "REGEXP", "使用数据库正则表达式匹配，忽略大小写。"})
-		}
 		elem := m.types[f]
-		if arr.Type != nil {
-			elem = arr.Type
-			ops = append(ops,
-				comparison{"overlaps", "OVERLAPS", "匹配至少一个相同元素，空列表无匹配。"},
-				comparison{"containsAll", "CONTAINS", "列包含输入的全部元素，忽略顺序和重复。"},
-				comparison{"containedIn", "CONTAINS", "列中的每个元素都在输入中，忽略顺序和重复。"},
-			)
-		}
 		external := m.TextInputs[f].Key != nil
-		if external {
-			ops = externalOps
+		var typ gql.Output = elem
+		comparisonName, ops := elem.Name()+"Comparison", scalarOps
+		switch {
+		case arr.Type != nil:
+			elem = arr.Type
+			typ = gql.NewList(required(elem))
+			comparisonName, ops = elem.Name()+"ArrayComparison", arrayOps
+		case external:
+			comparisonName, ops = "ExternalTextComparison", externalOps
+		case elem == jsonColumn:
+			ops = nullOps
+		case elem == gql.Boolean:
+			ops = booleanOps
+		case elem == gql.String && !numeric(column) && !strings.Contains(column.Type, "time") && column.Type != "date" && column.Type != "uuid":
+			comparisonName, ops = "TextComparison", textOps
+			if _, ok := d.(catalog.Regexp); ok {
+				comparisonName, ops = "RegexTextComparison", regexOps
+			}
 		}
 		t.comparisons[f] = ops
-		comparisonName := elem.Name() + "Comparison"
-		if arr.Type != nil {
-			comparisonName = elem.Name() + "ArrayComparison"
-		}
-		if textType {
-			comparisonName = textComparison
-		}
-		if external {
-			comparisonName = "ExternalTextComparison"
-		}
 		if comparisonTypes[comparisonName] == nil {
 			comparisonTypes[comparisonName] = comparisonInput(comparisonName, elem, ops, nil)
 		}
 		filter[name] = &gql.InputObjectFieldConfig{Type: comparisonTypes[comparisonName], Description: "过滤 " + m.Table + "." + f + "，显式 null 匹配 SQL NULL。"}
 		if m.types[f] != jsonColumn && !external {
 			order[name] = &gql.InputObjectFieldConfig{Type: sortDirection, Description: "按 " + f + " 排序。"}
-		}
-		var typ gql.Output = m.types[f]
-		if arr.Type != nil {
-			typ = gql.NewList(required(elem))
 		}
 		if numberOutput != gql.String && numeric(column) && (typ == gql.ID || typ == gql.String) {
 			typ = numberOutput
@@ -536,13 +523,10 @@ func linkTableSchemas(tables map[string]*tableSchema, d catalog.Dialect, unique 
 			if r.target == t {
 				t.selfKeys = append(t.selfKeys, f)
 			} else {
-				if t.bindings == nil {
-					t.bindings = map[string]string{}
-				}
 				if t.bindings[f] != "" {
 					return fmt.Errorf("ambiguous writable relation on %s.%s", t.model.Table, f)
 				}
-				t.bindings[f] = name
+				ensureMap(&t.bindings)[f] = name
 				t.writeKeys = append(t.writeKeys, f)
 			}
 		}
@@ -554,7 +538,7 @@ func linkTableSchemas(tables map[string]*tableSchema, d catalog.Dialect, unique 
 	}
 	for _, t := range tables {
 		m := t.model
-		for _, col := range slices.Sorted(maps.Keys(m.JSONRows)) {
+		for _, col := range sortedKeys(m.JSONRows) {
 			def := m.JSONRows[col]
 			child, err := def.compile(d, m, col, build)
 			if err != nil {
@@ -686,13 +670,9 @@ func databaseNumber() *gql.Scalar {
 		Description: "以 JSON 数字返回数据库数值，不经 float64 转换。输入支持数字及十进制数字字符串。读取大整数和高精度小数时客户端须使用精确数字解析器。",
 		Serialize:   number, ParseValue: number,
 		ParseLiteral: func(v ast.Value) any {
-			switch n := v.(type) {
-			case *ast.IntValue:
-				return number(n.Value)
-			case *ast.FloatValue:
-				return number(n.Value)
-			case *ast.StringValue:
-				return number(n.Value)
+			switch v.(type) {
+			case *ast.IntValue, *ast.FloatValue, *ast.StringValue:
+				return number(v.GetValue())
 			}
 			return nil
 		},
@@ -700,18 +680,12 @@ func databaseNumber() *gql.Scalar {
 }
 
 func (my *tableSchema) column(name string) string {
-	if f := my.physical[name]; f != "" {
-		return f
-	}
-	return name
+	return cmp.Or(my.physical[name], name)
 }
 func (my *tableSchema) inputRow(row map[string]any) map[string]any {
 	out := make(map[string]any, len(row))
 	for k, v := range row {
-		col := my.column(k)
-		if target := my.merges[k]; target != "" {
-			col = target
-		}
+		col := cmp.Or(my.merges[k], my.column(k))
 		if obj, ok := my.objects[col]; ok {
 			keys, _ := v.(map[string]any)
 			out[col] = obj.patch(keys)

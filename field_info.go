@@ -3,7 +3,6 @@ package gql2sql
 import (
 	"context"
 	"iter"
-	"maps"
 	"slices"
 	"strings"
 
@@ -40,7 +39,7 @@ func (my *Table) Links() []LinkInfo {
 		}
 		links = append(links, link)
 	}
-	for _, name := range slices.Sorted(maps.Keys(t.model.many)) {
+	for _, name := range sortedKeys(t.model.many) {
 		rel := t.model.many[name]
 		if rel.set != "" && !my.engine.readOnly {
 			links = append(links, LinkInfo{Name: name, Target: rel.target.Table, Set: rel.set})
@@ -54,7 +53,7 @@ func (my *Table) Links() []LinkInfo {
 // Use CanFilter for the current caller before offering a link.
 func (my *Table) FilterLinks() []LinkInfo {
 	var links []LinkInfo
-	for _, name := range slices.Sorted(maps.Keys(my.schema.relations)) {
+	for _, name := range sortedKeys(my.schema.relations) {
 		rel := my.schema.relations[name]
 		link := LinkInfo{Name: name, Target: rel.target.model.Table}
 		if rel.walk != nil {
@@ -62,7 +61,7 @@ func (my *Table) FilterLinks() []LinkInfo {
 		}
 		links = append(links, link)
 	}
-	for _, name := range slices.Sorted(maps.Keys(my.schema.unions)) {
+	for _, name := range sortedKeys(my.schema.unions) {
 		for _, b := range my.schema.unions[name].branches {
 			links = append(links, LinkInfo{Name: name + "." + b.target.model.PublicName, Target: b.target.model.Table})
 		}
@@ -94,7 +93,7 @@ func (my *Table) CanFilter(ctx context.Context, name string) bool {
 		return false
 	}
 	rel.filterKeys(field, parent, target)
-	if !allowed(t.model, slices.Sorted(maps.Keys(parent))) || !allowed(rel.target.model, slices.Sorted(maps.Keys(target))) {
+	if !allowed(t.model, sortedKeys(parent)) || !allowed(rel.target.model, sortedKeys(target)) {
 		return false
 	}
 	if rel.pivot != nil {
@@ -156,7 +155,7 @@ func (my *Table) Readable(ctx context.Context, column string) bool {
 // descending ranks. The caller still needs a readable dimension.
 func (my *Table) GroupRanks(ctx context.Context) iter.Seq2[string, string] {
 	return func(yield func(string, string) bool) {
-		for _, name := range slices.Sorted(maps.Keys(my.schema.computed)) {
+		for _, name := range sortedKeys(my.schema.computed) {
 			calc := my.schema.computed[name]
 			w := calc.Window
 			if !calc.grouped || w.Function != "rank" || !w.Descending || w.OrderBy != calc.Column || len(w.PartitionBy) != 0 {
@@ -188,7 +187,7 @@ func (my *Table) Fields() []FieldInfo {
 		insert = gql.GetNamed(a.Type).(*gql.InputObject).Fields()
 	}
 	metrics := map[string][]string{}
-	for _, name := range slices.Sorted(maps.Keys(t.measures)) {
+	for _, name := range sortedKeys(t.measures) {
 		measure := t.measures[name]
 		// Numeric metrics feed charts. Temporal extrema retain their string type.
 		if measure.column != "*" && measure.timeKind == "" {
@@ -206,7 +205,7 @@ func (my *Table) Fields() []FieldInfo {
 			}
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(t.computed)) {
+	for _, name := range sortedKeys(t.computed) {
 		if calc := t.computed[name]; len(calc.Args) == 0 && !calc.grouped {
 			fields = append(fields, name)
 		}

@@ -39,13 +39,13 @@ func (my JSONRows) compile(d catalog.Dialect, parent *model, column string, buil
 	}
 	name := parent.typeName + strcase.ToPascal(column)
 	m := &model{
-		Resource: Resource{Name: name, PublicName: strcase.ToCamel(name), Table: parent.Table + "." + column, Operations: []string{"list", "count", "stats"}},
+		Name: name, PublicName: strcase.ToCamel(name), Table: parent.Table + "." + column, Operations: []string{"list", "count", "stats"},
 		typeName: name, columns: map[string]catalog.Column{}, types: map[string]*gql.Scalar{},
 		// Preserve source order when explicit sort keys tie. Positions are not stable IDs.
 		keys: []string{"_position"},
 	}
 	projection := []string{"_position"}
-	for _, key := range slices.Sorted(maps.Keys(my.Fields)) {
+	for _, key := range sortedKeys(my.Fields) {
 		def := my.Fields[key]
 		kind := def.kind()
 		if kind == "" || !identifier.MatchString(key) {
@@ -66,16 +66,13 @@ func (my JSONRows) compile(d catalog.Dialect, parent *model, column string, buil
 	}
 	child.embedded = &embeddedSource{column: column, projection: strings.Join(projection, ","), text: unionKeyType(parent.columns[column].Type) == "text"}
 	if slices.Contains(parent.Writable, column) {
-		if parent.jsonRowInputs == nil {
-			parent.jsonRowInputs = make(map[string][]string)
-		}
 		paths := make([]string, 0, len(m.Fields))
 		fields := gql.InputObjectConfigFieldMap{}
 		for _, key := range m.Fields {
 			paths = append(paths, column+"."+key)
 			fields[child.names[key]] = &gql.InputObjectFieldConfig{Type: my.Fields[key].Type, Description: "写入 JSON 成员 " + key + "。"}
 		}
-		parent.jsonRowInputs[column] = paths
+		ensureMap(&parent.jsonRowInputs)[column] = paths
 		item := gql.NewInputObject(gql.InputObjectConfig{Name: name + "Input", Fields: fields, Description: "数组元素，整列替换时按输入顺序保存。"})
 		child.embedded.input = gql.NewList(required(item))
 	}
@@ -132,13 +129,7 @@ func (my *tableSchema) bindJSONRows(ctx context.Context, e *Engine, r Runner, ro
 				if id == nil {
 					continue
 				}
-				if targets == nil {
-					targets = make(map[*tableSchema]map[string]bool)
-				}
-				if targets[rel.target] == nil {
-					targets[rel.target] = make(map[string]bool)
-				}
-				targets[rel.target][fmt.Sprint(id)] = true
+				fieldSet(ensureMap(&targets), rel.target)[fmt.Sprint(id)] = true
 			}
 		}
 		row[col] = jsonParameter(objects)

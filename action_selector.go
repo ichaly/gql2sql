@@ -64,23 +64,15 @@ func (my *tableSchema) queryActionArgs(a *Action) gql.FieldConfigArgument {
 		if len(fields) != len(a.TargetFields)+1 || fields["id"] == nil || fields["id"].Type.String() != "ID!" {
 			return nil
 		}
-		for _, name := range slices.Sorted(maps.Keys(a.TargetFields)) {
+		for _, name := range sortedKeys(a.TargetFields) {
 			column := a.TargetFields[name]
 			field := fields[name]
 			if name == "id" || field == nil || m.types[column] == nil || my.names[column] == "" || m.Loaders[column].Load != nil || m.TextInputs[column].Resolve != nil {
 				return nil
 			}
 			_, required := field.Type.(*gql.NonNull)
-			switch field.Type.String() {
-			case "ID", "ID!":
-				if m.types[column] != gql.ID {
-					return nil
-				}
-			case "String", "String!":
-				if m.types[column] != gql.String {
-					return nil
-				}
-			default:
+			typ := m.types[column]
+			if typ != gql.ID && typ != gql.String || strings.TrimSuffix(field.Type.String(), "!") != typ.Name() {
 				return nil
 			}
 			a.targets = append(a.targets, actionField{name, column, required})
@@ -170,9 +162,9 @@ func (my *tableSchema) selectActionKeys(e *Engine, p gql.ResolveParams, runner R
 		return nil, err
 	}
 	if len(a.targets) > 0 {
-		selected, err = a.selectedItems(e, p, runner, root.direct, c.args)
+		selected, err = a.selectedItems(e, p, runner, root.target, c.args)
 	} else {
-		selected, err = e.queryKeys(p.Context, runner, root.direct, c.args, nil)
+		selected, err = e.queryKeys(p.Context, runner, root.target, c.args, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -260,11 +252,12 @@ func (my *tableCompiler) targetSQL(t *tableSchema, alias, from string, order []s
 	if !limited || checked && count < limit {
 		bound = int64(count) + 1
 	}
-	columns := alias + "." + my.dialect.Quote(t.model.key)
+	var columns strings.Builder
+	columns.WriteString(alias + "." + my.dialect.Quote(t.model.key))
 	for _, f := range my.targetFields {
-		columns += "," + alias + "." + my.dialect.Quote(f.column)
+		columns.WriteString("," + alias + "." + my.dialect.Quote(f.column))
 	}
-	query := "SELECT " + columns + from + " ORDER BY " + strings.Join(order, ",") + " LIMIT " + strconv.FormatInt(bound, 10)
+	query := "SELECT " + columns.String() + from + " ORDER BY " + strings.Join(order, ",") + " LIMIT " + strconv.FormatInt(bound, 10)
 	if offset > 0 {
 		query += " OFFSET " + strconv.Itoa(offset)
 	}
@@ -286,22 +279,12 @@ func (my *tableCompiler) targetLock(alias string) string {
 }
 
 func (my Action) selectedItems(e *Engine, p gql.ResolveParams, r Runner, q string, args []any) ([]any, error) {
-	rows, err := r.QueryContext(p.Context, q, args...)
-	if err != nil {
-		return nil, e.failed(p.Context, err)
-	}
-	defer rows.Close()
 	var items []any
 	seen := map[string]bool{}
 	var id string
-	dest := make([]any, len(my.targets)+1)
-	dest[0] = &id
-	values := make([]sql.NullString, len(my.targets))
-	for i := range values {
-		dest[i+1] = &values[i]
-	}
-	for rows.Next() {
-		if err := rows.Scan(dest...); err != nil {
+	values, dest := scanDestinations[sql.NullString](len(my.targets), &id)
+	for err := range scanRows(p.Context, r, q, args, dest...) {
+		if err != nil {
 			return nil, e.failed(p.Context, err)
 		}
 		if seen[id] {
@@ -320,9 +303,6 @@ func (my Action) selectedItems(e *Engine, p gql.ResolveParams, r Runner, q strin
 		}
 
 		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, e.failed(p.Context, err)
 	}
 	return items, nil
 }

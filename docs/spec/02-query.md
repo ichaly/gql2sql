@@ -17,6 +17,7 @@ query Read($id: ID!) { products(id: $id) { id name } }
 - 变量 `{"id":"1"}`
 - 预期结果　products 为 [{"id":"1","name":"茶"}]。改传 99 或跨租户 3 得 []。
 - 执行检查　主键等值绑定，检查 get。显式 null 拒绝，禁止退化为全表。
+- [渲染回归](22-compatibility.md#engine-size)按实际执行的根字段判断投影格式。同表两个别名可合并为一条 SQL。跳过其中一个后按单根处理，保留列表形状和租户隔离。
 - 原文与断言　[Example_queryByID](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L607)
 
 ## Q02 表名与响应别名 {#q02}

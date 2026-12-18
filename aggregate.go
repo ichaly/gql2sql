@@ -88,161 +88,146 @@ func (my *tableCompiler) aggregate(t *tableSchema, alias string, v any, measures
 	var compile func(*strings.Builder, any, int, bool) error
 	invalid := errors.New("invalid aggregate expression")
 	compile = func(sql *strings.Builder, input any, depth int, inside bool) error {
-		obj, _ := input.(map[string]any)
+		op, arg := singleOperand(input)
 		budget--
-		if depth > 12 || budget < 0 || len(obj) != 1 {
+		if depth > 12 || budget < 0 || arg == nil {
 			return invalid
 		}
-		for op, arg := range obj {
-			if arg == nil {
+		switch op {
+		case "sum", "avg", "min", "max":
+			if inside {
 				return invalid
 			}
-			switch op {
-			case "sum", "avg", "min", "max":
-				if inside {
-					return invalid
-				}
-				sql.WriteString(strings.ToUpper(op))
-				sql.WriteByte('(')
-				if err := compile(sql, arg, depth+1, true); err != nil {
+			sql.WriteString(strings.ToUpper(op))
+			sql.WriteByte('(')
+			if err := compile(sql, arg, depth+1, true); err != nil {
+				return err
+			}
+			sql.WriteByte(')')
+		case "case":
+			choice, _ := arg.(map[string]any)
+			arms, _ := choice["arms"].([]any)
+			if !inside || len(arms) == 0 || len(arms) > budget/2 {
+				return invalid
+			}
+			hasColumn = true
+			sql.WriteString("CASE")
+			for _, raw := range arms {
+				budget--
+				arm, _ := raw.(map[string]any)
+				when, _ := arm["when"].(map[string]any)
+				term, err := predicate(when)
+				if err != nil {
 					return err
 				}
-				sql.WriteByte(')')
-			case "case":
-				choice, _ := arg.(map[string]any)
-				arms, _ := choice["arms"].([]any)
-				if !inside || len(arms) == 0 || len(arms) > budget/2 {
-					return invalid
+				sql.WriteString(" WHEN ")
+				sql.WriteString(term)
+				sql.WriteString(" THEN ")
+				if err := compile(sql, arm["then"], depth+1, true); err != nil {
+					return err
 				}
-				hasColumn = true
-				sql.WriteString("CASE")
-				for _, raw := range arms {
-					budget--
-					arm, _ := raw.(map[string]any)
-					when, _ := arm["when"].(map[string]any)
-					term, err := predicate(when)
-					if err != nil {
-						return err
-					}
-					sql.WriteString(" WHEN ")
-					sql.WriteString(term)
-					sql.WriteString(" THEN ")
-					if err := compile(sql, arm["then"], depth+1, true); err != nil {
-						return err
-					}
+			}
+			if fallback := choice["else"]; fallback != nil {
+				sql.WriteString(" ELSE ")
+				if err := compile(sql, fallback, depth+1, true); err != nil {
+					return err
 				}
-				if fallback := choice["else"]; fallback != nil {
-					sql.WriteString(" ELSE ")
-					if err := compile(sql, fallback, depth+1, true); err != nil {
-						return err
-					}
-				}
-				sql.WriteString(" END")
-			case "value":
-				sql.WriteString("CAST(")
-				sql.WriteString(my.bind(arg))
-				sql.WriteString(" AS FLOAT(53))")
-			case "column", "related":
-				if !inside {
-					return invalid
-				}
-				hasColumn = true
-				src, ref := t, alias
-				var parent *columnJoin
-				path := ""
-				for hops := 0; op == "related"; hops++ {
-					fields, _ := arg.(map[string]any)
-					budget--
-					if len(fields) != 1 || hops >= 3 || budget < 0 || depth+hops+1 > 12 {
-						return invalid
-					}
-					for name, val := range fields {
-						rel := src.relations[name]
-						next, _ := val.(map[string]any)
-						if rel.target == nil || rel.list || rel.target.numbers == nil || len(next) != 1 {
-							return invalid
-						}
-						if parent == nil {
-							path = name
-							measures[name] = true
-							for _, key := range rel.keys {
-								measures[key.parent] = true
-							}
-						} else {
-							path += "." + name
-							parent.measures = append(parent.measures, name)
-							for _, key := range rel.keys {
-								parent.Reads = append(parent.Reads, key.parent)
-								parent.measures = append(parent.measures, key.parent)
-							}
-						}
-						parent = link(path)
-						src, ref = rel.target, parent.alias
-						if operand, ok := next["column"]; ok {
-							op, arg = "column", operand
-						} else {
-							arg = next["related"]
-						}
-					}
-				}
-				col, _ := arg.(string)
-				if op != "column" {
+			}
+			sql.WriteString(" END")
+		case "value":
+			sql.WriteString("CAST(")
+			sql.WriteString(my.bind(arg))
+			sql.WriteString(" AS FLOAT(53))")
+		case "column", "related":
+			if !inside {
+				return invalid
+			}
+			hasColumn = true
+			src, ref := t, alias
+			var parent *columnJoin
+			path := ""
+			for hops := 0; op == "related"; hops++ {
+				name, val := singleOperand(arg)
+				budget--
+				rel := src.relations[name]
+				if hops >= 3 || budget < 0 || depth+hops+1 > 12 || rel.target == nil || rel.list || rel.target.numbers == nil {
 					return invalid
 				}
 				if parent == nil {
-					measures[col] = true
+					path = name
+					measures[name] = true
+					for _, key := range rel.keys {
+						measures[key.parent] = true
+					}
 				} else {
-					parent.Reads = append(parent.Reads, col)
-					parent.measures = append(parent.measures, col)
-				}
-				if col == "" || src.names[col] == "" || !slices.Contains(src.model.Sums, col) {
-					return invalid
-				}
-				sql.WriteString("CAST(")
-				sql.WriteString(src.value(my.dialect, ref, col))
-				sql.WriteString(" AS FLOAT(53))")
-			default:
-				if fn := statisticalFunctions[op]; fn != "" {
-					stats, ok := my.dialect.(catalog.Statistics)
-					if inside || !ok {
-						return invalid
+					path += "." + name
+					parent.measures = append(parent.measures, name)
+					for _, key := range rel.keys {
+						parent.Reads = append(parent.Reads, key.parent)
+						parent.measures = append(parent.measures, key.parent)
 					}
-					start := len(my.args)
-					var operand strings.Builder
-					if err := compile(&operand, arg, depth+1, true); err != nil {
-						return err
-					}
-					expression, copies := stats.Statistic(fn, operand.String())
-					// SQLite uses the operand for both the moment and COUNT. Repeat
-					// only this operand's bindings, without recompiling its joins.
-					params := my.args[start:]
-					for i := 1; i < copies; i++ {
-						my.args = append(my.args, params...)
-					}
-					sql.WriteString(expression)
-					break
 				}
-				pair, _ := arg.([]any)
-				symbol := arithmetic[op]
-				if len(pair) != 2 || symbol == "" {
-					return invalid
-				}
-				sql.WriteByte('(')
-				if err := compile(sql, pair[0], depth+1, inside); err != nil {
-					return err
-				}
-				sql.WriteString(symbol)
-				if op == "div" {
-					sql.WriteString("NULLIF(")
-				}
-				if err := compile(sql, pair[1], depth+1, inside); err != nil {
-					return err
-				}
-				if op == "div" {
-					sql.WriteString(",0)")
-				}
-				sql.WriteByte(')')
+				parent = link(path)
+				src, ref = rel.target, parent.alias
+				op, arg = singleOperand(val)
 			}
+			col, _ := arg.(string)
+			if op != "column" {
+				return invalid
+			}
+			if parent == nil {
+				measures[col] = true
+			} else {
+				parent.Reads = append(parent.Reads, col)
+				parent.measures = append(parent.measures, col)
+			}
+			if col == "" || src.names[col] == "" || !slices.Contains(src.model.Sums, col) {
+				return invalid
+			}
+			sql.WriteString("CAST(")
+			sql.WriteString(src.value(my.dialect, ref, col))
+			sql.WriteString(" AS FLOAT(53))")
+		default:
+			if fn := statisticalFunctions[op]; fn != "" {
+				stats, ok := my.dialect.(catalog.Statistics)
+				if inside || !ok {
+					return invalid
+				}
+				start := len(my.args)
+				var operand strings.Builder
+				if err := compile(&operand, arg, depth+1, true); err != nil {
+					return err
+				}
+				expression, copies := stats.Statistic(fn, operand.String())
+				// SQLite uses the operand for both the moment and COUNT. Repeat
+				// only this operand's bindings, without recompiling its joins.
+				params := my.args[start:]
+				for i := 1; i < copies; i++ {
+					my.args = append(my.args, params...)
+				}
+				sql.WriteString(expression)
+				break
+			}
+			pair, _ := arg.([]any)
+			symbol := arithmetic[op]
+			if len(pair) != 2 || symbol == "" {
+				return invalid
+			}
+			sql.WriteByte('(')
+			if err := compile(sql, pair[0], depth+1, inside); err != nil {
+				return err
+			}
+			sql.WriteString(symbol)
+			if op == "div" {
+				sql.WriteString("NULLIF(")
+			}
+			if err := compile(sql, pair[1], depth+1, inside); err != nil {
+				return err
+			}
+			if op == "div" {
+				sql.WriteString(",0)")
+			}
+			sql.WriteByte(')')
 		}
 		return nil
 	}

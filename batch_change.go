@@ -49,7 +49,7 @@ func (my *tableSchema) parseChanges(items []any, restore, intermediate bool) (*c
 		}
 	}
 	batch.ids, batch.patches, batch.columns, batch.guarded = ids, patches, columns, guarded
-	batch.inputs = slices.Sorted(maps.Keys(columns))
+	batch.inputs = sortedKeys(columns)
 	return batch, nil
 }
 
@@ -81,7 +81,7 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 	m := my.model
 	ids, patches := batch.ids, batch.patches
 	access := m.inputNames(batch.inputs, patches...)
-	c := tableCompiler{engine: e, statement: statement{dialect: e.dialect}}
+	c := tableCompiler{engine: e, dialect: e.dialect}
 	var condition string
 	filters := []string{m.key}
 	if filter != nil || batch.guarded {
@@ -118,7 +118,7 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 			checks.WriteString(" ELSE TRUE END")
 			c.conditions = append(c.conditions, checks.String())
 		}
-		filters = slices.Sorted(maps.Keys(used))
+		filters = sortedKeys(used)
 	}
 	g, err := e.authorize(p.Context, m, Access{Action: "update", Inputs: access, Filters: filters, Fields: slices.Concat(access, filters)})
 	if err != nil {
@@ -208,7 +208,7 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 		}
 	}
 	if inputs == nil || len(m.Derived) > 0 {
-		inputs = slices.Sorted(maps.Keys(columns))
+		inputs = sortedKeys(columns)
 	}
 	// One key per target, then a key/value pair per assigned column.
 	bindings := len(ids) + len(g.Match)

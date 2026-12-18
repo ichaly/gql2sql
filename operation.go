@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -23,22 +24,50 @@ func failure(message string) *gql.Result {
 	return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: message}}}
 }
 
-// A supplied document always goes through exact registration checks.
-func (my *Engine) document(doc, name string) string {
-	if doc == "" && name != "" {
-		return my.named[name]
+// The selected operation belongs to this request, never to the document cache.
+// WebSocket selects it before dispatch. Go and HTTP select it on execution.
+type operationRequest struct {
+	Query     string         `json:"query"`
+	Operation string         `json:"operationName"`
+	Variables map[string]any `json:"variables"`
+
+	doc          *ast.Document
+	op           *ast.OperationDefinition
+	unregistered bool
+}
+
+func (my *Engine) selectOperation(req *operationRequest, expected string) *gql.Result {
+	if my.lifetime.Err() != nil {
+		return failure(retiredMessage)
 	}
-	return doc
+	if req.op != nil {
+		return nil
+	}
+	doc := req.Query
+	if doc == "" && req.Operation != "" {
+		doc = my.named[req.Operation]
+	}
+	req.unregistered = len(my.documents) > 0 && !my.documents[doc]
+	if req.unregistered && !my.managed {
+		return failure("unregistered document")
+	}
+	parsed, errs := my.prepare(doc)
+	if len(errs) > 0 {
+		return &gql.Result{Errors: errs}
+	}
+	op, err := operation(parsed, req.Operation)
+	if err != nil {
+		return failure(cmp.Or(expected, err.Error()))
+	}
+	req.doc, req.op = parsed, op
+	return nil
 }
 
 func operation(doc *ast.Document, name string) (*ast.OperationDefinition, error) {
 	var found *ast.OperationDefinition
 	for _, def := range doc.Definitions {
 		op, ok := def.(*ast.OperationDefinition)
-		if !ok {
-			continue
-		}
-		if name != "" && (op.Name == nil || op.Name.Value != name) {
+		if !ok || name != "" && (op.Name == nil || op.Name.Value != name) {
 			continue
 		}
 		if found != nil {
@@ -64,15 +93,20 @@ func parseDocument(text string) (*ast.Document, error) {
 	return doc, budget(doc)
 }
 
-// Count expanded selections before validation, including introspection and
-// fragments, so validation and execution share a bounded input contract.
-func budget(doc *ast.Document) error {
+func fragmentSets(doc *ast.Document) map[string]*ast.SelectionSet {
 	fragments := map[string]*ast.SelectionSet{}
 	for _, d := range doc.Definitions {
 		if f, ok := d.(*ast.FragmentDefinition); ok {
 			fragments[f.Name.Value] = f.SelectionSet
 		}
 	}
+	return fragments
+}
+
+// Count expanded selections before validation, including introspection and
+// fragments, so validation and execution share a bounded input contract.
+func budget(doc *ast.Document) error {
+	fragments := fragmentSets(doc)
 	remaining := querylimit.Selections
 	var root string
 	var walk func(*ast.SelectionSet, int, bool) error
@@ -95,13 +129,10 @@ func budget(doc *ast.Document) error {
 			case *ast.Field:
 				child, directives, childRoot = n.SelectionSet, n.Directives, false
 				if subscriptionRoot {
-					name := n.Name.Value
-					if strings.HasPrefix(name, "__") {
+					if strings.HasPrefix(n.Name.Value, "__") {
 						return errors.New("subscription root cannot be an introspection field")
 					}
-					if n.Alias != nil {
-						name = n.Alias.Value
-					}
+					name := responseName(n)
 					if root != "" && root != name {
 						return errors.New("subscription requires one root field")
 					}

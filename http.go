@@ -16,9 +16,7 @@ import (
 )
 
 type request struct {
-	Query      string         `json:"query"`
-	Operation  string         `json:"operationName"`
-	Variables  map[string]any `json:"variables"`
+	operationRequest
 	Extensions struct {
 		Persisted *struct {
 			Version int    `json:"version"`
@@ -65,7 +63,7 @@ func (my *Engine) resolveDocument(req *request) *gql.Result {
 }
 
 func (my *Engine) executeRequest(ctx context.Context, req *request) *gql.Result {
-	result := my.Execute(ctx, req.Query, req.Operation, req.Variables)
+	result := my.run(ctx, execution{runner: my.db, pooled: true}, &req.operationRequest)
 	my.remember(req, result)
 	return result
 }
@@ -87,17 +85,17 @@ func (my *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		http.Error(w, "POST required", 405)
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
 		return
 	}
 	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if media != "application/json" {
-		http.Error(w, "application/json required", 415)
+		http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
 		return
 	}
 	var req request
 	if !req.decode(http.MaxBytesReader(w, r.Body, 1<<20)) {
-		http.Error(w, "invalid JSON request", 400)
+		http.Error(w, "invalid JSON request", http.StatusBadRequest)
 		return
 	}
 	if result := my.resolveDocument(&req); result != nil {
@@ -121,14 +119,14 @@ func (my *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (my *Engine) serveStream(w http.ResponseWriter, r *http.Request, req request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stream, err := my.Subscribe(ctx, req.Query, req.Operation, req.Variables)
+	stream, err := my.subscribe(ctx, &req.operationRequest)
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	control := http.NewResponseController(w)
 	if err := control.SetWriteDeadline(time.Time{}); err != nil {
-		http.Error(w, "streaming unavailable", 503)
+		http.Error(w, "streaming unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

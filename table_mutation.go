@@ -51,7 +51,7 @@ func (my *tableSchema) conflictDescription() string {
 	if len(keys) == 0 {
 		return "仅用于提供显式主键的单行 insert。其他约束错误仍会中止事务。"
 	}
-	names := slices.Sorted(maps.Keys(keys))
+	names := sortedKeys(keys)
 	for _, name := range names {
 		m.conflictKeys = append(m.conflictKeys, keys[name])
 	}
@@ -236,16 +236,14 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		}
 	}
 	expected, checked := p.Args["expectedCount"].(int)
-	if checked && (expected < 1 || !hasWhere || op != "update" && op != "delete") {
+	switch {
+	case checked && (expected < 1 || !hasWhere || op != "update" && op != "delete"):
 		return nil, errors.New("expectedCount requires a positive count and an update or delete with where")
-	}
-	if expected > 200 && (!discard || len(links) > 0) {
+	case expected > 200 && (!discard || len(links) > 0):
 		return nil, errors.New("expectedCount above 200 requires returnRows:false without related writes")
-	}
-	if op == "moveTo" {
+	case op == "moveTo":
 		return my.moveTo(e, p, runner)
-	}
-	if op == "changes" {
+	case op == "changes":
 		return my.changeBatch(e, p, runner, filter, nil)
 	}
 	if id := p.Args["id"]; id != nil {
@@ -293,14 +291,14 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		if op == "update" && len(patch) == 0 {
 			return nil, errors.New("empty update")
 		}
-		c := tableCompiler{engine: e, statement: statement{dialect: e.dialect}}
+		c := tableCompiler{engine: e, dialect: e.dialect}
 		s := &c.statement
 		used := map[string]bool{}
 		cond, err := c.predicate(p.Context, my, e.dialect.Quote(m.Table), filter, used, 0, nil)
 		if err != nil {
 			return nil, err
 		}
-		inputs, filters := m.inputNames(slices.Sorted(maps.Keys(patch)), patch), slices.Sorted(maps.Keys(used))
+		inputs, filters := m.inputNames(sortedKeys(patch), patch), sortedKeys(used)
 		g, err := e.authorize(p.Context, m, Access{Action: op, Inputs: inputs, Filters: filters, Fields: slices.Concat(inputs, filters)})
 		if err != nil {
 			return nil, err
@@ -349,8 +347,8 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		}
 		if len(ids) == 0 {
 			if op == "update" && len(filter) == 1 && !m.checksPatch(patch) {
-				if k, ok := filter[my.names[m.key]].(map[string]any); ok && len(k) == 1 && k["eq"] != nil {
-					ids := []any{k["eq"]}
+				if id := equalValue(filter[my.names[m.key]]); id != nil {
+					ids := []any{id}
 					if err := my.changeRows(p.Context, e, runner, op, patch, ids, g); err != nil {
 						return nil, err
 					}
@@ -419,23 +417,15 @@ func (my *tableSchema) lockQuery(s *statement, projection string, limit int) str
 }
 
 func (my *Engine) queryKeys(ctx context.Context, runner Runner, query string, args, ids []any) ([]any, error) {
-	rows, err := runner.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, my.failed(ctx, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id any
-		if err := rows.Scan(&id); err != nil {
+	var id any
+	for err := range scanRows(ctx, runner, query, args, &id) {
+		if err != nil {
 			return nil, my.failed(ctx, err)
 		}
 		if b, ok := id.([]byte); ok {
 			id = string(b)
 		}
 		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, my.failed(ctx, err)
 	}
 	return ids, nil
 }
@@ -473,7 +463,7 @@ func (my *tableSchema) updateExisting(e *Engine, ctx context.Context, runner Run
 		delete(patch, col)
 	}
 	delete(patch, m.key)
-	fields := m.inputNames(slices.Sorted(maps.Keys(patch)), patch)
+	fields := m.inputNames(sortedKeys(patch), patch)
 	grant, err := e.authorize(ctx, m, Access{Action: "update", Inputs: fields, Filters: []string{m.key}, Fields: append(slices.Clone(fields), m.key)})
 	if err != nil {
 		return nil, err
@@ -497,7 +487,7 @@ func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner,
 		return []map[string]any{}, nil
 	}
 	b := e.newReadBatch()
-	c := b.compiler
+	c := &b.compiler
 	c.affected = true
 	if keyed {
 		c.keyed = my.model.key
@@ -506,7 +496,7 @@ func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner,
 	if order, where := p.Args["orderBy"], p.Args["returning"]; order != nil || where != nil {
 		args = map[string]any{"orderBy": order, "where": where}
 	}
-	root, err := c.selectRows(my, p, args, 0, "", func(alias string, filters map[string]bool, _ *cursorGrants) (string, error) {
+	return b.read(my, p, r, args, func(alias string, filters map[string]bool, _ *cursorGrants) (string, error) {
 		// Authorize identical filter columns for a new row and a conflict.
 		filters[my.model.key] = true
 		var target []string
@@ -532,14 +522,6 @@ func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner,
 		}
 		return strings.Join(where, " AND "), nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	b.roots = []rootSelection{root}
-	if err := b.fetch(p.Context, r); err != nil {
-		return nil, err
-	}
-	return b.values[0].([]map[string]any), nil
 }
 
 func (my *model) prepareWrite(ctx context.Context, row, scope map[string]any, creating bool) error {
@@ -578,13 +560,12 @@ func (my *model) prepareWrite(ctx context.Context, row, scope map[string]any, cr
 
 func (my *tableSchema) validatePatch(patch map[string]any, g Grant) error {
 	for f := range patch {
-		if fixedColumn(g.Match, f) {
+		switch {
+		case fixedColumn(g.Match, f):
 			return fmt.Errorf("cannot assign scoped field %s", f)
-		}
-		if !slices.Contains(my.model.Writable, f) {
+		case !slices.Contains(my.model.Writable, f):
 			return fmt.Errorf("field %s is not writable", f)
-		}
-		if patch[f] == nil && my.model.columns[f].Required {
+		case patch[f] == nil && my.model.columns[f].Required:
 			return fmt.Errorf("field %s cannot be null", f)
 		}
 	}
@@ -600,7 +581,7 @@ func (my *tableSchema) assign(ctx context.Context, s *statement, patch map[strin
 		return "", err
 	}
 	var sets []string
-	for _, f := range slices.Sorted(maps.Keys(patch)) {
+	for _, f := range sortedKeys(patch) {
 		sets = append(sets, s.dialect.Quote(f)+"="+s.assignment(my.model, f, patch[f]))
 	}
 	return strings.Join(sets, ","), nil
@@ -622,7 +603,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		}
 		selected = my.selected(p.Info)
 		delete(selected, "__typename")
-		keys = slices.Sorted(maps.Keys(selected))
+		keys = sortedKeys(selected)
 		for _, f := range keys {
 			if m.types[f] == nil || m.listColumn(f) || my.conditional(f, selected[f]) {
 				return nil, false, nil
@@ -636,7 +617,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 			return nil, false, nil
 		}
 	}
-	c := tableCompiler{engine: e, statement: statement{dialect: e.dialect}}
+	c := tableCompiler{engine: e, dialect: e.dialect}
 	table := catalog.TableSQL(e.dialect, m.Table)
 	query := "DELETE FROM " + table
 	if op == "update" {
@@ -738,7 +719,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 		if i > 0 && (input[m.key] == nil) != (rows[0][m.key] == nil) {
 			return nil, batch.at(i, errors.New("bulk insert cannot mix supplied and generated keys"))
 		}
-		keys := m.inputNames(slices.Sorted(maps.Keys(input)), input)
+		keys := m.inputNames(sortedKeys(input), input)
 		g, err := e.authorize(ctx, m, Access{Action: "create", Fields: keys, Inputs: keys})
 		if err != nil {
 			return nil, batch.at(i, err)
@@ -801,7 +782,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 	// Only merge adjacent rows. Regrouping by shape would reorder generated
 	// keys and self-references. Missing columns retain database defaults.
 	for start := 0; start < len(rows); {
-		cols := slices.Sorted(maps.Keys(rows[start]))
+		cols := sortedKeys(rows[start])
 		end := start + 1
 		for end < len(rows) && sameInsertColumns(rows[end], cols) {
 			end++
@@ -847,15 +828,10 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 }
 
 func sameInsertColumns(row map[string]any, cols []string) bool {
-	if len(row) != len(cols) {
-		return false
-	}
-	for _, col := range cols {
-		if _, ok := row[col]; !ok {
-			return false
-		}
-	}
-	return true
+	return len(row) == len(cols) && !slices.ContainsFunc(cols, func(col string) bool {
+		_, ok := row[col]
+		return !ok
+	})
 }
 
 type insertPlan struct {

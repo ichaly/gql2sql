@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,9 +26,7 @@ func (my *Schema) KeyReaders(columns map[string]string) (map[string]*KeyReader, 
 		if t == nil || t.Key() == "" || t.Field(t.Key()) == "" || !t.Supports("list") {
 			return nil, fmt.Errorf("invalid lookup table %q", name)
 		}
-		if col == "" {
-			col = t.Key()
-		}
+		col = cmp.Or(col, t.Key())
 		if col != t.Key() {
 			m := t.schema.model
 			if t.Field(col) == "" || (m.types[col] != gql.String && m.types[col] != gql.ID) || m.TextInputs[col].Load != nil || m.Arrays[col].Type != nil {
@@ -46,9 +45,6 @@ func (my *Schema) KeyReaders(columns map[string]string) (map[string]*KeyReader, 
 // RequireTenantKeys verifies that each table can contain at most one row
 // per tenant. It does not expose the tenant column to GraphQL.
 func (my *Schema) RequireTenantKeys(tables []string) error {
-	if len(tables) == 0 {
-		return nil
-	}
 	columns := make(map[string]string, len(tables))
 	for _, name := range tables {
 		t := my.Table(name)
@@ -96,20 +92,15 @@ func (my *KeyReader) ReadKeys(p gql.ResolveParams, r Runner, ids []any) ([]map[s
 		}
 	}
 	b := my.engine.newReadBatch()
-	c := b.compiler
+	c := &b.compiler
 	c.keyed = my.column
-	root, err := c.selectRows(t, p, map[string]any{"limit": len(ids)}, 0, "", func(alias string, filters map[string]bool, _ *cursorGrants) (string, error) {
+	rows, err := b.read(t, p, r, map[string]any{"limit": len(ids)}, func(alias string, filters map[string]bool, _ *cursorGrants) (string, error) {
 		filters[my.column] = true
 		return inList(&c.statement, alias+"."+c.dialect.Quote(my.column), ids), nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	b.roots = []rootSelection{root}
-	if err := b.fetch(p.Context, r); err != nil {
-		return nil, err
-	}
-	rows := b.values[0].([]map[string]any)
 	index := make(map[string]map[string]any, len(rows))
 	for _, row := range rows {
 		index[loaderKey(row[my.column])] = row

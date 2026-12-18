@@ -84,17 +84,12 @@ func (my *tableSchema) moveTo(e *Engine, p gql.ResolveParams, r Runner) ([]map[s
 	q := e.dialect.Quote
 	key := q(m.key)
 	query := my.lockQuery(&s, key+","+q(m.SortField), 0)
-	rows, err := r.QueryContext(ctx, query, s.args...)
-	if err != nil {
-		return nil, e.failed(ctx, err)
-	}
-	defer rows.Close()
 	buffer := rankBuffers.Get().(*rankBuffer)
 	defer buffer.release()
 	var item rankedRow
 	var keyBytes sql.RawBytes
-	for rows.Next() {
-		if err := rows.Scan(&keyBytes, &item.old); err != nil {
+	for err := range scanRows(ctx, r, query, s.args, &keyBytes, &item.old) {
+		if err != nil {
 			return nil, e.failed(ctx, err)
 		}
 		// RawBytes expires at Next. Only changed keys need owned strings.
@@ -102,9 +97,6 @@ func (my *tableSchema) moveTo(e *Engine, p gql.ResolveParams, r Runner) ([]map[s
 		buffer.keys = append(buffer.keys, keyBytes...)
 		item.key = buffer.keys[start:]
 		buffer.rows = append(buffer.rows, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, e.failed(ctx, err)
 	}
 	items := buffer.rows
 	if err := moveRanks(items, fmt.Sprint(from), fmt.Sprint(to)); err != nil {

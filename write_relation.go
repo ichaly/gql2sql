@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,9 +32,7 @@ func (my *tableSchema) writeInput(column string, create bool) (string, gql.Input
 	}
 	name := my.bindings[column]
 	if a := my.model.Arrays[column]; a.Type != nil {
-		if name == "" {
-			name = my.names[column]
-		}
+		name = cmp.Or(name, my.names[column])
 		return name, gql.NewList(required(a.Type))
 	}
 	if name == "" {
@@ -78,28 +77,19 @@ func (my *tableSchema) addChildren(roots gql.Fields) {
 		back := target.bindings[fk]
 		root := roots[target.model.PublicName]
 		if root != nil && root.Args["changes"] != nil && my.model.allows("list") && my.model.types[my.model.key] != nil && (back != "" || target == my && slices.Contains(my.selfKeys, fk)) {
-			if attach == nil {
-				attach = gql.InputObjectConfigFieldMap{}
-			}
-			attach[name] = &gql.InputObjectFieldConfig{Type: target.attachment(), Description: "将已有记录绑定至父记录，任一不可用时回滚。"}
+			ensureMap(&attach)[name] = &gql.InputObjectFieldConfig{Type: target.attachment(), Description: "将已有记录绑定至父记录，任一不可用时回滚。"}
 			if target == my {
 				parent.Args["returning"] = inputArg(my.where, "自关联 attach 或 detach 后，从本次写入的父行及移入、移出的子行中筛选回读结果。省略时只返回父行。")
 			}
 			if parent.Args["changes"] != nil && !target.model.columns[fk].Required {
-				if detach == nil {
-					detach = gql.InputObjectConfigFieldMap{}
-				}
-				detach[name] = &gql.InputObjectFieldConfig{Type: target.attachment(), Description: "仅清空当前父记录下指定子记录的外键。"}
+				ensureMap(&detach)[name] = &gql.InputObjectFieldConfig{Type: target.attachment(), Description: "仅清空当前父记录下指定子记录的外键。"}
 			}
 		}
 		if my.insertFields == nil || back == "" || target.relations[back].reverse != name || len(target.insertFields) < 2 {
 			continue
 		}
 		typ := gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Nested" + strcase.ToPascal(name) + "Row", Fields: target.withChildren(back)})
-		if my.children == nil {
-			my.children = gql.InputObjectConfigFieldMap{}
-		}
-		my.children[name] = &gql.InputObjectFieldConfig{Type: gql.NewList(required(typ)), Description: "同一事务批量新增子记录，自动绑定父键。每个关联最多 200 条，可逐行省略可选字段。"}
+		ensureMap(&my.children)[name] = &gql.InputObjectFieldConfig{Type: gql.NewList(required(typ)), Description: "同一事务批量新增子记录，自动绑定父键。每个关联最多 200 条，可逐行省略可选字段。"}
 	}
 	if len(attach) > 0 {
 		parent.Args["attach"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Attachments", Fields: attach}), "配合单条 insert 或按 id 更新，移入已有子记录。不能与 onConflict 同用，自关联要求父记录保持为根节点。")
@@ -171,13 +161,10 @@ func (my *tableSchema) insertChildren(e *Engine, ctx context.Context, r Runner, 
 			if len(children) == 0 || my.children[name] == nil {
 				continue
 			}
-			if batches == nil {
-				batches = map[string]*insertBatch{}
-			}
 			batch := batches[name]
 			if batch == nil {
 				batch = &insertBatch{parent: my.relations[name].keys[0].child}
-				batches[name] = batch
+				ensureMap(&batches)[name] = batch
 			}
 			if len(batch.items)+len(children) > 200 {
 				return errors.New("at most 200 children per relation")
@@ -189,7 +176,7 @@ func (my *tableSchema) insertChildren(e *Engine, ctx context.Context, r Runner, 
 			}
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(batches)) {
+	for _, name := range sortedKeys(batches) {
 		if _, err := my.relations[name].target.insertRows(e, ctx, r, batches[name], depth+1); err != nil {
 			if failure, ok := err.(*inputError); ok {
 				offset := failure.row
@@ -279,7 +266,7 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 		rel := my.relations[my.bindings[column]]
 		target, key := rel.target, rel.keys[0].child
 		ids := map[string]bool{}
-		guards := tableCompiler{engine: e, statement: statement{dialect: e.dialect}}
+		guards := tableCompiler{engine: e, dialect: e.dialect}
 		var filters map[string]bool
 		var inserts []any
 		var parents []int
@@ -358,7 +345,7 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 func (my *tableSchema) checkTargets(e *Engine, ctx context.Context, r Runner, g Grant, key string, ids map[string]bool, s statement) error {
 	s.dialect = e.dialect
 	s.restrict(g.Match)
-	matchIDs(&s, key, slices.Sorted(maps.Keys(ids)))
+	matchIDs(&s, key, sortedKeys(ids))
 	found, err := e.queryKeys(ctx, r, my.lockQuery(&s, e.dialect.Quote(key), 0), s.args, nil)
 	if err != nil {
 		return err
@@ -428,7 +415,7 @@ func (my *Engine) targetGrant(ctx context.Context, m *model, column string, used
 	key := []string{column}
 	filters := key
 	if used != nil {
-		filters = slices.Sorted(maps.Keys(used))
+		filters = sortedKeys(used)
 	}
 	return my.authorize(ctx, m, Access{Action: "list", Fields: filters, Reads: key, Filters: filters})
 }

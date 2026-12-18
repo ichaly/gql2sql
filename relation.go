@@ -5,12 +5,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
 )
 
 type joinKey struct{ parent, child string }
+
+func usesParent(keys []joinKey, name string) bool {
+	return slices.ContainsFunc(keys, func(k joinKey) bool { return k.parent == name })
+}
 
 type link struct {
 	keys   []joinKey

@@ -14,11 +14,7 @@ const TemporalPartition = "$time"
 const NoPartition = "$none"
 
 func temporalColumn(kind string) bool {
-	switch kind {
-	case "date", "timestamp", "datetime", "timestamptz":
-		return true
-	}
-	return false
+	return kind == "date" || kind == "timestamp" || kind == "datetime" || kind == "timestamptz"
 }
 
 func (my *model) temporalPartition() string {

@@ -137,23 +137,12 @@ func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 					send("error", result.Errors)
 					return
 				}
-				req.Query = my.document(req.Query, req.Operation)
-				if len(my.documents) > 0 && !my.managed && !my.documents[req.Query] {
-					send("error", failure("unregistered document").Errors)
+				if result := my.selectOperation(&req.operationRequest, ""); result != nil {
+					send("error", result.Errors)
 					return
 				}
-				doc, errs := my.prepare(req.Query)
-				if len(errs) > 0 {
-					send("error", errs)
-					return
-				}
-				op, err := operation(doc, req.Operation)
-				if err != nil {
-					send("error", failure(err.Error()).Errors)
-					return
-				}
-				if op.Operation == ast.OperationTypeSubscription {
-					stream, err := my.Subscribe(opctx, req.Query, req.Operation, req.Variables)
+				if req.op.Operation == ast.OperationTypeSubscription {
+					stream, err := my.subscribe(opctx, &req.operationRequest)
 					if err != nil {
 						send("error", failure(err.Error()).Errors)
 						return

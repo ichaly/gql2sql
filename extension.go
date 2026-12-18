@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -244,10 +245,7 @@ func (my *Table) Loader(name string, loader Loader) error {
 	if !loader.valid(m, name) || !t.available(name) || t.output[name] != nil || t.computed[name] != nil || t.unions[name].typ != nil {
 		return fmt.Errorf("%s: invalid loader %q", m.Name, name)
 	}
-	if m.Loaders == nil {
-		m.Loaders = map[string]Loader{}
-	}
-	m.Loaders[name] = loader
+	ensureMap(&m.Loaders)[name] = loader
 	t.output[name] = loader.field(name)
 	return nil
 }
@@ -257,9 +255,7 @@ func (my Loader) field(name string) *gql.Field {
 	if field.Type == nil {
 		field.Type = gql.String
 	}
-	if field.Description == "" {
-		field.Description = "通过宿主加载器批量获取。"
-	}
+	field.Description = cmp.Or(field.Description, "通过宿主加载器批量获取。")
 	if my.Project != nil {
 		field.Resolve = func(p gql.ResolveParams) (any, error) {
 			value := p.Source.(map[string]any)[name]
@@ -310,10 +306,7 @@ func (my *Schema) CompareAndSwap(table, name, column, from, to string, after fun
 	if m.View != nil || m.types[m.key] == nil || column == m.key || m.types[column] != gql.String || unionKeyType(m.columns[column].Type) != "text" || m.columns[column].Generated || m.derivedSource(column) != "" || slices.Contains(m.Writable, column) || m.Arrays[column].Type != nil {
 		return fmt.Errorf("invalid guarded column %s.%s", table, column)
 	}
-	if m.transitions == nil {
-		m.transitions = map[string]transition{}
-	}
-	m.transitions[name] = transition{column, from}
+	ensureMap(&m.transitions)[name] = transition{column, from}
 	target := my.Table(table)
 	prefix := "UPDATE " + catalog.TableSQL(d, table) + " SET " + d.Quote(column) + "="
 	my.mutations[name] = my.engine.action(name, t, Action{

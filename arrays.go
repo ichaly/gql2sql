@@ -17,11 +17,9 @@ var bigInt = gql.NewScalar(gql.ScalarConfig{
 	Serialize:  func(v any) any { return fmt.Sprint(v) },
 	ParseValue: parseBigInt,
 	ParseLiteral: func(v ast.Value) any {
-		switch n := v.(type) {
-		case *ast.IntValue:
-			return parseBigInt(n.Value)
-		case *ast.StringValue:
-			return parseBigInt(n.Value)
+		switch v.(type) {
+		case *ast.IntValue, *ast.StringValue:
+			return parseBigInt(v.GetValue())
 		}
 		return nil
 	},
@@ -59,28 +57,22 @@ func (my *Resource) fieldKind(c catalog.Column) string {
 	return c.Type
 }
 
+var nativeArrays = map[string]*gql.Scalar{
+	"_text": gql.String, "_varchar": gql.String, "_int8": bigInt, "_int4": gql.Int,
+}
+
 func (my *model) initArrays(d catalog.Dialect) error {
 	for _, f := range my.Fields {
-		var elem *gql.Scalar
-		switch my.columns[f].Type {
-		case "_text", "_varchar":
-			elem = gql.String
-		case "_int8":
-			elem = bigInt
-		case "_int4":
-			elem = gql.Int
-		default:
+		elem := nativeArrays[my.columns[f].Type]
+		if elem == nil {
 			continue
-		}
-		if my.Arrays == nil {
-			my.Arrays = map[string]Array{}
 		}
 		a := my.Arrays[f]
 		if a.Type != nil && a.Type != elem {
 			return fmt.Errorf("%s.%s: conflicting array type", my.Table, f)
 		}
 		a.Type = elem
-		my.Arrays[f] = a
+		ensureMap(&my.Arrays)[f] = a
 	}
 	dialect, ok := d.(catalog.Arrays)
 	for f, a := range my.Arrays {
@@ -122,10 +114,8 @@ func (my Array) decode(v any) (any, error) {
 		if err := json.Unmarshal([]byte(text), &nums); err != nil || nums == nil {
 			return nil, fmt.Errorf("expected a bigint array")
 		}
-		for _, n := range nums {
-			if n == "" {
-				return nil, fmt.Errorf("expected BigInt array element")
-			}
+		if slices.Contains(nums, "") {
+			return nil, fmt.Errorf("expected BigInt array element")
 		}
 		return nums, nil
 	}

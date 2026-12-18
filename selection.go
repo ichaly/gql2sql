@@ -4,6 +4,7 @@ import (
 	"errors"
 	gql "github.com/gql-go/graphql"
 	"github.com/gql-go/graphql/language/ast"
+	"slices"
 )
 
 // Only the immediate projection is needed here. GraphQL handles output
@@ -16,13 +17,8 @@ func fieldsFor(info gql.ResolveInfo, runtime *gql.Object) map[string][]*ast.Fiel
 		if runtime == nil || cond == nil || cond.Name.Value == runtime.Name() {
 			return true
 		}
-		switch typ := info.Schema.Type(cond.Name.Value).(type) {
-		case *gql.Union:
-			return info.Schema.IsPossibleType(typ, runtime)
-		case *gql.Interface:
-			return info.Schema.IsPossibleType(typ, runtime)
-		}
-		return false
+		typ := info.Schema.Type(cond.Name.Value)
+		return gql.IsAbstractType(typ) && info.Schema.IsPossibleType(typ, runtime)
 	}
 	fields, seen := map[string][]*ast.Field{}, map[string]bool{}
 	var visit func(*ast.SelectionSet)
@@ -137,9 +133,7 @@ func inputLiteral(v ast.Value, t gql.Input, vars map[string]any) (any, bool) {
 			}
 		}
 		return values, true
-	case *gql.Scalar:
-		return d.ParseLiteral(v), true
-	case *gql.Enum:
+	case interface{ ParseLiteral(ast.Value) any }:
 		return d.ParseLiteral(v), true
 	}
 	return nil, false
@@ -171,44 +165,37 @@ func checkRelatedInput(value ast.Value, input any, links bool) error {
 // Some coercion paths omit null arguments. A requested lookup must never
 // silently become an unbounded read or a predicate-based write.
 func checkSelector(info gql.ResolveInfo, args map[string]any, write bool) error {
+	changes := write && args["changes"] != nil
 	for _, field := range info.FieldASTs {
 		for _, arg := range field.Arguments {
-			if write && args[arg.Name.Value] == nil {
-				switch arg.Name.Value {
-				case "related", "attach", "detach", "returning", "expectedCount":
-					return errors.New(arg.Name.Value + " cannot be null or missing")
+			name := arg.Name.Value
+			switch name {
+			case "related", "attach", "detach", "returning", "expectedCount":
+				if !write {
+					continue
 				}
-			}
-			if write && arg.Name.Value == "related" {
-				if err := checkRelatedInput(arg.Value, args["related"], true); err != nil {
-					return err
+				if args[name] == nil {
+					return errors.New(name + " cannot be null or missing")
 				}
-			}
-			if write && args["changes"] != nil {
-				switch arg.Name.Value {
-				case "id":
+				if name == "related" {
+					if err := checkRelatedInput(arg.Value, args[name], true); err != nil {
+						return err
+					}
+				}
+			case "where":
+				if changes && args[name] == nil {
+					return errors.New("changes where cannot be null or missing")
+				}
+			case "id":
+				switch {
+				case changes:
 					return errors.New("changes already specify primary keys")
-				case "where":
-					if args["where"] == nil {
-						return errors.New("changes where cannot be null or missing")
-					}
-				}
-				continue
-			}
-			if arg.Name.Value != "id" {
-				continue
-			}
-			if args["id"] == nil {
-				return errors.New("id cannot be null or missing")
-			}
-			if !write && len(field.Arguments) != 1 {
-				return errors.New("id cannot be combined with other arguments")
-			}
-			if write {
-				for _, other := range field.Arguments {
-					if other.Name.Value == "where" {
-						return errors.New("id and where are mutually exclusive")
-					}
+				case args[name] == nil:
+					return errors.New("id cannot be null or missing")
+				case !write && len(field.Arguments) != 1:
+					return errors.New("id cannot be combined with other arguments")
+				case write && slices.ContainsFunc(field.Arguments, func(a *ast.Argument) bool { return a.Name.Value == "where" }):
+					return errors.New("id and where are mutually exclusive")
 				}
 			}
 		}

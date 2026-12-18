@@ -127,13 +127,12 @@ func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) 
 		a.Fields = jsonSources(a.Fields)
 	}
 	g, err := my.policy(ctx, a)
-	if errors.Is(err, ErrResourceNotFound) {
+	switch {
+	case errors.Is(err, ErrResourceNotFound):
 		return Grant{}, ErrResourceNotFound
-	}
-	if errors.Is(err, ErrFieldDenied) {
+	case errors.Is(err, ErrFieldDenied):
 		return Grant{}, ErrFieldDenied
-	}
-	if err != nil || m.Tenant != "" && g.Tenant == "" || a.Unrestricted && !g.AllowUnboundedRead {
+	case err != nil || m.Tenant != "" && g.Tenant == "" || a.Unrestricted && !g.AllowUnboundedRead:
 		return Grant{}, errors.New("access denied")
 	}
 	if a.Action == "create" {
@@ -161,17 +160,11 @@ func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) 
 				return Grant{}, err
 			}
 		}
-		if g.Match == nil {
-			g.Match = map[string]any{}
-		}
-		g.Match[alternativesKey] = branches
+		ensureMap(&g.Match)[alternativesKey] = branches
 		g.MatchAny = nil
 	}
 	if m.Tenant != "" {
-		if g.Match == nil {
-			g.Match = map[string]any{}
-		}
-		g.Match[m.Tenant] = g.Tenant
+		ensureMap(&g.Match)[m.Tenant] = g.Tenant
 	}
 	return g, nil
 }
@@ -269,12 +262,7 @@ func (my Access) matchesExistingRows() bool {
 }
 
 func fixesDerived(scope map[string]any, columns []string) bool {
-	for _, column := range columns {
-		if fixedColumn(scope, column) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(columns, func(column string) bool { return fixedColumn(scope, column) })
 }
 
 func fixedColumn(scope map[string]any, name string) bool {
@@ -290,10 +278,8 @@ func fixedColumn(scope map[string]any, name string) bool {
 	parents, _ := scope[parentScopeKey].([]parentScope)
 	for _, parent := range parents {
 		for _, link := range parent.Links {
-			for _, key := range link.keys {
-				if key.parent == name {
-					return true
-				}
+			if usesParent(link.keys, name) {
+				return true
 			}
 		}
 	}
@@ -317,7 +303,7 @@ func (my *tableCompiler) scope(alias string, g Grant) []string {
 }
 
 func (my *statement) appendScope(out []string, prefix string, match map[string]any) []string {
-	for _, f := range slices.Sorted(maps.Keys(match)) {
+	for _, f := range sortedKeys(match) {
 		if f == alternativesKey {
 			branches := match[f].([]map[string]any)
 			if len(branches) == 0 {

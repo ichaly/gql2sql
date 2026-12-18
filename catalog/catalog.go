@@ -101,22 +101,31 @@ func ValueSQL(d Dialect, column Column, expr string) string {
 	return expr
 }
 
-func Read(ctx context.Context, db *sql.DB, query, table string) ([]Column, error) {
-	rows, err := db.QueryContext(ctx, query, table)
+// Reuse scan destinations across rows. Only a complete scan publishes the
+// collected values, together with any terminal error reported by the driver.
+func collect[T any](ctx context.Context, db *sql.DB, query string, args []any, result *T, add func(), dest ...any) (T, error) {
+	var zero T
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
 	defer rows.Close()
-	var columns []Column
 	for rows.Next() {
-		var c Column
-		if err := rows.Scan(&c.Name, &c.Type, &c.Required, &c.Default, &c.Primary, &c.Generated, &c.View); err != nil {
-			return nil, err
+		if err := rows.Scan(dest...); err != nil {
+			return zero, err
 		}
+		add()
+	}
+	return *result, rows.Err()
+}
+
+func Read(ctx context.Context, db *sql.DB, query, table string) ([]Column, error) {
+	var columns []Column
+	var c Column
+	return collect(ctx, db, query, []any{table}, &columns, func() {
 		c.Type = strings.ToLower(c.Type)
 		columns = append(columns, c)
-	}
-	return columns, rows.Err()
+	}, &c.Name, &c.Type, &c.Required, &c.Default, &c.Primary, &c.Generated, &c.View)
 }
 
 // Relation identifies a local column and its referenced table and column.
@@ -175,20 +184,11 @@ type Tables interface {
 }
 
 func ReadTables(ctx context.Context, db *sql.DB, query string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
+	var name string
+	return collect(ctx, db, query, nil, &names, func() {
 		names = append(names, name)
-	}
-	return names, rows.Err()
+	}, &name)
 }
 
 // UniqueKey preserves the index identity for drivers reporting duplicate names.
@@ -224,19 +224,11 @@ func ReadKeys(ctx context.Context, db *sql.DB, query string, tables []string) (K
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, query, string(names))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	keys := make(KeySets, len(tables))
 	var previousTable, previousIndex string
 	var key *UniqueKey
-	for rows.Next() {
-		var table, index, column string
-		if err := rows.Scan(&table, &index, &column); err != nil {
-			return nil, err
-		}
+	var table, index, column string
+	return collect(ctx, db, query, []any{string(names)}, &keys, func() {
 		if table != previousTable || index != previousIndex {
 			group := append(keys[table], UniqueKey{Name: index})
 			keys[table] = group
@@ -245,16 +237,15 @@ func ReadKeys(ctx context.Context, db *sql.DB, query string, tables []string) (K
 		}
 		// A prefix or expression invalidates the entire index, including earlier columns.
 		if key == nil {
-			continue
+			return
 		}
 		if column == "" {
 			keys[table] = keys[table][:len(keys[table])-1]
 			key = nil
-			continue
+			return
 		}
 		key.Columns = append(key.Columns, column)
-	}
-	return keys, rows.Err()
+	}, &table, &index, &column)
 }
 
 // Internal tables are never business resources.
@@ -273,23 +264,14 @@ type Estimates interface {
 }
 
 func ReadEstimates(ctx context.Context, db *sql.DB, query string, args ...any) (map[string]int64, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := map[string]int64{}
-	for rows.Next() {
-		var name string
-		var n sql.NullInt64
-		if err := rows.Scan(&name, &n); err != nil {
-			return nil, err
-		}
+	var name string
+	var n sql.NullInt64
+	return collect(ctx, db, query, args, &out, func() {
 		if n.Valid && n.Int64 >= 0 {
 			out[name] = n.Int64
 		}
-	}
-	return out, rows.Err()
+	}, &name, &n)
 }
 
 // CommentReader is optional; dialects without native comments can omit it.
@@ -298,23 +280,14 @@ type CommentReader interface {
 }
 
 func ReadComments(ctx context.Context, db *sql.DB, query string, args ...any) (Comments, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := Comments{}
-	for rows.Next() {
-		var table, column, comment string
-		if err := rows.Scan(&table, &column, &comment); err != nil {
-			return nil, err
-		}
+	var table, column, comment string
+	return collect(ctx, db, query, args, &out, func() {
 		if out[table] == nil {
 			out[table] = map[string]string{}
 		}
 		out[table][column] = comment
-	}
-	return out, rows.Err()
+	}, &table, &column, &comment)
 }
 
 // NestedSQL renders JSON projections for a local relation. JSONList receives a

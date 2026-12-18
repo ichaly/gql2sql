@@ -116,42 +116,34 @@ type PreparedSubscription struct {
 	control bool
 }
 
-func (my *Engine) planSubscription(doc, name string, vars map[string]any) (*PreparedSubscription, error) {
-	if my.lifetime.Err() != nil {
-		return nil, errors.New(retiredMessage)
-	}
-	if my.refresh == 0 {
+func (my *Engine) planSubscription(req *operationRequest) (*PreparedSubscription, error) {
+	if my.refresh == 0 && my.lifetime.Err() == nil {
 		return nil, errors.New("subscriptions disabled")
 	}
-	doc = my.document(doc, name)
-	unregistered := len(my.documents) > 0 && !my.documents[doc]
-	if unregistered && !my.managed {
-		return nil, errors.New("unregistered document")
+	const expected = "expected subscription"
+	if result := my.selectOperation(req, expected); result != nil {
+		return nil, result.Errors[0]
 	}
-	parsed, errs := my.prepare(doc)
-	if len(errs) > 0 {
-		return nil, errs[0]
-	}
-	op, err := operation(parsed, name)
-	if err != nil || op.Operation != ast.OperationTypeSubscription {
-		return nil, errors.New("expected subscription")
+	parsed, op := req.doc, req.op
+	if op.Operation != ast.OperationTypeSubscription {
+		return nil, errors.New(expected)
 	}
 	control := false
 	if my.managed {
 		admin, other := rootKinds(parsed, op, ManagementField)
 		control = admin > 0 && other == 0
-		if unregistered && !control {
+		if req.unregistered && !control {
 			return nil, errors.New("unregistered document")
 		}
 	}
-	vars, err = subscriptionVariables(op, vars)
+	vars, err := subscriptionVariables(op, req.Variables)
 	if err != nil {
 		return nil, err
 	}
 	if err := my.validateVariables(op, vars); err != nil {
 		return nil, err
 	}
-	return &PreparedSubscription{engine: my, name: name, doc: variableDefaults(parsed, vars), vars: vars, control: control}, nil
+	return &PreparedSubscription{engine: my, name: req.Operation, doc: variableDefaults(parsed, vars), vars: vars, control: control}, nil
 }
 
 // Use graphql-go's subscription source step to coerce arguments without
@@ -167,7 +159,7 @@ func inspectSource(p gql.ResolveParams) (any, error) {
 // PrepareSubscription validates a subscription and resolves its root inputs
 // without starting a polling worker, authenticating or executing any data resolver.
 func (my *Engine) PrepareSubscription(ctx context.Context, doc, name string, vars map[string]any) (*PreparedSubscription, error) {
-	plan, err := my.planSubscription(doc, name, vars)
+	plan, err := my.planSubscription(&operationRequest{Query: doc, Operation: name, Variables: vars})
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +182,11 @@ func (my *Engine) PrepareSubscription(ctx context.Context, doc, name string, var
 // if the subscriber stops receiving. Errors terminate the stream.
 // JSON variables are captured once before returning to the caller.
 func (my *Engine) Subscribe(ctx context.Context, doc, name string, vars map[string]any) (<-chan *gql.Result, error) {
-	plan, err := my.planSubscription(doc, name, vars)
+	return my.subscribe(ctx, &operationRequest{Query: doc, Operation: name, Variables: vars})
+}
+
+func (my *Engine) subscribe(ctx context.Context, req *operationRequest) (<-chan *gql.Result, error) {
+	plan, err := my.planSubscription(req)
 	if err != nil {
 		return nil, err
 	}

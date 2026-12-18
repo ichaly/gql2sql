@@ -127,11 +127,11 @@ func (my *tableCompiler) keyBoundary(column string, value any, backward bool) st
 // Decode verifies the scope and arity. JSON numbers decode as float64.
 func (my *Cursor) Decode(token string, size int) ([]any, error) {
 	encoded, ok := strings.CutPrefix(token, cursorPrefix)
-	if !ok || len(encoded) > 11000 {
+	if !ok || len(encoded) > 11000 || strings.ContainsAny(encoded, "\r\n") {
 		return nil, errors.New("invalid cursor encoding")
 	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	if err != nil || strings.ContainsAny(encoded, "\r\n") {
+	if err != nil {
 		return nil, errors.New("invalid cursor encoding")
 	}
 	data, err := my.cipher.DecryptDeterministically(raw, my.scope[:])

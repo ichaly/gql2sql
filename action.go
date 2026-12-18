@@ -79,7 +79,7 @@ func (my *Engine) action(name string, t *tableSchema, a Action) *gql.Field {
 			}
 			slices.Sort(inputs)
 		} else {
-			inputs = slices.Sorted(maps.Keys(p.Args))
+			inputs = sortedKeys(p.Args)
 		}
 		grant, err := my.authorize(p.Context, m, Access{Action: name, Custom: true, Inputs: inputs})
 		if err != nil {

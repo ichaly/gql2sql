@@ -1,10 +1,10 @@
 package gql2sql
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	gql "github.com/gql-go/graphql"
@@ -25,12 +25,7 @@ func ManagementField(name string) bool {
 
 // rootKinds follows fragments and uses field names rather than response aliases.
 func rootKinds(doc *ast.Document, op *ast.OperationDefinition, match func(string) bool) (matched, other int) {
-	fragments := map[string]*ast.SelectionSet{}
-	for _, def := range doc.Definitions {
-		if f, ok := def.(*ast.FragmentDefinition); ok {
-			fragments[f.Name.Value] = f.SelectionSet
-		}
-	}
+	fragments := fragmentSets(doc)
 	var visit func(*ast.SelectionSet)
 	visit = func(set *ast.SelectionSet) {
 		if set == nil {
@@ -137,7 +132,7 @@ type RegisteredFragment struct {
 // queries and unregistered operations are never included.
 func (my *Engine) RegisteredDocuments() ([]RegisteredDocument, error) {
 	docs := make([]RegisteredDocument, 0, len(my.documents))
-	for _, source := range slices.Sorted(maps.Keys(my.documents)) {
+	for _, source := range sortedKeys(my.documents) {
 		parsed, errs := my.prepare(source)
 		if len(errs) != 0 {
 			return nil, errors.New("invalid registered document")
@@ -205,9 +200,7 @@ func (my MutationRules) check(doc *ast.Document, op *ast.OperationDefinition, po
 		if my[name] == 0 {
 			return false
 		}
-		if first == "" {
-			first = name
-		}
+		first = cmp.Or(first, name)
 		return first == name
 	})
 	switch my[first] {

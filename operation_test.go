@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/internal/querylimit"
@@ -279,6 +280,53 @@ func TestInputChoices(t *testing.T) {
 		fields, _ := e["availableFields"].([]string)
 		if strings.Join(fields, ",") != want || e["remaining"] != 0 {
 			t.Fatal(doc, e)
+		}
+	}
+}
+
+// A socket selects the operation before deciding how to send its result.
+// Evicting the shared cache between these steps must not trigger a second lookup.
+func TestSelectedOperationDispatch(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY); INSERT INTO items VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	const doc = "query Read{items{id}} subscription Watch{items{id}}"
+	api, err := New(t.Context(), db, sqlite.Dialect{}, Config{
+		Refresh: time.Hour, Documents: []string{doc},
+		Policy: func(context.Context, Access) (Grant, error) { return Grant{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Retire()
+	for _, name := range []string{"Read", "Watch"} {
+		req := request{operationRequest: operationRequest{Operation: name}}
+		if result := api.selectOperation(&req.operationRequest, ""); result != nil {
+			t.Fatal(result.Errors)
+		}
+		if !api.parsed.Remove(doc) {
+			t.Fatal("missing selected document")
+		}
+		if name == "Read" {
+			result := api.executeRequest(t.Context(), &req)
+			data, err := json.Marshal(result.Data)
+			if err != nil || len(result.Errors) != 0 || string(data) != `{"items":[{"id":"1"}]}` {
+				t.Fatal(string(data), err, result.Errors)
+			}
+		} else {
+			plan, err := api.planSubscription(&req.operationRequest)
+			if err != nil || plan.doc != req.doc || plan.name != name {
+				t.Fatal(plan, err)
+			}
+		}
+		if api.parsed.Contains(doc) {
+			t.Fatalf("%s loaded the document twice", name)
 		}
 	}
 }

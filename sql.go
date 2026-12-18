@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -88,7 +88,7 @@ func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, recor
 				keys[loaderKey(v)] = true
 			}
 		}
-		values, err := loader.Load(ctx, runner, slices.Sorted(maps.Keys(keys)))
+		values, err := loader.Load(ctx, runner, sortedKeys(keys))
 		if err != nil {
 			return my.failed(ctx, err)
 		}
@@ -105,35 +105,105 @@ func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, recor
 	return nil
 }
 
-func readRows(ctx context.Context, db Runner, query string, args []any, columns []string, extraDest ...any) ([]map[string]any, error) {
+func scanDestinations[T any](n int, dest ...any) ([]T, []any) {
+	values := make([]T, n)
+	dest = slices.Grow(dest, n)
+	for i := range values {
+		dest = append(dest, &values[i])
+	}
+	return values, dest
+}
+
+// Close before running loaders, including when the runner is a transaction.
+func scanOne(ctx context.Context, db Runner, query string, args []any, dest ...any) (bool, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	defer rows.Close()
-	records := make([]map[string]any, 0)
-	values := make([]any, len(columns))
-	dest := make([]any, len(columns))
-	for i := range values {
-		dest[i] = &values[i]
+	if !rows.Next() {
+		return false, rows.Err()
 	}
+	if err := rows.Scan(dest...); err != nil {
+		return false, err
+	}
+	return true, rows.Close()
+}
+
+// scanRows yields once per scanned row, or once with a terminal error.
+// The iterator also closes the cursor on early return from a validation check.
+func scanRows(ctx context.Context, db Runner, query string, args []any, dest ...any) iter.Seq[error] {
+	return func(yield func(error) bool) {
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			yield(err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			err := rows.Scan(dest...)
+			if !yield(err) || err != nil {
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			yield(err)
+		}
+	}
+}
+
+func databaseValue(v any) any {
+	switch x := v.(type) {
+	case []byte:
+		return string(x)
+	case time.Time:
+		return x.Format(time.RFC3339Nano)
+	default:
+		return v
+	}
+}
+
+func readRows(ctx context.Context, db Runner, query string, args []any, columns []string, extraDest ...any) ([]map[string]any, error) {
+	records := make([]map[string]any, 0)
+	values, dest := scanDestinations[any](len(columns))
 	dest = append(dest, extraDest...)
-	for rows.Next() {
-		if err := rows.Scan(dest...); err != nil {
+	for err := range scanRows(ctx, db, query, args, dest...) {
+		if err != nil {
 			return nil, err
 		}
 		row := make(map[string]any, len(columns))
 		for i, f := range columns {
-			v := values[i]
-			if b, ok := v.([]byte); ok {
-				v = string(b)
-			}
-			if ts, ok := v.(time.Time); ok {
-				v = ts.Format(time.RFC3339Nano)
-			}
-			row[f] = v
+			row[f] = databaseValue(values[i])
 		}
 		records = append(records, row)
 	}
-	return records, rows.Err()
+	return records, nil
+}
+
+// Deterministic field order with one allocation for non-empty maps.
+func sortedKeys[V any](m map[string]V) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// Optional field sets and schema maps stay nil until the first entry.
+func ensureMap[M ~map[K]V, K comparable, V any](m *M) M {
+	if *m == nil {
+		*m = make(M)
+	}
+	return *m
+}
+
+func fieldSet[K comparable](sets map[K]map[string]bool, key K) map[string]bool {
+	if sets[key] == nil {
+		sets[key] = make(map[string]bool)
+	}
+	return sets[key]
 }

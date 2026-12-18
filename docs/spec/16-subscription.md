@@ -2,6 +2,8 @@
 
 [计划与统一数据](README.md) · [自省类型定义](schema.md) · [三库基线](../graphjin-cases.md)
 
+普通订阅使用 `Subscribe`。需要预读根字段和参数时使用 `PrepareSubscription`，检查后从同一计划启动。WebSocket 分派复用已选操作，每次刷新仍重新授权。[操作分派回归](22-compatibility.md#engine-size)覆盖缓存被逐出后的执行。
+
 以下为目标规格。每例独立恢复数据，适用 P0 权限和 SQL 预算。来源链接指向原始文档、变量和断言，使用相同能力的样例共用一份目标规格。
 
 ## L01 按键快照 {#l01}

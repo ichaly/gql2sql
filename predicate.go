@@ -19,7 +19,7 @@ type comparison struct {
 	name, sql, description string
 }
 
-// Shared by all schemas. Clip before a caller can append dialect operators.
+// Immutable operator lists are shared by schema generation and SQL validation.
 var equalityOps = []comparison{
 	{"eq", "=", "等于给定值，null 匹配 SQL NULL。"},
 	{"neq", "<>", "不等于给定值，null 匹配非空列。"},
@@ -53,18 +53,15 @@ var patternOps = []comparison{
 }
 var textOps = slices.Concat(scalarOps, patternOps)
 
-func columnComparisons(t *gql.Scalar, text bool) []comparison {
-	switch {
-	case t == jsonColumn:
-		return slices.Clip(nullOps)
-	case t == gql.Boolean:
-		return slices.Clip(booleanOps)
-	case text:
-		return slices.Clip(textOps)
-	default:
-		return slices.Clip(scalarOps)
-	}
-}
+var regexOps = slices.Concat(textOps, []comparison{
+	{"regex", "REGEXP", "使用数据库正则表达式匹配，区分大小写。"},
+	{"iRegex", "REGEXP", "使用数据库正则表达式匹配，忽略大小写。"},
+})
+var arrayOps = slices.Concat(nullOps, []comparison{
+	{"overlaps", "OVERLAPS", "匹配至少一个相同元素，空列表无匹配。"},
+	{"containsAll", "CONTAINS", "列包含输入的全部元素，忽略顺序和重复。"},
+	{"containedIn", "CONTAINS", "列中的每个元素都在输入中，忽略顺序和重复。"},
+})
 
 func comparisonInput(name string, t *gql.Scalar, ops []comparison, fields gql.InputObjectConfigFieldMap) *gql.InputObject {
 	if fields == nil {
@@ -102,7 +99,7 @@ func (my tableRelation) filterKeys(name string, parent, target map[string]bool) 
 }
 
 func (my *tableCompiler) filterGrant(ctx context.Context, rel tableRelation, used map[string]bool, where map[string]any, grants *cursorGrants) (Grant, error) {
-	filters := slices.Sorted(maps.Keys(used))
+	filters := sortedKeys(used)
 	g, err := my.engine.authorize(ctx, rel.target.model, Access{Action: "list", Fields: filters, Filters: filters})
 	if err == nil && rel.walk == nil {
 		err = rel.checkPartition(g, where)
@@ -117,146 +114,124 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 	if depth > 24 {
 		return "", errors.New("filter nesting exceeds 24")
 	}
-	var terms []string
-	for _, field := range slices.Sorted(maps.Keys(input)) {
-		value := input[field]
+	if len(input) == 0 {
+		return "", errors.New("where requires at least one condition")
+	}
+	return conjunction(input, func(field string, value any) (string, error) {
 		switch field {
 		case "compare":
-			term, err := my.compareColumns(ctx, t, alias, value, used, depth, grants)
-			if err != nil {
-				return "", err
-			}
-			terms = append(terms, term)
+			return my.compareColumns(ctx, t, alias, value, used, depth, grants)
 		case "and", "or", "not":
 			if field == "or" && depth < 24 {
 				if set := my.keySet(t, alias, value, used, depth+1); set != "" {
-					terms = append(terms, set)
-					continue
+					return set, nil
 				}
 			}
-			term, err := booleanPredicate(field, value, func(child map[string]any) (string, error) {
+			return booleanPredicate(field, value, func(child map[string]any) (string, error) {
 				return my.predicate(ctx, t, alias, child, used, depth+1, grants)
 			})
-			if err != nil {
-				return "", err
-			}
-			terms = append(terms, term)
-		default:
-			if t.model.polygon != nil && polygonInputs[field].op != "" {
-				term, err := my.polygonFilter(t, alias, polygonInputs[field], value)
-				if err != nil {
-					return "", err
-				}
-				used[t.model.Polygon] = true
-				terms = append(terms, term)
-				continue
-			}
-			if t.model.points != nil && pointInputs[field].fields != nil {
-				term, err := my.pointFilter(t, alias, field, value)
-				if err != nil {
-					return "", err
-				}
-				used[t.model.Point] = true
-				terms = append(terms, term)
-				continue
-			}
-			rel, exists := t.relations[field]
-			u, poly := t.unions[field]
-			if exists || poly {
-				obj, _ := value.(map[string]any)
-				var tag string
-				var walk map[string]any
-				if rel.walk != nil {
-					walk = obj
-					obj, _ = walk["where"].(map[string]any)
-					if len(obj) == 0 {
-						return "", errors.New("walk requires a non-empty where")
-					}
-				}
-				if poly {
-					if len(obj) != 1 {
-						return "", fmt.Errorf("%s requires exactly one target", field)
-					}
-					if err := my.countBranches(1); err != nil {
-						return "", err
-					}
-					for name, condition := range obj {
-						rel, tag = u.filterBranch(name, used)
-						obj, _ = condition.(map[string]any)
-					}
-					if tag == "" || len(obj) == 0 {
-						return "", fmt.Errorf("invalid target filter on %s", field)
-					}
-				}
-				targetUsed := map[string]bool{}
-				rel.filterKeys(field, used, targetUsed)
-				child := fmt.Sprintf("_f%d", depth)
-				condition, err := my.predicate(ctx, rel.target, child, obj, targetUsed, depth+1, grants)
-				if err != nil {
-					return "", err
-				}
-				grant, err := my.filterGrant(ctx, rel, targetUsed, obj, grants)
-				if err != nil {
-					return "", err
-				}
-				if rel.walk != nil {
-					path, err := my.walk(t, walk, alias, child, condition, grant)
-					if err != nil {
-						return "", err
-					}
-					terms = append(terms, path)
-					continue
-				}
-				link, err := my.join(ctx, rel, alias, child, grants)
-				if err != nil {
-					return "", err
-				}
-				if poly {
-					// Keep the discriminator inside EXISTS so NOT also matches null references.
-					link += " AND " + my.discriminator(alias, u.kind) + "=" + my.bind(tag)
-				}
-				conditions := append([]string{condition, link}, my.scope(child, grant)...)
-				query := "SELECT 1 FROM " + rel.target.source(my.dialect, alias) + " " + child + " WHERE " + strings.Join(conditions, " AND ")
-				// MySQL 8.4 can decorrelate JSON_TABLE under EXISTS and drop
-				// matches. Keep the array expansion local to this parent.
-				if rel.target.embedded != nil {
-					terms = append(terms, "("+query+" LIMIT 1) IS NOT NULL")
-				} else {
-					terms = append(terms, "EXISTS ("+query+")")
-				}
-				continue
-			}
-			field = t.column(field)
-			ops, ok := t.comparisons[field]
-			filters, typed := value.(map[string]any)
-			if ok && value == nil {
-				filters, typed = map[string]any{"isNull": true}, true
-			}
-			if !ok || !typed || len(filters) == 0 {
-				return "", fmt.Errorf("invalid filter on %s", field)
-			}
-			if key := t.model.TextInputs[field].Key; key != nil {
-				filters = maps.Clone(filters)
-				for op, v := range filters {
-					if s, ok := v.(string); ok {
-						filters[op] = key(s)
-					}
-				}
-			}
-			used[field] = true
-			column := t.value(my.dialect, alias, field)
-			if t.model.Arrays[field].Type != nil {
-				column = alias + "." + my.dialect.Quote(field)
-			}
-			term, err := my.columnPredicate(column, ops, filters, depth, my.memberPredicate(t, alias, field, used))
-			if err != nil {
-				return "", err
-			}
-			terms = append(terms, term)
 		}
-	}
-	if len(terms) == 0 {
-		return "", errors.New("where requires at least one condition")
+		if t.model.polygon != nil && polygonInputs[field].op != "" {
+			used[t.model.Polygon] = true
+			return my.polygonFilter(t, alias, polygonInputs[field], value)
+		}
+		if t.model.points != nil && pointInputs[field].fields != nil {
+			used[t.model.Point] = true
+			return my.pointFilter(t, alias, field, value)
+		}
+		rel, exists := t.relations[field]
+		u, poly := t.unions[field]
+		if exists || poly {
+			obj, _ := value.(map[string]any)
+			var tag string
+			var walk map[string]any
+			if rel.walk != nil {
+				walk = obj
+				obj, _ = walk["where"].(map[string]any)
+				if len(obj) == 0 {
+					return "", errors.New("walk requires a non-empty where")
+				}
+			}
+			if poly {
+				name, condition := singleOperand(obj)
+				if name == "" {
+					return "", fmt.Errorf("%s requires exactly one target", field)
+				}
+				if err := my.countBranches(1); err != nil {
+					return "", err
+				}
+				rel, tag = u.filterBranch(name, used)
+				obj, _ = condition.(map[string]any)
+				if tag == "" || len(obj) == 0 {
+					return "", fmt.Errorf("invalid target filter on %s", field)
+				}
+			}
+			targetUsed := map[string]bool{}
+			rel.filterKeys(field, used, targetUsed)
+			child := fmt.Sprintf("_f%d", depth)
+			condition, err := my.predicate(ctx, rel.target, child, obj, targetUsed, depth+1, grants)
+			if err != nil {
+				return "", err
+			}
+			grant, err := my.filterGrant(ctx, rel, targetUsed, obj, grants)
+			if err != nil {
+				return "", err
+			}
+			if rel.walk != nil {
+				return my.walk(t, walk, alias, child, condition, grant)
+			}
+			link, err := my.join(ctx, rel, alias, child, grants)
+			if err != nil {
+				return "", err
+			}
+			if poly {
+				// Keep the discriminator inside EXISTS so NOT also matches null references.
+				link += " AND " + my.discriminator(alias, u.kind) + "=" + my.bind(tag)
+			}
+			conditions := append([]string{condition, link}, my.scope(child, grant)...)
+			query := "SELECT 1 FROM " + rel.target.source(my.dialect, alias) + " " + child + " WHERE " + strings.Join(conditions, " AND ")
+			// MySQL 8.4 can decorrelate JSON_TABLE under EXISTS and drop
+			// matches. Keep the array expansion local to this parent.
+			if rel.target.embedded != nil {
+				return "(" + query + " LIMIT 1) IS NOT NULL", nil
+			}
+			return "EXISTS (" + query + ")", nil
+		}
+		field = t.column(field)
+		ops, ok := t.comparisons[field]
+		filters, typed := value.(map[string]any)
+		if ok && value == nil {
+			filters, typed = map[string]any{"isNull": true}, true
+		}
+		if !ok || !typed || len(filters) == 0 {
+			return "", fmt.Errorf("invalid filter on %s", field)
+		}
+		if key := t.model.TextInputs[field].Key; key != nil {
+			filters = maps.Clone(filters)
+			for op, v := range filters {
+				if s, ok := v.(string); ok {
+					filters[op] = key(s)
+				}
+			}
+		}
+		used[field] = true
+		column := t.value(my.dialect, alias, field)
+		if t.model.Arrays[field].Type != nil {
+			column = alias + "." + my.dialect.Quote(field)
+		}
+		return my.columnPredicate(column, ops, filters, depth, my.memberPredicate(t, alias, field, used))
+	})
+}
+
+// Field and column filters share deterministic binding order and AND semantics.
+func conjunction(input map[string]any, compile func(string, any) (string, error)) (string, error) {
+	terms := sortedKeys(input)
+	for i, key := range terms {
+		term, err := compile(key, input[key])
+		if err != nil {
+			return "", err
+		}
+		terms[i] = term
 	}
 	return "(" + strings.Join(terms, " AND ") + ")", nil
 }
@@ -274,7 +249,7 @@ func (my *tableCompiler) keySet(t *tableSchema, alias string, value any, used ma
 	if first[key] == nil {
 		return ""
 	}
-	names := slices.Sorted(maps.Keys(first))
+	names := sortedKeys(first)
 	i, _ := slices.BinarySearch(names, key)
 	names[0], names[i] = names[i], names[0]
 	columns := make([]string, 0, len(names))
@@ -291,7 +266,7 @@ func (my *tableCompiler) keySet(t *tableSchema, alias string, value any, used ma
 			if members == nil {
 				members = make([][]string, len(names))
 			}
-			members[i] = slices.Sorted(maps.Keys(fields))
+			members[i] = sortedKeys(fields)
 			for _, member := range members[i] {
 				if obj.keys[member] == "" {
 					return ""
@@ -446,78 +421,57 @@ func (my *tableCompiler) columnPredicate(column string, ops []comparison, filter
 	if depth > 24 || len(filters) == 0 {
 		return "", errors.New("empty or excessively nested column filter")
 	}
-	var terms []string
-	for _, key := range slices.Sorted(maps.Keys(filters)) {
+	return conjunction(filters, func(key string, value any) (string, error) {
 		switch key {
 		case "and", "or", "not":
-			term, err := booleanPredicate(key, filters[key], func(child map[string]any) (string, error) {
+			return booleanPredicate(key, value, func(child map[string]any) (string, error) {
 				return my.columnPredicate(column, ops, child, depth+1, member)
 			})
-			if err != nil {
-				return "", err
-			}
-			terms = append(terms, term)
-			continue
 		}
 		i := slices.IndexFunc(ops, func(op comparison) bool { return op.name == key })
 		if i < 0 && member != nil {
-			expr, err := member(key, filters[key], depth+1)
-			if err != nil {
-				return "", err
-			}
-			terms = append(terms, expr)
-			continue
+			return member(key, value, depth+1)
 		}
-		if i >= 0 && filters[key] == nil {
-			switch ops[i].sql {
-			case "=":
-				terms = append(terms, column+" IS NULL")
-				continue
-			case "<>":
-				terms = append(terms, column+" IS NOT NULL")
-				continue
+		if i < 0 || value == nil {
+			if i >= 0 && (ops[i].sql == "=" || ops[i].sql == "<>") {
+				return nullTest(column, ops[i].sql == "="), nil
 			}
-		}
-		if i == -1 || filters[key] == nil {
 			return "", fmt.Errorf("invalid comparison %s.%s", column, key)
 		}
-		if ops[i].sql == "LIKE" {
-			terms = append(terms, my.textMatch(column, key, filters[key].(string)))
-			continue
-		}
-		expr := column
+		op := ops[i].sql
 		switch key {
 		case "regex", "iRegex":
-			expr = my.dialect.(catalog.Regexp).Regexp(column, my.bind(filters[key]), key == "iRegex")
+			return my.dialect.(catalog.Regexp).Regexp(column, my.bind(value), key == "iRegex"), nil
 		case "containsAll", "containedIn":
-			expr = my.dialect.(catalog.Arrays).ArrayContains(column, my.bindArray(filters[key]), key == "containedIn")
+			return my.dialect.(catalog.Arrays).ArrayContains(column, my.bindArray(value), key == "containedIn"), nil
 		case "overlaps":
-			expr = my.dialect.(catalog.Arrays).ArrayOverlap(column, my.bindArray(filters[key]))
+			return my.dialect.(catalog.Arrays).ArrayOverlap(column, my.bindArray(value)), nil
 		case "isNull":
-			if filters[key] == true {
-				expr += " IS NULL"
-			} else {
-				expr += " IS NOT NULL"
-			}
+			return nullTest(column, value == true), nil
 		case "in", "notIn":
-			items, ok := filters[key].([]any)
-			if !ok {
+			items, ok := value.([]any)
+			switch {
+			case !ok:
 				return "", errors.New("expected a list")
+			case len(items) == 0 && key == "notIn":
+				return "1=1", nil
+			case len(items) == 0:
+				return "1=0", nil
 			}
-			if len(items) == 0 {
-				expr = "1=0"
-				if ops[i].sql == "NOT IN" {
-					expr = "1=1"
-				}
-			} else {
-				expr += " " + ops[i].sql + " " + bindList(&my.statement, items)
-			}
-		default:
-			expr += " " + ops[i].sql + " " + my.bind(filters[key])
+			return column + " " + op + " " + bindList(&my.statement, items), nil
 		}
-		terms = append(terms, expr)
+		if op == "LIKE" {
+			return my.textMatch(column, key, value.(string)), nil
+		}
+		return column + " " + op + " " + my.bind(value), nil
+	})
+}
+
+func nullTest(column string, isNull bool) string {
+	if isNull {
+		return column + " IS NULL"
 	}
-	return "(" + strings.Join(terms, " AND ") + ")", nil
+	return column + " IS NOT NULL"
 }
 
 func booleanPredicate(operator string, value any, compile func(map[string]any) (string, error)) (string, error) {
@@ -530,14 +484,14 @@ func booleanPredicate(operator string, value any, compile func(map[string]any) (
 	if !ok || len(items) == 0 {
 		return "", fmt.Errorf("%s requires at least one condition", operator)
 	}
-	var terms []string
-	for _, item := range items {
+	terms := make([]string, len(items))
+	for i, item := range items {
 		child, _ := item.(map[string]any)
 		term, err := compile(child)
 		if err != nil {
 			return "", err
 		}
-		terms = append(terms, term)
+		terms[i] = term
 	}
 	return "(" + strings.Join(terms, " "+strings.ToUpper(operator)+" ") + ")", nil
 }

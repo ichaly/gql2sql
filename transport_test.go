@@ -92,6 +92,43 @@ func TestHTTPActionAndLive(t *testing.T) {
 		t.Fatal("subscription leak")
 	}
 }
+
+// Count generated JSON wrappers separately so a redundant second SQL
+// rendering cannot hide behind a single round trip.
+type projectionDialect struct {
+	sqlite.Dialect
+	lists atomic.Int32
+}
+
+func (my *projectionDialect) JSONList(page string) string {
+	my.lists.Add(1)
+	return my.Dialect.JSONList(page)
+}
+
+func TestRenderChosenProjection(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, "CREATE TABLE products(id INTEGER PRIMARY KEY, tenant TEXT, name TEXT)")
+	exec(t, db, "INSERT INTO products VALUES (1,'A','pencil'),(2,'B','hidden')")
+	d := new(projectionDialect)
+	e := setup(t, db, d, configured())
+	ctx := context.WithValue(t.Context(), identity{}, "A")
+	for _, tc := range []struct {
+		doc, want string
+		lists     int32
+	}{
+		{`{products(id:1){name}}`, `{"products":[{"name":"pencil"}]}`, 0},
+		{`query($skip:Boolean!){one:products(id:1){name} two:products(id:2) @skip(if:$skip){id}}`, `{"one":[{"name":"pencil"}]}`, 0},
+		{`{one:products(id:1){name} two:products(id:2){id}}`, `{"one":[{"name":"pencil"}],"two":[]}`, 2},
+	} {
+		d.lists.Store(0)
+		counter := &counting{Runner: db}
+		got, err := json.Marshal(success(t, e.ExecuteOn(ctx, counter, tc.doc, "", map[string]any{"skip": true})))
+		if err != nil || string(got) != tc.want || d.lists.Load() != tc.lists || counter.queries.Load() != 1 {
+			t.Fatalf("%s: data %s, SQL %d, JSON lists %d, err %v", tc.doc, got, counter.queries.Load(), d.lists.Load(), err)
+		}
+	}
+}
+
 func TestSQLCountBound(t *testing.T) {
 	db := sqliteDB(t)
 	exec(t, db, "CREATE TABLE brands(id INTEGER PRIMARY KEY,tenant text,name text)")

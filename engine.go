@@ -2,6 +2,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -310,18 +311,15 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if db == nil || dialect == nil || c.Policy == nil {
+	switch {
+	case db == nil || dialect == nil || c.Policy == nil:
 		return nil, errors.New("database, dialect and policy are required")
-	}
-	if c.MaxRegisteredDefinitions < 0 {
+	case c.MaxRegisteredDefinitions < 0:
 		return nil, errors.New("maximum registered definitions cannot be negative")
-	}
-	if c.Analytics && (c.DefaultLimit != 0 || c.MaxLimit != 0) {
+	case c.Analytics && (c.DefaultLimit != 0 || c.MaxLimit != 0):
 		return nil, errors.New("analytics cannot set page limits")
 	}
-	if c.MaxLimit == 0 {
-		c.MaxLimit = 200
-	}
+	c.MaxLimit = cmp.Or(c.MaxLimit, 200)
 	if c.MaxLimit < 1 || c.MaxLimit > 200 {
 		return nil, errors.New("maximum limit must be 1 to 200")
 	}
@@ -350,6 +348,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	tables := map[string]*model{}
 	pivots := map[string]*model{}
 	auto := c.Resources == nil
+	composite := auto && c.Discovery != nil && c.Discovery.CompositeReads
 	if slices.Contains(c.StripTablePrefixes, "") {
 		return nil, errors.New("empty table prefix")
 	}
@@ -389,7 +388,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			if err := excludeColumns(hidden, r, cols); err != nil {
 				return nil, err
 			}
-			if r.View == nil && !discoverable(r.Table, cols, c.Discovery != nil && c.Discovery.CompositeReads) {
+			if r.View == nil && !discoverable(r.Table, cols, composite) {
 				if identifier.MatchString(r.Table) {
 					pivots[r.Table] = pivotModel(r, cols)
 				}
@@ -399,16 +398,15 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 				return nil, err
 			}
 		}
-		if !identifier.MatchString(r.Name) || !identifier.MatchString(r.Table) {
+		switch {
+		case !identifier.MatchString(r.Name) || !identifier.MatchString(r.Table):
 			return nil, fmt.Errorf("invalid resource %q", r.Name)
-		}
-		if models[r.Name] != nil || tables[r.Table] != nil {
+		case models[r.Name] != nil || tables[r.Table] != nil:
 			return nil, fmt.Errorf("duplicate resource %q", r.Name)
-		}
-		if len(r.Fields) == 0 {
+		case len(r.Fields) == 0:
 			return nil, fmt.Errorf("%s: no public fields", r.Table)
 		}
-		m, err := describe(cols, r, c.Analytics, auto && c.Discovery != nil && c.Discovery.CompositeReads)
+		m, err := describe(cols, r, c.Analytics, composite)
 		if err != nil {
 			return nil, err
 		}
@@ -553,8 +551,8 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	if err := linkTableSchemas(compiledTables, dialect, unique, buildRead); err != nil {
 		return nil, err
 	}
-	addRead := func(name string, t *tableSchema, typ gql.Output, args gql.FieldConfigArgument, description string) {
-		root := &gql.Field{Type: typ, Args: args, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
+	addRead := func(name string, t *tableSchema, args gql.FieldConfigArgument, description string) {
+		root := &gql.Field{Type: required(gql.NewList(required(t.row))), Args: args, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
 			return executionFrom(p.Context).batch.resolve(t, p)
 		}}
 		queries[name] = root
@@ -578,7 +576,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			if args["id"] != nil {
 				desc += "按唯一键返回零或一行。"
 			}
-			addRead(name, t, required(gql.NewList(required(t.row))), args, desc)
+			addRead(name, t, args, desc)
 		}
 		mutation := t.mutation(e)
 		m.Acyclic = slices.Clone(m.Acyclic)
@@ -605,7 +603,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			if err != nil {
 				return nil, err
 			}
-			addRead(name, root, required(gql.NewList(required(root.row))), root.args, fn.Description)
+			addRead(name, root, root.args, fn.Description)
 		}
 	}
 	var membership *gql.InputObject
@@ -739,7 +737,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	}
 	if e.managed {
 		for _, m := range tables {
-			e.resources = append(e.resources, PublicResource{m.Table, m.Name, m.Tenant, slices.Clone(m.Fields), slices.Sorted(maps.Keys(m.object.Fields()))})
+			e.resources = append(e.resources, PublicResource{m.Table, m.Name, m.Tenant, slices.Clone(m.Fields), sortedKeys(m.object.Fields())})
 		}
 		slices.SortFunc(e.resources, func(a, b PublicResource) int { return strings.Compare(a.Table, b.Table) })
 	}
@@ -1097,31 +1095,24 @@ func WithWritesHeld(ctx context.Context) context.Context {
 }
 
 func (my *Engine) Execute(ctx context.Context, doc, name string, variables map[string]any) *gql.Result {
-	return my.run(ctx, execution{runner: my.db, pooled: true}, doc, name, variables)
+	return my.run(ctx, execution{runner: my.db, pooled: true}, &operationRequest{Query: doc, Operation: name, Variables: variables})
 }
 
 // ExecuteOn never caches results, so reads can observe uncommitted writes.
 func (my *Engine) ExecuteOn(ctx context.Context, tx Runner, doc, name string, variables map[string]any) *gql.Result {
 	if tx == nil {
-		return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: "transaction required"}}}
+		return failure("transaction required")
 	}
-	return my.run(ctx, execution{runner: tx}, doc, name, variables)
+	return my.run(ctx, execution{runner: tx}, &operationRequest{Query: doc, Operation: name, Variables: variables})
 }
-func (my *Engine) run(ctx context.Context, scope execution, doc, name string, variables map[string]any) *gql.Result {
-	if my.lifetime.Err() != nil {
-		return failure(retiredMessage)
+func (my *Engine) run(ctx context.Context, scope execution, req *operationRequest) *gql.Result {
+	const expected = "expected a query or mutation"
+	if result := my.selectOperation(req, expected); result != nil {
+		return result
 	}
-	doc = my.document(doc, name)
-	if !my.managed && len(my.documents) > 0 && !my.documents[doc] {
-		return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: "unregistered document"}}}
-	}
-	parsed, errs := my.prepare(doc)
-	if len(errs) > 0 {
-		return &gql.Result{Errors: errs}
-	}
-	op, err := operation(parsed, name)
-	if err != nil || op.Operation == ast.OperationTypeSubscription {
-		return failure("expected a query or mutation")
+	parsed, op, variables := req.doc, req.op, req.Variables
+	if op.Operation == ast.OperationTypeSubscription {
+		return failure(expected)
 	}
 	if err := my.validateVariables(op, variables); err != nil {
 		return failure(err.Error())
@@ -1138,7 +1129,7 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 		if n > 0 && op.Operation == ast.OperationTypeMutation && (other != 0 || n != 1 || !scope.pooled) {
 			return failure("configuration mutation must execute alone")
 		}
-		if !control && len(my.documents) > 0 && !my.documents[doc] {
+		if !control && req.unregistered {
 			return failure("unregistered document")
 		}
 	}
@@ -1150,17 +1141,17 @@ func (my *Engine) run(ctx context.Context, scope execution, doc, name string, va
 	pool, canBegin := scope.runner.(interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	})
-	if !control && !external && canBegin && op.Operation == ast.OperationTypeMutation {
+	scope.mutation = !control && !external && op.Operation == ast.OperationTypeMutation
+	if scope.mutation && canBegin {
 		tx, err = pool.BeginTx(ctx, nil)
 		if err != nil {
 			return failure(my.failed(ctx, err).Error())
 		}
 		defer tx.Rollback()
-		scope = execution{runner: tx, owned: true}
+		scope.runner, scope.owned, scope.pooled = tx, true, false
 	}
 	scope.columns = op.Operation == ast.OperationTypeQuery && slices.ContainsFunc(op.Directives, func(d *ast.Directive) bool { return d.Name.Value == columnsDirective.Name })
-	scope.mutation = !control && !external && op.Operation == ast.OperationTypeMutation
-	result := my.execute(ctx, &scope, variableDefaults(parsed, variables), name, variables)
+	result := my.execute(ctx, &scope, variableDefaults(parsed, variables), req.Operation, variables)
 	if tx != nil {
 		scope.owned = false
 		if len(result.Errors) > 0 {
@@ -1217,14 +1208,15 @@ func (my *Engine) execute(ctx context.Context, scope *execution, doc *ast.Docume
 	scope.batch = batch
 	ctx = context.WithValue(ctx, executionKey{}, scope)
 	result = gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: doc, OperationName: name, Args: vars, Context: ctx})
-	if len(result.Errors) == 0 {
-		for _, check := range scope.checks {
-			if err := check.validate(ctx, my, scope.runner); err != nil {
-				return failure(err.Error())
-			}
+	if len(result.Errors) > 0 {
+		return result
+	}
+	for _, check := range scope.checks {
+		if err := check.validate(ctx, my, scope.runner); err != nil {
+			return failure(err.Error())
 		}
 	}
-	if batch.compiler.observer != nil && len(result.Errors) == 0 {
+	if batch.compiler.observer != nil {
 		batch.report(ctx)
 		if scope.columns {
 			batch.compiler.observer.publishColumns(result)
