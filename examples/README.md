@@ -1,6 +1,6 @@
 # 商品示例
 
-`cms/` 是独立的 CMS 宿主。集合元数据（`cmsmeta`）、文件（`files`）、服务状态（`health`）、发件箱（`outbox`）、任务（`runs`）、文本筛选（`textfilter`）和持久观察（`watch`）均为示例包。宿主按需使用，接入方式见[扩展字段与业务动作](../docs/extensions.md)。
+`console/` 是[配置控制台的本地演示](../docs/console.md#本地开发)，`cms/` 是独立的 CMS 宿主。集合元数据（`cmsmeta`）、文件（`files`）、服务状态（`health`）、发件箱（`outbox`）、任务（`runs`）、文本筛选（`textfilter`）和持久观察（`watch`）均为示例包。宿主按需使用，接入方式见[扩展字段与业务动作](../docs/extensions.md)。
 
 在仓库根目录运行。示例使用内存 SQLite，需要启用 CGO 并安装本机 C 编译器。每次启动都会重建数据。
 

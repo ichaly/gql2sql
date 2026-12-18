@@ -2,6 +2,18 @@
 
 [计划](README.md) · [202 个函数的逐项结果](../graphjin-cases.md) · [来源范围](../graphjin-operations.md)
 
+## 控制台与网关迁移 {#optional-console}
+
+2026-12-18，以 `e1ff055` 为基线。管理字段、版本存储和页面共用 [console.Open](../../extensions/console/workspace.go)。[网关](../../extensions/gateway/workspace.go)通过宿主提供的 `gateway.Config` 实现控制台所需接口。组合测试放在独立测试模块，保留原有读写、下游管理信息隔离和外部副作用断言。普通商品示例与本地控制台演示共用同一份数据。
+
+- **依赖与规模**。在只有版本管理文件的临时目录内，以只读模块模式构建核心、四个扩展和两个示例。未生成内嵌页面。用 `go list -deps .` 验证核心不引入扩展、四个扩展互不导入，且均不依赖示例。CMS 只引入 OpenAPI，控制台演示只引入 console。沿用下节口径，非扩展生产代码从 19,686 行变为 16,625 行。原管理与页面 1,589 行、网关 1,472 行移出统计范围。控制台扩展现有 1,645 行，网关 1,475 行。直接导入核心仍为 14,998 行。
+- **访问控制**。[开关专项](../../extensions/console/ui_test.go)验证关闭时无控制台管理自省、页面和资源，空库不创建内部表。启用时缺少管理员校验即拒绝启动，页面与资源覆盖匿名、非管理员、管理员及撤权，禁止的写入不产生配置记录。独立管理字段保留，重复打开不改变宿主配置，同名字段报错。[版本测试](../../extensions/console/workspace_test.go)在三库和文件模式下验证关闭后仍执行已发布的字段及写入限制。
+- **控制台页面**。构建 Vite 和 TypeScript，通过 Chromium 验证内嵌页与本地开发页。未获授权的演示请求被拒绝，两种页面均完成 GraphQL 请求并渲染商品目录。反向代理前缀、深层路径、静态资源和 HEAD 由 Go 测试覆盖。
+- **网关组合**。[跨模块测试](../../internal/graphjintest/console_gateway_test.go)发布订单与客户的跨服务关系，再用关闭控制台的实例打开同一份配置。检查有序关联列表、空列表、业务字段、直接管理查询被拒和双方私有管理字段均从自省中排除。
+- **回归**。`scripts/test.sh` 通过三库完整回归及 181 项基准。根模块、四个扩展、两个示例宿主和独立测试模块的常规测试、竞态、vet 与构建通过。三库标准客户端覆盖控制台、网关、OpenAPI 和迁移。首次运行的 OpenAPI 客户端脚本相对路径多退一级，修正后在三库复测通过。CMS 内联存储浏览器专项每库 10 项，共 30/30，包含自省示例的独立 SQL 对照、服务权限、租户隔离和回滚。未重跑全量 CMS 矩阵。
+- **GraphJin**。`scripts/test-graphjin.sh --require-all` 通过，项目 SQL 契约 PostgreSQL 202/202、MySQL 162/162、SQLite 162/162，合计 526/526，新增 0、回退 0。上游原文 27/526，显式改写 339/526，AdventureWorks 原文 1/22、显式改写 22/22。分开记录，不计入项目契约总数。
+- **读请求**。Apple M1 Max 上 `BenchmarkWorkspaceRead` 直连 40.165 µs，工作区 39.888 µs，均为 178 次分配。网关 `BenchmarkJoinedAliases` 和 `BenchmarkJoinedVariables` 每次操作均为 1 个 HTTP 请求和 2 条 SQL。单轮数据仅用于记录本次开销。
+
 ## 引擎生产代码精简 {#engine-size}
 
 2026-12-18，与 `2c5e7a8` 对照。用根模块和 `gateway` 的 `go list` 默认构建 `.GoFiles` 统计物理行，含注释与空行，排除测试、测试专用包、示例、扩展及构建产物。直接依赖范围用 `go list -deps .` 限定本模块。下表中小计与合计有包含关系。
@@ -235,7 +247,7 @@ SQLite 第二组在相同进程轮换三种实现，读取前后用 runtime.MemS
 | 790、793、828、860、892、916、927。创建批注、变量编辑、拒绝同时编辑并批准，后续独立确认可通过 | tier 只读，字面量和变量提交含 tier 的补丁均精确定位未知字段，零 SQL。混入另一审批根也在 SQL 前拒绝。仅编辑保留草稿，另一所有者不能审批，独立审批只调用一次，核对内容、目标、状态及批准人 |
 | 1188。同一发票突变成功后重试返回 cached，运行时只执行一次 | 使用受信请求编号、调用者和发票标识绑定[事务回执](../../examples/outbox/receipts.go)。先验同一请求换目标导致整笔回滚，然后四个并发调用和一次重试只留一张回执、一次付款。换目标或换人拒绝，退款后重试返回当前已退款记录。复用旧响应会绕过现行读权限，因此重试重新授权、回读列表。SQLite 内存库限一个连接，另两库最多四个。普通 CRUD 不推断幂等键 |
 
-[独立动作](../extensions.md#独立执行业务动作)复用原有片段遍历和事务路径，没有为业务名称分支。查询与无特殊根规则的实例跳过检查。三库竞态下，写入目标、批注、发票三组共 9/9，观察动作和流程共 6/6，[跨服务](../../gateway/mutation_test.go) 3/3。观察动作混写在执行 SQL 前拒绝，同动作两别名中第二个摘要过期时第一个也回滚。测试首次把主键列入可更新列，改为只在插入时给出。网关样例按内部资源名 Note 注册，公开根仍为 notes。
+[独立动作](../extensions.md#独立执行业务动作)复用原有片段遍历和事务路径，没有为业务名称分支。查询与无特殊根规则的实例跳过检查。三库竞态下，写入目标、批注、发票三组共 9/9，观察动作和流程共 6/6，[跨服务](../../extensions/gateway/mutation_test.go) 3/3。观察动作混写在执行 SQL 前拒绝，同动作两别名中第二个摘要过期时第一个也回滚。测试首次把主键列入可更新列，改为只在插入时给出。网关样例按内部资源名 Note 注册，公开根仍为 notes。
 
 同组生产实现通过 scripts/test.sh 三库回归及基准。根模块、网关、CMS 宿主、对照模块常规测试、竞态、vet 和构建通过。严格对照 --require-all 返回 0，PostgreSQL 202/202、MySQL 与 SQLite 各 162/162。原文 27/526，显式 339/526，项目契约 526/526。相较前批，1,008 条普通历史断言状态及 AdventureWorks 44 条记录未变。差异、覆盖、来源清单、项目和契约追溯表逐行一致，新增 0、回退 0。
 
@@ -457,7 +469,7 @@ Apple M1 Max，本地 SQLite、容器 PostgreSQL 18 与 MySQL 8.4.2。Go overlay
 
 固定版 [发现指纹](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/approvals_test.go#L285-L301)要求启用审批时改变指纹，防止旧目录漏掉新表。项目由宿主管理任务表，启动时用当前扩展和持久化版本重建公开 API。验收观察实际自省和生效版本，不比较内部哈希。
 
-[TestWorkspaceVersions](../../admin/workspace_test.go) 在已发布的只读版 2 和可写版 5 分别以关闭、开启、再次关闭三个配置重建。每次独立检查已加载版本、待办查询、事件查询和订阅、决定突变、内部表不公开。只读版即使启用扩展也没有决定突变。初次夹具未设置 Refresh，订阅根为空，修正后 SQLite、PostgreSQL、MySQL 和文件存储竞态 4/4。共核对 24 份 schema。没有模拟旧版本私有表迁移，实际表读写另见[已决事务恢复](#已决事务恢复)。
+[TestWorkspaceVersions](../../extensions/console/workspace_test.go) 在已发布的只读版 2 和可写版 5 分别以关闭、开启、再次关闭三个配置重建。每次独立检查已加载版本、待办查询、事件查询和订阅、决定突变、内部表不公开。只读版即使启用扩展也没有决定突变。初次夹具未设置 Refresh，订阅根为空，修正后 SQLite、PostgreSQL、MySQL 和文件存储竞态 4/4。共核对 24 份 schema。没有模拟旧版本私有表迁移，实际表读写另见[已决事务恢复](#已决事务恢复)。
 
 ## 待办与委托
 
@@ -769,7 +781,7 @@ CMS 的 SQLite、PostgreSQL、MySQL 各跑内联与 S3 两组，每组 202/202�
 
 2026-12-17，对照 [GraphJin 预览和应用](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/catalog_control_plane_test.go#L245-L325)。上游在突变中传预览编号、期望目录修订与配置。项目用查询返回预览编号、UTC 到期时间和候选目录摘要。发布和恢复仅提交来源版本号、期望编辑版本、模块和预览编号。编号在工作区内绑定操作者、加载序号和候选摘要，避免再次传入正文。继续按本项目版本存储规则检查并发。修订摘要边界及多副本部署见[控制台](../console.md#发布预览与目录修订)。
 
-[发布测试](../../admin/workspace_test.go)在三库和文件存储下验证过期、换人、跨工作区、内容错配、重载和版本冲突，成功后核对生效摘要。保留原有事件断言，并核对新增预览事件。三库[动态发布](../../internal/graphjintest/dynamic_test.go)在预览后真实增列、改名，旧编号必须失败且不能改变对外查询。重新预览发布后，读副本刷新并按独立 SQL 对照。网关组合配置也使用同一输入。
+[发布测试](../../extensions/console/workspace_test.go)在三库和文件存储下验证过期、换人、跨工作区、内容错配、重载和版本冲突，成功后核对生效摘要。保留原有事件断言，并核对新增预览事件。三库[动态发布](../../internal/graphjintest/dynamic_test.go)在预览后真实增列、改名，旧编号必须失败且不能改变对外查询。重新预览发布后，读副本刷新并按独立 SQL 对照。网关组合配置也使用同一输入。
 
 Chromium 双浏览器验证草稿冲突、发布与事件。独立临时实例在自动保存后提交另一配置的真实预览编号，服务端拒绝，版本停留在草稿 1。重新预览后发布版本 2，核对摘要与目标一致，未重复保存草稿。客户端基于真实自省校验文档。本次增强已有编译器与服务层用例，未新增 SQL 集成位置或 Directus 操作。
 
@@ -793,14 +805,14 @@ Chromium 双浏览器验证草稿冲突、发布与事件。独立临时实例�
 
 | 上游原预期 | 项目契约与核验理由 |
 | --- | --- |
-| [目录](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/catalog_control_plane_test.go)按类型搜索 users，检查正分及详情引用 | 表目录属于控制台。通过 [engineCatalog](../../admin/workspace_test.go) 按模块授权，子字段按需读取详情，三库对照实际表。按完全匹配、前缀、包含分组，分页后读取列与键。工作流目录及能力说明仍待核对。 |
+| [目录](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/catalog_control_plane_test.go)按类型搜索 users，检查正分及详情引用 | 表目录属于控制台。通过 [engineCatalog](../../extensions/console/workspace_test.go) 按模块授权，子字段按需读取详情，三库对照实际表。按完全匹配、前缀、包含分组，分页后读取列与键。工作流目录及能力说明仍待核对。 |
 | [工作流](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/workflows_test.go)经 REST POST、GET 传入 2、3，脚本返回嵌套商品对象 | [对照模块](../../internal/graphjintest/workflow_test.go)运行原脚本，将已知查询绑定到具名文档，变量按 ID 传递。统一 GraphQL POST，GET 必须返回 405。每库独立 SQL 核对 2、3、999 及受限身份的 2、3，命中为单元素列表，缺失或不可见为 []。脚本桥仅用于测试。 |
 
 QuickJS 虚拟机绑定操作系统线程并启用线程检查后，三库各连续通过三轮。严格对照还发现本地测试和上游同名导致额外调度，已改名并增加名称冲突检查，原用例全部保留。
 
 三库工作流竞态专项通过。严格对照完成后逐项比较原文与显式通道的 1008 条状态，另核对 AdventureWorks 的 44 条结果，以及 332 个声明、59 组差异和 215 条契约追踪，均与上次一致。SQL 集成原文 27/526，显式 339/526，项目契约 PostgreSQL 202/202、MySQL 162/162、SQLite 162/162，新增 0、回退 0。编译器未新增位置。未完成的其他来源和服务层能力继续单列。
 
-[目录搜索基准](../../admin/catalog_test.go)在 Apple M1 Max 上用单连接 SQLite 内存库，100 张表搜 sample 取前 5 条。每组 500 毫秒运行三次，按分数分组后排序与初版映射排序相比，中位数从 127436 降到 110013 ns/op，从 16326 降到 13808 B/op，从 336 降到 331 allocs/op。并行回归期间的本地观测，仅用于比较实现。
+[目录搜索基准](../../extensions/console/catalog_test.go)在 Apple M1 Max 上用单连接 SQLite 内存库，100 张表搜 sample 取前 5 条。每组 500 毫秒运行三次，按分数分组后排序与初版映射排序相比，中位数从 127436 降到 110013 ns/op，从 16326 降到 13808 B/op，从 336 降到 331 allocs/op。并行回归期间的本地观测，仅用于比较实现。
 
 ## 代码索引和来源更新
 
@@ -810,7 +822,7 @@ QuickJS 虚拟机绑定操作系统线程并启用线程检查后，三库各连
 | --- | --- |
 | [代码索引](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/codesql_live_test.go)由服务启动索引、监听源文件，通过元数据图追踪列引用 | [只读资源](../../internal/graphjintest/code_test.go)复用宿主提供的索引与显式关系，按命名约定公开 gjCode。真实 Go 符号及 SQL 列引用关联核对底表，TypeScript 文件新增、删除依次返回空列表、单元素列表、空列表。拒绝读取绝对路径和写入。另用独立应用库的 pragma_table_info 视图提供 gjCatalog，网关按列标识而非表标识关联 gjCode。真实 email 列返回一条 SQL 引用，display 列返回空引用列表，缺失列返回空根列表。索引生命周期和目录视图由宿主负责。 |
 | [混合查询](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/cache_invalidation_sources_test.go#L108-L184)更新用户、文件、代码，按远程引用手动失效 | [三库专项](../../internal/graphjintest/combined_test.go)沿用原文查询和突变，将 gj_code、stripe_id 统一为小驼峰。网关组合本地服务，按项目约定仅缓存远程结果，使用宿主版本切换。重复读取和 8 路并发后逐次验证完整数据、文件摘要、源码及哈希，并用独立 SQL 核对用户和索引。切换版本前远程累计 1 次，之后 2 次。[两个不同键](../../extensions/openapi/cache_test.go)共享操作、身份和请求头，切换第一个键的版本后只多发一次请求，第二个键仍命中原结果。 |
-| [控制面校验](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/control_plane_graphql_test.go#L2323-L2367)无效预览产生结构化统计 | [配置事件](../console.md#最近配置操作)只在管理员工作区提供计数与提交版本。[订阅测试](../../admin/events_test.go)覆盖上限、失败和权限撤回，双浏览器核对七次操作。相同位置的静态与动态记录只算一处。 |
+| [控制面校验](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/control_plane_graphql_test.go#L2323-L2367)无效预览产生结构化统计 | [配置事件](../console.md#最近配置操作)只在管理员工作区提供计数与提交版本。[订阅测试](../../extensions/console/events_test.go)覆盖上限、失败和权限撤回，双浏览器核对七次操作。相同位置的静态与动态记录只算一处。 |
 
 MySQL 四写者竞争时，原 MAX 条件插入在三批压力测试中出现 6 次死锁。改为按[连续前驱版本](../config-storage.md)精确插入。十轮各十版、每版四写者，共 400 次竞争调用通过，另核对未来版本不能写入。三库及文件存储均通过。成功路径保持一条追加语句，读取事件不查询数据库。
 
@@ -818,7 +830,7 @@ MySQL 四写者竞争时，原 MAX 条件插入在三批压力测试中出现 6 
 
 2026-12-17，延续[控制面应用保护](#契约差异分组与预览)。原文件存储只对单个工作区加锁，两个工作区从同一版本并发保存，连续 3 次两个请求均成功但只留一份正文。现在用 gofrs/flock 对稳定的旁路锁文件加锁，覆盖读取、版本检查和替换。文件专项修复后连续 4 次通过，数据库写入仍复用原条件插入。
 
-[发布保护测试](../../admin/workspace_test.go)覆盖 SQLite、PostgreSQL、MySQL 与文件存储，竞态检查通过。版本 0 竞争只接受一份草稿，另一请求返回 CONFIG_CONFLICT 和版本 1，正文匹配获胜者。预览后第二工作区保存版本 2，拒绝过期版本 1、错配来源和不存在的版本 3，发布头仍为 0。合法发布后从三库独立查询版本 3 的正文和来源 2。两个独立 Chromium 会话验证过期提示、已加载版本和摘要，发布后只执行新操作，旧全文被拒绝。浏览器测试使用同一个本地服务，未验证跨进程和网络文件系统。
+[发布保护测试](../../extensions/console/workspace_test.go)覆盖 SQLite、PostgreSQL、MySQL 与文件存储，竞态检查通过。版本 0 竞争只接受一份草稿，另一请求返回 CONFIG_CONFLICT 和版本 1，正文匹配获胜者。预览后第二工作区保存版本 2，拒绝过期版本 1、错配来源和不存在的版本 3，发布头仍为 0。合法发布后从三库独立查询版本 3 的正文和来源 2。两个独立 Chromium 会话验证过期提示、已加载版本和摘要，发布后只执行新操作，旧全文被拒绝。浏览器测试使用同一个本地服务，未验证跨进程和网络文件系统。
 
 工作区与目录重载的两个既有编译器专项在三库通过竞态检查，网关、OpenAPI 扩展与独立对照模块通过普通测试、竞态、vet 和构建。此项新增文件存储并发保护，不增加编译器来源、项目集成或 Directus 操作计数。严格 526/526 取自文件锁改动前的一轮。
 
@@ -851,7 +863,7 @@ MySQL 四写者竞争时，原 MAX 条件插入在三批压力测试中出现 6 
 | 上游原预期 | 项目预期与差异 |
 |---|---|
 | [128、131、141、148 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/artifact_overlay_test.go#L122-L155) 每位所有者的查询、片段、工作流共用两项额度，达到额度允许更新、停止自动学习 | 通用引擎按宿主选择的完整文档集计算操作和片段数。类型改为 Users，片段嵌入查询，重复全文去重。新增操作返回带上限的错误且无可用实例，拒绝执行未登记正文时零 SQL。替换前后分别只返回编号或编号和姓名的单元素列表。未实现自动学习或工作流共享配额 |
-| [739、753 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/artifact_overlay_test.go#L737-L768) 同输入复用目录，保存后新目录限本人 | 独立文档集分别核对公共、个人查询及跨集拒绝。[工作区专项](../../admin/schema_stream_test.go)在三库和文件存储验证未变更时复用目录，超额草稿发布被拒，版本 2 保持有效。后续版本 5 替换目录、摘要和可执行全文，旧全文被拒。目录按发布快照缓存，调用者归属由宿主选择 |
+| [739、753 行](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/artifact_overlay_test.go#L737-L768) 同输入复用目录，保存后新目录限本人 | 独立文档集分别核对公共、个人查询及跨集拒绝。[工作区专项](../../extensions/console/schema_stream_test.go)在三库和文件存储验证未变更时复用目录，超额草稿发布被拒，版本 2 保持有效。后续版本 5 替换目录、摘要和可执行全文，旧全文被拒。目录按发布快照缓存，调用者归属由宿主选择 |
 
 恢复测试首次读取失效配置的目录触发空指针。恢复实例改用回退引擎的空目录，修复发布仍可用。
 
@@ -859,7 +871,7 @@ MySQL 四写者竞争时，原 MAX 条件插入在三批压力测试中出现 6 
 
 2026-12-17，对照 [GraphJin 服务层目录](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/artifact_overlay_test.go#L576-L675) 第 593、619、633 行。上游按可配置的 64 字节限制返回截断内容并标记截断，外部写入和版本递增后通过轮询读取名称及摘要。项目的 loadedDocuments 只给管理端返回操作签名、片段和完整原文的 SHA-256，省略全部正文。未实现 NanoDB 的截断展示，保留为差异。
 
-[外部发布专项](../../admin/schema_stream_test.go)在 PostgreSQL、MySQL、SQLite 数据库和文件版本存储通过竞态测试。另一个工作区保存带长中文注释的查询，副本目录在草稿期保持空列表。发布后副本自动刷新，原订阅收到版本 2、唯一操作名和精确摘要，完整原文可执行且返回空列表，缩短注释的文档被拒绝。按项目约定由工作区发布版本，并未通过任意数据库写入自动开放文档。仅增强服务层测试，未增加集成或编译器通过数。
+[外部发布专项](../../extensions/console/schema_stream_test.go)在 PostgreSQL、MySQL、SQLite 数据库和文件版本存储通过竞态测试。另一个工作区保存带长中文注释的查询，副本目录在草稿期保持空列表。发布后副本自动刷新，原订阅收到版本 2、唯一操作名和精确摘要，完整原文可执行且返回空列表，缩短注释的文档被拒绝。按项目约定由工作区发布版本，并未通过任意数据库写入自动开放文档。仅增强服务层测试，未增加集成或编译器通过数。
 
 ## 文档集隔离与跨库重启
 
@@ -871,7 +883,7 @@ MySQL 四写者竞争时，原 MAX 条件插入在三批压力测试中出现 6 
 | [保存片段](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/artifact_overlay_test.go#L274-L299) 第 276、279、292 行 | 从保存的片段补全查询，拒绝越界导入 | 项目只登记完整文档，类型按命名规则使用 Users。片段缺失时构建失败，宿主合并已选片段后精确返回 Bob 一行。导入注释没有文件读取能力，未登记的 bad_import 在两个文档集均被拒绝且零 SQL。未实现文件导入语法 |
 | [调用者目录](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/artifact_overlay_test.go#L326-L377) 第 328、331、334 行 | 个人目录可见自己的保存查询和片段，其他用户只见公共项 | 三库检查 RegisteredDocuments 中的操作名和片段集合，分开执行公共、个人文档，按 SQL 逐行核对两条记录及字段。未授权实例不得执行个人正文。第 350 行的工作流与完整目录查询未计入 |
 | [目录页长](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/artifact_overlay_test.go#L457-L499) 第 475 行 | 默认页长 2，五个保存查询均能查到 | 用原文模板生成五个操作。三库逐一比对目录名称和源文档摘要，执行五次命名查询，各自严格等于独立 SQL 从三条记录取出的前两条。第 491 行 NanoDB 投影接口不计入 |
-| [重开连接](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/cross_database_lock_test.go#L33-L97) 第 66 行 | 两库写入后关闭再打开工单库，15 秒内允许后续写入 | [网关专项](../../gateway/mutation_test.go)保持文档次序和列表返回，独立 SQL 比对两个库的提交值，连接池占用均为零。重开两个共享缓存文件，各自写入后回读。项目 sqlite3 及上游 modernc.org/sqlite v1.44.3 分别通过竞态测试，后者在临时模块副本与 Go overlay 中验证，未加入生产依赖。没有跨服务原子提交保证 |
+| [重开连接](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/cross_database_lock_test.go#L33-L97) 第 66 行 | 两库写入后关闭再打开工单库，15 秒内允许后续写入 | [网关专项](../../extensions/gateway/mutation_test.go)保持文档次序和列表返回，独立 SQL 比对两个库的提交值，连接池占用均为零。重开两个共享缓存文件，各自写入后回读。项目 sqlite3 及上游 modernc.org/sqlite v1.44.3 分别通过竞态测试，后者在临时模块副本与 Go overlay 中验证，未加入生产依赖。没有跨服务原子提交保证 |
 
 三库竞态专项每库四组，包括个人保存查询、文档版本、长片段和目录。构建实例和派生文档集共用一套登记逻辑。受限实例拒绝空列表和额外文档。共享解析缓存，APQ 摘要仍须在各自实例登记。
 
@@ -950,7 +962,7 @@ M1 Max，示例宿主 BenchmarkAccountPolicies，文件 SQLite，账号和角色
 | [片段](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/catalog/build_test.go#L343-L383) 第 343、378、383 行和[保存查询](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/catalog/build_test.go#L683-L701) 第 683、701 行，按命名空间和名称列出定义，区分规范化查询与文件版本 | [文档目录专项](../../internal/graphjintest/documents_test.go)按宿主模块发布完整文档。上游保存名 users_by_id 映射为操作名 UsersById，数字参数声明为 `$id: ID!`。只使用 `users(id: $id)`，命中严格核对 `[记录]`，未命中核对 `[]`。片段类型为 Users，计数用 countId。独立 SQL 比较字段和总数，校验重复去除及包含空白和片段的原始文档摘要，供核对实际发布内容。 |
 | [文件源](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/catalog/build_test.go#L982-L983) 两条例子分别列目录和用 inline_data 读正文 | [文件目录专项](../../internal/graphjintest/files_test.go)从自省取出小驼峰示例，键用 String! 变量，按选中字段读取正文。无索引只给按键示例。文件系统夹具逐项核对元数据、文本、Base64、打开次数和零业务 SQL。 |
 
-[管理端](../../admin/schema_stream_test.go)核对 HTTP 和 SSE 的文档投影、重载、刷新和身份撤销。控制台 Chromium 联调使用 GraphQL.js 校验操作，保存草稿后生效清单不变，发布后核对签名、片段和 SHA-256，按名称执行并核对一条记录的列表。
+[管理端](../../extensions/console/schema_stream_test.go)核对 HTTP 和 SSE 的文档投影、重载、刷新和身份撤销。控制台 Chromium 联调使用 GraphQL.js 校验操作，保存草稿后生效清单不变，发布后核对签名、片段和 SHA-256，按名称执行并核对一条记录的列表。
 
 [事务专项](../../write_relation_test.go)覆盖不同列组合、嵌套、冲突回读、实际插入、回调和后续根字段失败回滚。三库引擎和宿主回归通过。[评论提及](23-directus.md#评论提及)复用批量权限检查，所有身份拒绝时不查业务表。CMS 在 PostgreSQL、MySQL、SQLite 的内联和本地 S3 上各通过 186 项 Chromium 测试，共 1116 次。逐名比对保留每组原有 183 项，新增通知归档、手动发送、评论提及各六次，共增加 18 次，无回退。
 
@@ -1060,7 +1072,7 @@ CMS 浏览器矩阵 **1,092/1,092**。SQLite、PostgreSQL、MySQL 各跑内联�
 | _entities 明确返回未实现，无结果 | 项目通过真实查询读取。按类型批量执行，复用表选集和行列授权。五个引用只发两条 SQL，独立 SQL 核对值。重复引用保持位置，跨租户与缺失项分别返回 null。普通表根按主键无匹配仍严格返回空列表 |
 | 字节扫描识别完整标记，其他查询交还普通编译器 | 使用 GraphQL 标准字段分派。普通名称按公开规则变为 serviceEntries、myService。含相似字样的别名正常执行。未声明的动作和不完整的片段仍按无效文档拒绝，无 SQL，无协议回调。上游仅做字节匹配的片段不作为可执行正例 |
 
-[网关测试](../../gateway/subgraph_test.go)覆盖详情与列表范围交集、字段拒绝、别名、重复引用、内联输入和变量。以 GraphQL.js 从真实自省重建 schema 并校验文档。通过本地 Apollo Gateway 2.14.5 和第二个子图经 HTTP 联调，四个引用产生一次请求。原始 _entities 对第二个跨租户位置返回 null。Apollo 合并后保留另一个服务已给出的 ID，姓名为空。各服务必须独立校验能否提供该 ID。
+[网关测试](../../extensions/gateway/subgraph_test.go)覆盖详情与列表范围交集、字段拒绝、别名、重复引用、内联输入和变量。以 GraphQL.js 从真实自省重建 schema 并校验文档。通过本地 Apollo Gateway 2.14.5 和第二个子图经 HTTP 联调，四个引用产生一次请求。原始 _entities 对第二个跨租户位置返回 null。Apollo 合并后保留另一个服务已给出的 ID，姓名为空。各服务必须独立校验能否提供该 ID。
 
 三库临时 Go 测试覆盖文件给示例宿主注册文章、商品两个实体。验证管理员读取、编辑者拒绝、重复位置与不同租户，对照两表独立 SQL。Apollo 组合库将 CMS 真实 SDL 与评价子图组合成功。首次 PostgreSQL 运行用错库名，示例在初始化前拒绝，换用隔离的 cms_e2e 库后通过。临时测试没有改变示例宿主的运行时依赖。三库 scripts/test.sh 通过，基准仅作单次冒烟。
 
@@ -1100,12 +1112,12 @@ CMS 浏览器矩阵 **1,092/1,092**。SQLite、PostgreSQL、MySQL 各跑内联�
 
 ## 外部写入与自省
 
-2026-12-17，以固定版本 [core/openapi_mutation_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/openapi_mutation_test.go) 的七个测试为来源，直接读取同版本 generic_mutations.yaml。[写入专项](../../extensions/openapi/mutation_test.go)通过本地 HTTPS 核对四种方法、路径、查询参数、请求体、关联标识和完整选集。扩展测试使用 SQLite，核心与网关另跑三库。以下差异只适用于[外部动作](../extensions.md#openapi-写入)，不改变表根的列表契约。
+2026-12-17，以固定版本 [core/openapi_mutation_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/openapi_mutation_test.go) 的七个测试为来源，直接读取同版本 generic_mutations.yaml。[写入专项](../../internal/graphjintest/console_openapi_test.go)通过本地 HTTPS 核对四种方法、路径、查询参数、请求体、关联标识和完整选集。扩展测试使用 SQLite，核心与网关另跑三库。以下差异只适用于[外部动作](../extensions.md#openapi-写入)，不改变表根的列表契约。
 
 | 上游原预期 | 项目严格断言与依据 |
 |---|---|
 | RoundTripAndAuthorization 以 call JSON 输入，返回 ok、平铺字段和 response_json | 用可自省的路径参数、查询参数和 body。逐项核对 requestId、operationId、statusCode、data。避免同时暴露未选字段。保留未授权、输入错误均零请求。204 不公开 data |
-| ReadOnlySource、ExposureIsRemovedOnReload、IntrospectionIsRoleScoped 按来源、重载和当前角色决定可见性 | 对照完整、只读、撤销一个操作的三份真实自省，撤销后验证无请求和无事件。角色专属实例由宿主构建。按[权限契约](19-permission.md)共享实例不随角色改写 schema。[HTTP 测试](../../extensions/openapi/mutation_test.go)验证只读与写入实例、无效重载保留旧操作、成功撤销后自省和调用同时失效，其他操作仍可见 |
+| ReadOnlySource、ExposureIsRemovedOnReload、IntrospectionIsRoleScoped 按来源、重载和当前角色决定可见性 | 对照完整、只读、撤销一个操作的三份真实自省，撤销后验证无请求和无事件。角色专属实例由宿主构建。按[权限契约](19-permission.md)共享实例不随角色改写 schema。[HTTP 测试](../../internal/graphjintest/console_openapi_test.go)验证只读与写入实例、无效重载保留旧操作、成功撤销后自省和调用同时失效，其他操作仍可见 |
 | AliasAndRootIsolation 允许一个别名，拒绝重复或混写 | 引擎和网关执行前拒绝混写，直接查库核对原行，独占唯一连接时单独调用仍成功。禁止在外部 SQL 事务中调用 |
 | CompletionEventIsSingleAndRedacted 记录来源、角色、状态、摘要等 | 每次请求核对一次完成回调，包含请求标识、状态、长度与摘要。覆盖 503、响应不符合约束及超过 4 MiB 的有效 JSON。相同写入重复提交时核对不同请求标识及实际次数。来源、角色、授权阶段和重试统计未按上游事件结构验收 |
 | JSONNullSurvivesCompilerValueConversion 保留 null | 通过嵌套列表实际请求体区分 null、0 和未传字段，使用单独扩展规范 |
@@ -1228,7 +1240,7 @@ CMS 浏览器矩阵使用同一份示例二进制与前端构建。SQLite、Post
 | 8 | 目录、发现、工作流 | AdventureWorks 准备与发现、catalog_control_plane、discovery、workflows。保留 GraphQL 业务入口，核对流程副作用 |
 | 8 | 工具与宿主环境 | container_retry、core_test、dbint 和 mock，分别核对配置、角色、容器与测试入口 |
 
-[多库对照](../../gateway/multidb_test.go)新增 PostgreSQL 的 full_name、email 和 SQLite 的 action、entity_type，按命名规范输出 fullName 和 entityType。两端逐列与独立 SQL 比较。三库竞态下同时持有每个上限为 1 的连接池的连接，逐个 Ping 成功。上游 events 位于 MongoDB，当前以 MySQL 验证三 SQL 源并发与隔离，保留原始后端缺口。
+[多库对照](../../extensions/gateway/multidb_test.go)新增 PostgreSQL 的 full_name、email 和 SQLite 的 action、entity_type，按命名规范输出 fullName 和 entityType。两端逐列与独立 SQL 比较。三库竞态下同时持有每个上限为 1 的连接池的连接，逐个 Ping 成功。上游 events 位于 MongoDB，当前以 MySQL 验证三 SQL 源并发与隔离，保留原始后端缺口。
 
 ## 聚合选择与实际权限
 
@@ -1257,9 +1269,9 @@ MySQL 的独立查询首次返回 4.62712，GraphQL 为 4.627118644067797。对�
 
 对照 GraphJin TestDiscovery 的 TableIndex 和 RowCountsForSeededTables。[控制台](../console.md#表行数估计)通过已有 engineCatalog 根字段显示可空的行数估计。三库临时表各插入 100 行并执行 ANALYZE，核对返回值、字段别名、片段及独立 SQL 的 count(*)。SQLite 无统计时返回 null，增加仅包含 1 行的部分索引不影响整表估计。Chromium 实测 3 行和未知值两张表，GraphQL.js 通过自省校验目录查询。受权样本和重载通知见[目录样本与加载通知](#目录样本与加载通知)。
 
-2026-12-17，新增 [NamespaceRollup](../../admin/workspace_test.go) 对照。GraphJin v3.28.38 tests/discovery_test.go 要求枚举非空数据库标识与命名空间，汇总表数大于零。项目以单个授权工作区的模块名标识目录，不公开物理连接。通过 [engineNamespace 和 engineCatalog](../console.md#目录汇总和分页) 严格核对两个目录项、分两页依序返回 console_next 与 console_probes、末页为空、分析后单表有估计。越权、错误模块、负偏移和零页长均拒绝。SQLite、PostgreSQL、MySQL 独立查询各自系统目录并通过竞态专项。100 张表取 2 项时列和外键各调用 2 次，唯一键批量读取 1 次。仍需取完整名称列表，行数与注释按库批量读取。Chromium 验证控制台和真实自省的分页文档。属于外围发现专项，SQL 集成与编译器分母不变。
+2026-12-17，新增 [NamespaceRollup](../../extensions/console/workspace_test.go) 对照。GraphJin v3.28.38 tests/discovery_test.go 要求枚举非空数据库标识与命名空间，汇总表数大于零。项目以单个授权工作区的模块名标识目录，不公开物理连接。通过 [engineNamespace 和 engineCatalog](../console.md#目录汇总和分页) 严格核对两个目录项、分两页依序返回 console_next 与 console_probes、末页为空、分析后单表有估计。越权、错误模块、负偏移和零页长均拒绝。SQLite、PostgreSQL、MySQL 独立查询各自系统目录并通过竞态专项。100 张表取 2 项时列和外键各调用 2 次，唯一键批量读取 1 次。仍需取完整名称列表，行数与注释按库批量读取。Chromium 验证控制台和真实自省的分页文档。属于外围发现专项，SQL 集成与编译器分母不变。
 
-[投影测试](../../admin/catalog_test.go)使用 100 张 SQLite 表。仅选名称或行数估计时，列、外键、唯一键的读取调用从 100、100、1 降至 0、0、0。行数统计独立按库读取。Apple M1 Max，GOMAXPROCS=2，三轮各 600 ms 中位数，原完整元数据读取与仅取名称分别为 5.410 ms、0.122 ms，386,648、33,361 B/op，8,183、336 次分配。此处只测表目录读取，不含估计、HTTP 或页面渲染。控制台资源配置仍需要完整列详情。
+[投影测试](../../extensions/console/catalog_test.go)使用 100 张 SQLite 表。仅选名称或行数估计时，列、外键、唯一键的读取调用从 100、100、1 降至 0、0、0。行数统计独立按库读取。Apple M1 Max，GOMAXPROCS=2，三轮各 600 ms 中位数，原完整元数据读取与仅取名称分别为 5.410 ms、0.122 ms，386,648、33,361 B/op，8,183、336 次分配。此处只测表目录读取，不含估计、HTTP 或页面渲染。控制台资源配置仍需要完整列详情。
 
 ## 目录样本与加载通知
 
@@ -1271,11 +1283,11 @@ MySQL 的独立查询首次返回 4.62712，GraphQL 为 4.627118644067797。对�
 | SchemaChange 在重载后收到非空摘要，Subscription 收到非空表列表 | 按 L01 与 I01 通过[已加载配置订阅](../console.md#订阅已加载配置)获取快照，禁用刷新时无订阅类型。摘要覆盖字段和参数坐标，另选 generation 识别相同坐标的重载。按工作区模块隔离 |
 | Payload 与 JSONShapeRoundTrip 中表名非空且数据库标识保持一致 | 项目用模块名代替物理数据库名。目录查询按模块核对分页后的表名，已加载资源按版本验证。管理目录与业务样本不合并为单个全量载荷 |
 
-[三库 HTTP SSE 竞态专项](../../admin/schema_stream_test.go)核对首帧、同版本重建摘要稳定、发布后副本刷新去除 secret 字段、撤权返回错误并关闭。另验 SQLite 文件版本存储、文档白名单拒绝未登记业务订阅。GraphQL.js 用真实自省验证订阅文档。组合网关的订阅传输和上游 Insights 另验。
+[三库 HTTP SSE 竞态专项](../../extensions/console/schema_stream_test.go)核对首帧、同版本重建摘要稳定、发布后副本刷新去除 secret 字段、撤权返回错误并关闭。另验 SQLite 文件版本存储、文档白名单拒绝未登记业务订阅。GraphQL.js 用真实自省验证订阅文档。组合网关的订阅传输和上游 Insights 另验。
 
-[缓存专项](../../admin/workspace_test.go)对照 TestDiscovery/Caching 的重复读取结果一致。使用版本绑定的物理快照，占用池内唯一连接，连续两次获取已加载资源、目录摘要和分页列与注释。与实时目录逐字段比较，按静态快照契约严格要求 estimatedRows 为 null、estimatedTables 为 0。撤销权限后三个根字段逐一拒绝，整个过程连接池新增等待 0。SQLite 两种存储、PostgreSQL、MySQL 竞态均通过。
+[缓存专项](../../extensions/console/workspace_test.go)对照 TestDiscovery/Caching 的重复读取结果一致。使用版本绑定的物理快照，占用池内唯一连接，连续两次获取已加载资源、目录摘要和分页列与注释。与实时目录逐字段比较，按静态快照契约严格要求 estimatedRows 为 null、estimatedTables 为 0。撤销权限后三个根字段逐一拒绝，整个过程连接池新增等待 0。SQLite 两种存储、PostgreSQL、MySQL 竞态均通过。
 
-[网关工作区](../../gateway/workspace_test.go)对照 TestDiscovery/DatabaseNames 要求包含默认库。项目只展示宿主配置的逻辑来源，loadedSources 首项是本地模块，后续按发布时选择顺序排列。两份独立 SQLite 数据库验证，注册 crm 和 unused 后，仅 orders 已加载，草稿不生效，发布后严格返回 orders、crm。三库订阅另验本地来源列表。Chromium 打开控制台引擎设置确认名单，GraphQL.js 对真实自省校验查询和订阅。
+[网关工作区](../../internal/graphjintest/console_gateway_test.go)对照 TestDiscovery/DatabaseNames 要求包含默认库。项目只展示宿主配置的逻辑来源，loadedSources 首项是本地模块，后续按发布时选择顺序排列。两份独立 SQLite 数据库验证，注册 crm 和 unused 后，仅 orders 已加载，草稿不生效，发布后严格返回 orders、crm。三库订阅另验本地来源列表。Chromium 打开控制台引擎设置确认名单，GraphQL.js 对真实自省校验查询和订阅。
 
 ## 关联授权与已发布表
 
@@ -1375,7 +1387,7 @@ CMS 构建和类型检查通过。SQLite、PostgreSQL、MySQL 分别使用内联
 | [managed_query_cursor](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/managed_query_cursor_test.go#L80-L217) | 宿主返回乱序列表，引擎分页，隐藏排序字段缺失时报错，拒绝 last 和 before | [远端根专项](../../internal/graphjintest/remote_test.go)以 OpenAPI 声明 id 和 rank 必填。每次一条回环 HTTPS 请求，业务 SQL 为零。独立 SQL 核对两页、空尾页、过滤与偏移。沿用行 cursor 和 limit，拒绝 last，before 按项目契约成功回读上一页 |
 | [nanodb_search](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/nanodb_search_test.go#L70-L189) | 搜索返回五行，hi 首位，变量分页不重复，偏移后为 lo、mid1 | [SQL 对照](../../internal/graphjintest/nano_test.go)使用全文索引和独立排名 SQL，文本标识按 code 排序，以 id 别名返回，内部整数键供 SQLite FTS5 使用。三页、末尾空列表、反向页和非法 last 均核对 |
 | [nanodb_exec](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/nanodb_exec_test.go#L10-L61) | 未提供可信身份仅可见 global，有身份可见 global 和 mine | [四个读请求](../../internal/graphjintest/nano_test.go)分别验证相等和集合条件，授权只取上下文，独立 SQL 核对标题与顺序，每次一条查询。未运行 NanoDB 后端 |
-| [cross_database_mutation](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/cross_database_mutation_test.go#L78-L244) | 两库各自提交，编译失败不写，部分提交时说明结果，配置操作单独执行 | [网关专项](../../gateway/mutation_test.go)用 SQLite 备注库分别组合三种工单库。上游按服务次序先提交工单，项目按 GraphQL 根字段顺序，分别核对两种顺序、只读源、只读表、无效变量、非法输入、片段、别名、跳过和八路缓存复用。[控制台混写](../../gateway/workspace_test.go)拒绝后直接查业务行和发布版本 |
+| [cross_database_mutation](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/cross_database_mutation_test.go#L78-L244) | 两库各自提交，编译失败不写，部分提交时说明结果，配置操作单独执行 | [网关专项](../../extensions/gateway/mutation_test.go)用 SQLite 备注库分别组合三种工单库。上游按服务次序先提交工单，项目按 GraphQL 根字段顺序，分别核对两种顺序、只读源、只读表、无效变量、非法输入、片段、别名、跳过和八路缓存复用。[控制台混写](../../internal/graphjintest/console_gateway_test.go)拒绝后直接查业务行和发布版本 |
 
 注册 [ReadKeys](../extensions.md#按主键检查动作目标) 的动作在引擎中一次查询锁定全部目标。三库竞态覆盖动作、列表、单键、联合行范围、字段和租户拒绝以及重复、非规范和不存在的键。200 个不同可见键逆序输入时一条查询，按输入顺序调用一次。201 个不同可见键不查询、不执行。[手动执行](../cms.md#手动执行流程)的三库专项逐库通过四条流程场景，独立 SQL 验证条件失败后无通知和记录，单条、批量成功后两份日志、收件人、选择顺序和草稿状态完全匹配。宿主操作模块还核对了手动触发上下文和同步返回的 JSON。未改变 Directus 247 项分母。
 
@@ -2031,7 +2043,7 @@ Apple M1 Max、SQLite 内存库、GOMAXPROCS=2，10,001 行，查询前 2、50 �
 
 ## 时区分组省略日期边界
 
-2026-12-16，三库执行 `GOFLAGS=-benchtime=1x sh scripts/test.sh`。首次 [网关](../../gateway/collection_test.go) 仍要求省略上海时区日期时报错。改为与独立 SQL 对照客户过滤和金额条件，验证单次目标请求，另以纽约检查范围过大。修正后整套脚本通过。单次基准只检查可执行性，耗时另测。
+2026-12-16，三库执行 `GOFLAGS=-benchtime=1x sh scripts/test.sh`。首次 [网关](../../extensions/gateway/collection_test.go) 仍要求省略上海时区日期时报错。改为与独立 SQL 对照客户过滤和金额条件，验证单次目标请求，另以纽约检查范围过大。修正后整套脚本通过。单次基准只检查可执行性，耗时另测。
 
 - [日历分组](08-aggregate.md#日历分组)沿用 `timeZone` 和顶层 UTC 列条件。[TestZonedBucket](../../time_bucket_test.go) 在三库核对上海两个年代的日期归属、无边界及两种单边查询，每个请求一条 SQL。另核对纽约回拨瞬间的分钟分组、无效日期、倒置区间和转换边界上限。
 - [TestAnalytics](../../analytics_test.go) 沿用 GraphJin 分析模式的时间分区要求。省略边界不会自动放开分区，单边过滤和授权豁免均只统计当前租户的 257 行。超出转换预算时即使允许不加分区条件也在 SQL 前拒绝。此项不改变上游严格回放通过数。
@@ -2230,7 +2242,7 @@ Apple M1 Max、Go 1.27.4、SQLite，执行 `go test -run '^$' -bench '^(Benchmar
 
 2026-12-16，SQLite、PostgreSQL 18、MySQL 8.4.2 分别使用内联和本机 S3 兼容存储，六组各 139 项通过，共 834 次。四组服务端数据库分别通过宿主竞态测试。[访问规则](../../examples/cms/accounts_test.go)同一搜索词分别命中排序值和策略名，计数、未筛选总数和分页共一条视图查询。并发转移、撤销及替换策略后核对成员归属。数量相同仍不能证明成员未变。浏览器从自省验证跨字段搜索不公开相关度，并用账号、角色、公开访问三张物理表核对条件更新与撤销。另从 SQLite 实际自省重建客户端 schema，校验手册九份操作和 EditRules 变量。
 
-[配置控制台](../console.md#跨字段搜索列)在三库和文件配置存储中验证宿主范围、停用、发布和恢复。另用本机 Chromium 在 SQLite 临时只读视图上选择名称列，确认保存草稿时仍拒绝搜索，预览显示 `Query.readings(search:)`，发布后自省校验通过，字面匹配 `mixed%_` 只返回编号 1。[组合网关](../../gateway/workspace_test.go)在 SQLite 验证远程根和跨服务关联两处新增参数及实际关联过滤。
+[配置控制台](../console.md#跨字段搜索列)在三库和文件配置存储中验证宿主范围、停用、发布和恢复。另用本机 Chromium 在 SQLite 临时只读视图上选择名称列，确认保存草稿时仍拒绝搜索，预览显示 `Query.readings(search:)`，发布后自省校验通过，字面匹配 `mixed%_` 只返回编号 1。[组合网关](../../internal/graphjintest/console_gateway_test.go)在 SQLite 验证远程根和跨服务关联两处新增参数及实际关联过滤。
 
 普通列表基准沿用下节相同机器和 50 行 SQLite 数据。普通列表 360137 → 316128 ns/op，主键列表排序 302964 → 331930 ns/op，每次分配分别保持 1424 和 1472 次。测试期间并行运行浏览器及数据库回归，未隔离延迟噪声。这两项不衡量子串搜索吞吐。
 
@@ -2346,17 +2358,17 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 2026-12-16，[R01](06-relation.md#r01) 与 [R02](06-relation.md#r02) 共用批量查询。对照 GraphJin 的[远端别名](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1575)和[超时部分响应](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/openapi_query_regression_test.go#L188)，这里的下游是 HTTPS GraphQL，未验证直接调用 REST 和 OpenAPI，未计入原断言通过数。
 
-[TestJoinedAliases](../../gateway/partition_test.go) 使用 SQLite 订单和三个独立目标库，按客户键以独立 SQL 核对。目标默认页长 1、上限 2，两个别名跨页从 4 次 HTTPS 降至 2 次。覆盖变量、条件指令、键别名冲突、重复键、空键和租户过滤。第二次请求中断时保留已加载的姓名，剩余位置逐个核对错误。
+[TestJoinedAliases](../../extensions/gateway/partition_test.go) 使用 SQLite 订单和三个独立目标库，按客户键以独立 SQL 核对。目标默认页长 1、上限 2，两个别名跨页从 4 次 HTTPS 降至 2 次。覆盖变量、条件指令、键别名冲突、重复键、空键和租户过滤。第二次请求中断时保留已加载的姓名，剩余位置逐个核对错误。
 
-[故障回归](../../gateway/failure_test.go) 经 HTTP 入口等待真实 HTTPS 下游超时。修复前独立根缺失且错误没有路径。修复后成功的订单仍可读，失败的根或关联为 `null`，`SERVICE_TIMEOUT` 定位到公开别名，默认跳过的根不出现在响应中。两笔订单复用同一客户时，嵌套失败分别定位到两笔订单。[非空集合](../../gateway/collection_test.go)下游中断时，修复前整个 data 为 null。修复后，独立查询的客户姓名保留，读取历史订单的根为 null，三名客户各有一条订单错误。若集合位于可空的客户字段下，则只清空客户，保留订单编号。网关三库竞态测试通过，超时用例自身使用 SQLite。详见[服务故障](../gateway.md#服务故障)。
+[故障回归](../../extensions/gateway/failure_test.go) 经 HTTP 入口等待真实 HTTPS 下游超时。修复前独立根缺失且错误没有路径。修复后成功的订单仍可读，失败的根或关联为 `null`，`SERVICE_TIMEOUT` 定位到公开别名，默认跳过的根不出现在响应中。两笔订单复用同一客户时，嵌套失败分别定位到两笔订单。[非空集合](../../extensions/gateway/collection_test.go)下游中断时，修复前整个 data 为 null。修复后，独立查询的客户姓名保留，读取历史订单的根为 null，三名客户各有一条订单错误。若集合位于可空的客户字段下，则只清空客户，保留订单编号。网关三库竞态测试通过，超时用例自身使用 SQLite。详见[服务故障](../gateway.md#服务故障)。
 
-[批量改造基准](../../gateway/relation_test.go) 使用 Apple M1 Max、Go 1.27.4、GOMAXPROCS=10、SQLite 和 HTTPS。100 笔订单引用 40 位客户，改造前后各三轮取中位数。双别名由 2 次 HTTPS、3 条 SQL 降至 1 次 HTTPS、2 条 SQL。耗时从 1.633 ms 到 1.637 ms，分配字节从 1198918 降至 1168641，分配次数从 11736 增至 11844。本机未观察到双别名延迟改善。单别名从 1.067 ms 到 0.924 ms，分配次数从 6879 到 6881。
+[批量改造基准](../../extensions/gateway/relation_test.go) 使用 Apple M1 Max、Go 1.27.4、GOMAXPROCS=10、SQLite 和 HTTPS。100 笔订单引用 40 位客户，改造前后各三轮取中位数。双别名由 2 次 HTTPS、3 条 SQL 降至 1 次 HTTPS、2 条 SQL。耗时从 1.633 ms 到 1.637 ms，分配字节从 1198918 降至 1168641，分配次数从 11736 增至 11844。本机未观察到双别名延迟改善。单别名从 1.067 ms 到 0.924 ms，分配次数从 6879 到 6881。
 
 ## 跨服务集合别名
 
-2026-12-16，[TestJoinedCollection](../../gateway/collection_test.go) 在 SQLite 客户服务与 SQLite、PostgreSQL 18、MySQL 8.4.2 订单服务间核对明细与合计。首次加请求数断言时观察到两次 HTTP，合并后一次。每位客户的金额筛选、翻页、合计和反向客户按独立 SQL 核对。客户端第二个别名使用与内部过滤变量相同的名称，仍能独立排序和分页。将两个投影的字段别名各扩大到 5,600 个字符后，合并文档超限，发送前分成两个请求，两批各自只携带使用的变量。
+2026-12-16，[TestJoinedCollection](../../extensions/gateway/collection_test.go) 在 SQLite 客户服务与 SQLite、PostgreSQL 18、MySQL 8.4.2 订单服务间核对明细与合计。首次加请求数断言时观察到两次 HTTP，合并后一次。每位客户的金额筛选、翻页、合计和反向客户按独立 SQL 核对。客户端第二个别名使用与内部过滤变量相同的名称，仍能独立排序和分页。将两个投影的字段别名各扩大到 5,600 个字符后，合并文档超限，发送前分成两个请求，两批各自只携带使用的变量。
 
-[TestCollectionAliasBatches](../../gateway/collection_test.go) 在 SQLite 上对 30 位客户分别查首末订单。60 个页面按 50、10 分批，第二个别名跨批次，验证各客户的返回值。通过 `@include` 关掉末单后，仅需一次远端请求，再次开启后恢复两次。嵌套关联仍按各自所属的投影处理。当前只合并连续发往同一服务的集合，不跨单值关联或不同服务重排。
+[TestCollectionAliasBatches](../../extensions/gateway/collection_test.go) 在 SQLite 上对 30 位客户分别查首末订单。60 个页面按 50、10 分批，第二个别名跨批次，验证各客户的返回值。通过 `@include` 关掉末单后，仅需一次远端请求，再次开启后恢复两次。嵌套关联仍按各自所属的投影处理。当前只合并连续发往同一服务的集合，不跨单值关联或不同服务重排。
 
 **性能对照**　Apple M1 Max、darwin/arm64、GOMAXPROCS=10、SQLite、HTTPS。100 位客户、100 笔订单，40 位有订单。用 Go overlay 切换改动前后的网关代码，各运行三次，表内为中位数。SQL 包含客户与订单两端。单页基准耗时略增，未观察到单页提速。
 
@@ -2470,21 +2482,21 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 ## 跨源集合游标
 
-2026-12-16，[TestJoinedCollection](../../gateway/collection_test.go) 使用 SQLite 客户和三个 HTTPS 订单目标环境。各目标库用独立 SQL 按客户、租户和金额降序取前两条订单。核对下一页、上一页的记录与稳定游标，在一个请求中按两个客户各自的游标续读。更换父键、排序或筛选均拒绝原游标。按主键升序传原始主键时，验证每个父键独立取一项并保留空列表。
+2026-12-16，[TestJoinedCollection](../../extensions/gateway/collection_test.go) 使用 SQLite 客户和三个 HTTPS 订单目标环境。各目标库用独立 SQL 按客户、租户和金额降序取前两条订单。核对下一页、上一页的记录与稳定游标，在一个请求中按两个客户各自的游标续读。更换父键、排序或筛选均拒绝原游标。按主键升序传原始主键时，验证每个父键独立取一项并保留空列表。
 
 三个网关的真实自省经 GraphQL.js 重建后，[游标](../gateway.md#续读每位客户的订单)和[月度统计](../gateway.md#每位客户金额最高的月份)文档校验通过。网关三库普通测试、竞态、vet 和构建通过。100 位客户的普通集合分页基准在同机并发运行项目回归时三轮中位数为 8.07 ms、2,379,897 B、29,843 次分配。未测游标编解码单项开销。
 
 ## 跨服务全文搜索
 
-2026-12-16，[TestJoinedSearch](../../gateway/search_test.go) 从 SQLite 订单经 HTTPS 请求三个数据库的目标服务。单值和集合各用一次 HTTP 查询解析三条来源记录中的两个不同键。单值保留重复匹配与空值，集合按相关度倒序取每个键的第一项。用 SQLite FTS5 的负 bm25、PostgreSQL 18 的 ts_rank、MySQL 8.4.2 的 MATCH AGAINST 分别核对首项编号和分数。验证其他租户的数据不可见、空搜索词和搜索列授权拒绝。仅核对各库自身的语义。
+2026-12-16，[TestJoinedSearch](../../extensions/gateway/search_test.go) 从 SQLite 订单经 HTTPS 请求三个数据库的目标服务。单值和集合各用一次 HTTP 查询解析三条来源记录中的两个不同键。单值保留重复匹配与空值，集合按相关度倒序取每个键的第一项。用 SQLite FTS5 的负 bm25、PostgreSQL 18 的 ts_rank、MySQL 8.4.2 的 MATCH AGAINST 分别核对首项编号和分数。验证其他租户的数据不可见、空搜索词和搜索列授权拒绝。仅核对各库自身的语义。
 
-六份自省结果经 GraphQL.js 重建和标准校验，两种关联均公开 `search: String`。未启用全文搜索和时间分组的[集合测试](../../gateway/collection_test.go)核对对应参数不存在。运行 `scripts/test.sh` 时网关竞态检测也启用 SQLite FTS5。
+六份自省结果经 GraphQL.js 重建和标准校验，两种关联均公开 `search: String`。未启用全文搜索和时间分组的[集合测试](../../extensions/gateway/collection_test.go)核对对应参数不存在。运行 `scripts/test.sh` 时网关竞态检测也启用 SQLite FTS5。
 
 ## 跨源日历分组
 
-2026-12-16，[TestJoinedCollection](../../gateway/collection_test.go) 用 SQLite 客户经 HTTPS 查询 SQLite、PostgreSQL 18、MySQL 8.4.2 的订单。按上海时间统计闰日 UTC 15:59:59 和 16:00:00 两侧的月份，独立 SQL 用固定边界分组，逐客户核对月份、行数、合计、降序和空列表。另验每组取首项、同名外键与已有 `and` 条件、缺少时间范围和禁止分组。三个客户的月报共用一个目标 HTTP 请求。跨客户按目标字段合并统计仍未实现。
+2026-12-16，[TestJoinedCollection](../../extensions/gateway/collection_test.go) 用 SQLite 客户经 HTTPS 查询 SQLite、PostgreSQL 18、MySQL 8.4.2 的订单。按上海时间统计闰日 UTC 15:59:59 和 16:00:00 两侧的月份，独立 SQL 用固定边界分组，逐客户核对月份、行数、合计、降序和空列表。另验每组取首项、同名外键与已有 `and` 条件、缺少时间范围和禁止分组。三个客户的月报共用一个目标 HTTP 请求。跨客户按目标字段合并统计仍未实现。
 
-从三个网关自省结果分别用 GraphQL.js 重建 schema，校验[月度示例](../gateway.md#每位客户金额最高的月份)通过。三库网关普通测试、竞态检测、vet 和构建通过。[BenchmarkCollectionPage](../../gateway/collection_test.go) 在 Apple M1 Max、darwin/arm64、GOMAXPROCS=10 上读取 100 位客户各自第一页，三轮中位数 7.09 ms、2,387,424 B、29,846 次分配。此前并发运行其他测试时为 9.33 ms、2,389,318 B、29,879 次分配。负载不同，不能据此判定提速。该基准只覆盖普通分页。
+从三个网关自省结果分别用 GraphQL.js 重建 schema，校验[月度示例](../gateway.md#每位客户金额最高的月份)通过。三库网关普通测试、竞态检测、vet 和构建通过。[BenchmarkCollectionPage](../../extensions/gateway/collection_test.go) 在 Apple M1 Max、darwin/arm64、GOMAXPROCS=10 上读取 100 位客户各自第一页，三轮中位数 7.09 ms、2,387,424 B、29,846 次分配。此前并发运行其他测试时为 9.33 ms、2,389,318 B、29,879 次分配。负载不同，不能据此判定提速。该基准只覆盖普通分页。
 
 ## 文章分类与草稿权限
 
@@ -2494,7 +2506,7 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 ## 跨源集合与分页
 
-2026-12-16，[R02](06-relation.md#r02) 通过目标坐标末尾的 `[]` 区分集合和单值。网关复用目标 schema 和引擎多根 SQL，以目标外键等值条件和用户条件的交集查询，不在网关拉全表分页。[三库测试](../../gateway/collection_test.go)从 SQLite 客户分别查询 SQLite、PostgreSQL 18、MySQL 8.4.2 订单。独立 SQL 逐客户对照最高金额、下一页、空集、总数、合计和嵌套客户。覆盖别名、分页变量与内部变量重名、目标过滤授权被拒绝、其他租户和空外键。另通过[工作区发布测试](../../gateway/workspace_test.go)核对配置生效及空列表。
+2026-12-16，[R02](06-relation.md#r02) 通过目标坐标末尾的 `[]` 区分集合和单值。网关复用目标 schema 和引擎多根 SQL，以目标外键等值条件和用户条件的交集查询，不在网关拉全表分页。[三库测试](../../extensions/gateway/collection_test.go)从 SQLite 客户分别查询 SQLite、PostgreSQL 18、MySQL 8.4.2 订单。独立 SQL 逐客户对照最高金额、下一页、空集、总数、合计和嵌套客户。覆盖别名、分页变量与内部变量重名、目标过滤授权被拒绝、其他租户和空外键。另通过[工作区发布测试](../../internal/graphjintest/console_gateway_test.go)核对配置生效及空列表。
 
 **客户端自省**　使用 GraphQL.js 的标准自省请求分别读取三库组合入口，重建客户端 schema 并调用 `validateSchema`。在三个入口上校验[示例查询](../gateway.md#跨服务一对多集合)均通过。集合类型为 `[Orders!]!`，本例目标提供 `where`、`limit`、`offset`、`orderBy`，未提供的 `unrestricted` 均被客户端拒绝。
 
@@ -2504,11 +2516,11 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 ## 跨源分组与服务故障
 
-2026-12-16，[A02](08-aggregate.md#a02) 原先在网关把关联投影转成 `customerKey` 后要求显式提供 `distinct`。现在[引擎](../../table_query.go)按登记的来源列推断维度，仍验证分组白名单和统计授权。[三库测试](../../gateway/aggregate_test.go)用 SQLite、PostgreSQL 18、MySQL 8.4.2 分别统计订单，再通过 HTTPS 读取 SQLite 客户。独立 SQL 对照每组数量、金额、排序和可见客户。来源租户的 4 笔订单分为 3 组，合计依次为 8、4、1。后两组分别对应不可见客户和空外键，均保留统计。另一租户金额 99 不计入。显式和自动分组各调用一次客户服务，拒绝来源维度或缺少显式分组键时均未发出客户请求。按目标属性分组和跨库汇总仍未覆盖。
+2026-12-16，[A02](08-aggregate.md#a02) 原先在网关把关联投影转成 `customerKey` 后要求显式提供 `distinct`。现在[引擎](../../table_query.go)按登记的来源列推断维度，仍验证分组白名单和统计授权。[三库测试](../../extensions/gateway/aggregate_test.go)用 SQLite、PostgreSQL 18、MySQL 8.4.2 分别统计订单，再通过 HTTPS 读取 SQLite 客户。独立 SQL 对照每组数量、金额、排序和可见客户。来源租户的 4 笔订单分为 3 组，合计依次为 8、4、1。后两组分别对应不可见客户和空外键，均保留统计。另一租户金额 99 不计入。显式和自动分组各调用一次客户服务，拒绝来源维度或缺少显式分组键时均未发出客户请求。按目标属性分组和跨库汇总仍未覆盖。
 
-[故障测试](../../gateway/failure_test.go)在请求传输层模拟目标服务不可用。原先错误响应包含 HTTP 请求地址且没有 GraphQL 消息。改为公开稳定的消息和错误码，独立根查询保留成功数据，当时关联查询失败时不返回残缺关联。后续可空单值关联的处理见[部分结果](#跨服务单值别名和部分结果)。另在下游收到请求后取消上下文，检查取消传递和同一查询重试。两轮三库网关竞态测试通过。详见[网关使用说明](../gateway.md#服务故障)。
+[故障测试](../../extensions/gateway/failure_test.go)在请求传输层模拟目标服务不可用。原先错误响应包含 HTTP 请求地址且没有 GraphQL 消息。改为公开稳定的消息和错误码，独立根查询保留成功数据，当时关联查询失败时不返回残缺关联。后续可空单值关联的处理见[部分结果](#跨服务单值别名和部分结果)。另在下游收到请求后取消上下文，检查取消传递和同一查询重试。两轮三库网关竞态测试通过。详见[网关使用说明](../gateway.md#服务故障)。
 
-**性能对照**　Apple M1 Max，SQLite，GOMAXPROCS=2。预编译 [BenchmarkJoinedAggregate](../../gateway/aggregate_test.go)，100 笔订单、40 个客户、HTTPS 目标，三轮各 1 秒。自动推断和显式分组都校验每次请求 40 组、一次目标 HTTP、两次数据 SQL。中位数依次为 611054 和 610203 ns/op、456238 和 456509 B/op、4873 和 4883 allocs/op，耗时区间重叠。
+**性能对照**　Apple M1 Max，SQLite，GOMAXPROCS=2。预编译 [BenchmarkJoinedAggregate](../../extensions/gateway/aggregate_test.go)，100 笔订单、40 个客户、HTTPS 目标，三轮各 1 秒。自动推断和显式分组都校验每次请求 40 组、一次目标 HTTP、两次数据 SQL。中位数依次为 611054 和 610203 ns/op、456238 和 456509 B/op、4873 和 4883 allocs/op，耗时区间重叠。
 
 **回归**　四个 Go 模块测试、竞态、vet、构建和三库 `scripts/test.sh` 通过。GraphJin `--require-all` 退出 1，1,008 条断言状态及覆盖表与上一轮一致。原文与显式回放分别通过 PostgreSQL 15/202、144/202，MySQL 6/162、99/162，SQLite 6/162、96/162，AdventureWorks 1/22、22/22。本轮没有重跑 CMS 浏览器矩阵。
 
@@ -2516,13 +2528,13 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 2026-12-16，[H05](19-permission.md#跨数据源关联) 复用目标的 `where`、`unrestricted` 和主键批量查询。单个投影有 201 个不同键时，实测订单源一次 SQL、客户目标两次 HTTPS 和两次 SQL。显式主键过滤只选中首尾两个客户，另外 199 单保留空关联。筛选和授权按请求处理，缓存计划不持有过滤值。三轮竞态测试以别名和嵌套变量查询订单、客户和客户关联订单，无客户匹配时请求数从三次降到两次。同文档十个并发请求按两组变量分别匹配客户或空关联。
 
-[小页长回归](../../gateway/partition_test.go)复现了目标每页最多两条时第三位可见客户显示为空。网关从自省读取默认页长，并用该请求已返回的最大页长更新上限的下界。只将仍未命中的键传到下一次目标查询。默认页长为 1、上限为 2、四个不同客户键中有一个不可见时，源端一次查询，目标端两次查询返回 2、1 条。两笔订单共用的客户均回填，另一租户的客户保持为空。若只剩不可见键且上一页恰好满页，仍可能有一次空查询。
+[小页长回归](../../extensions/gateway/partition_test.go)复现了目标每页最多两条时第三位可见客户显示为空。网关从自省读取默认页长，并用该请求已返回的最大页长更新上限的下界。只将仍未命中的键传到下一次目标查询。默认页长为 1、上限为 2、四个不同客户键中有一个不可见时，源端一次查询，目标端两次查询返回 2、1 条。两笔订单共用的客户均回填，另一租户的客户保持为空。若只剩不可见键且上一页恰好满页，仍可能有一次空查询。
 
-[多库仪表盘](../../gateway/multidb_test.go)核对上游 [DashboardData、FilteredDashboard 和 FullDashboard](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/multidb_test.go#L296) 的 SQL 场景。PostgreSQL 用户和 SQLite 日志分别按独立 SQL 对照，交换两个分页变量后再次查询。三个数据源用同名操作 `Latest` 交替执行不同查询，再次使用首个文档，逐项核对缓存隔离。网关模块在三库临时环境下执行两轮完整竞态测试通过。三源场景以 MySQL 事件表验证第三个 SQL 服务。通过查询观察器让各根字段等到所有服务都返回页面，串行执行会超时。上游 MongoDB 事件源未验收。这里的多库测试属于基线清单的跨源工作流，不计入 202 个 SQL 断言。
+[多库仪表盘](../../extensions/gateway/multidb_test.go)核对上游 [DashboardData、FilteredDashboard 和 FullDashboard](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/multidb_test.go#L296) 的 SQL 场景。PostgreSQL 用户和 SQLite 日志分别按独立 SQL 对照，交换两个分页变量后再次查询。三个数据源用同名操作 `Latest` 交替执行不同查询，再次使用首个文档，逐项核对缓存隔离。网关模块在三库临时环境下执行两轮完整竞态测试通过。三源场景以 MySQL 事件表验证第三个 SQL 服务。通过查询观察器让各根字段等到所有服务都返回页面，串行执行会超时。上游 MongoDB 事件源未验收。这里的多库测试属于基线清单的跨源工作流，不计入 202 个 SQL 断言。
 
 首次组合发现同名 `TextComparison` 的字段数量不同。现按正则能力命名，普通 SQLite 保持原名，PostgreSQL、MySQL 和启用正则的 SQLite 使用 `RegexTextComparison`。同一查询使用两种输入变量，在允许的目标执行正则，在普通 SQLite 拒绝正则。另用 GraphQL.js 重建三库共六份[混合数组自省](11-array.md)，校验文本与数组过滤互不混用。
 
-**性能对照**　Apple M1 Max，GOMAXPROCS=2，SQLite 订单和 HTTPS 客户，100 单、40 个不同客户。预编译 [BenchmarkJoin](../../gateway/relation_test.go) 的变更前后版本，交替三轮各 1 秒。不提供筛选时中位数从 791040 到 802789 ns/op，690750 到 691888 B/op，6788 到 6790 allocs/op。两版均一次目标请求、两次数据 SQL。本轮中位耗时增加约 1.5%，三轮范围有重叠。
+**性能对照**　Apple M1 Max，GOMAXPROCS=2，SQLite 订单和 HTTPS 客户，100 单、40 个不同客户。预编译 [BenchmarkJoin](../../extensions/gateway/relation_test.go) 的变更前后版本，交替三轮各 1 秒。不提供筛选时中位数从 791040 到 802789 ns/op，690750 到 691888 B/op，6788 到 6790 allocs/op。两版均一次目标请求、两次数据 SQL。本轮中位耗时增加约 1.5%，三轮范围有重叠。
 
 **最终回归**　首次完整回归在新加入的小页长用例失败。修复后重新运行 `scripts/test.sh` 通过，三库临时环境覆盖引擎、宿主和网关，四个 Go 模块的普通测试、竞态、vet 和构建通过。文本输入类型调整后，CMS 三库内联与 S3 兼容存储六组各通过 131 项，共 786 次，另通过四组 PostgreSQL、MySQL 宿主竞态测试。CMS 直连引擎，网关另测。GraphJin `--require-all` 退出 1。与上一轮对照，1,008 条断言状态和覆盖表一致。原文与显式回放分别通过 PostgreSQL 15/202、144/202，MySQL 6/162、99/162，SQLite 6/162、96/162，AdventureWorks 1/22、22/22。
 
@@ -3411,7 +3423,7 @@ PostgreSQL 的物化视图与普通视图共享显式登记和只读检查。修
 
 Q05 使用真实 SQL 视图，租户 A、B 的根查询各执行一条数据 SQL。三库复测未登记视图、隐藏列、无键列表、写入拒绝、重复键、单表缓存绕过及公开名冲突。[PostgreSQL 跨 schema 回归](../../table_compiler_test.go)验证限定 schema 的视图读数及同名视图拒绝。视图中的键由宿主保证唯一和非空，引擎不在启动时扫描全部视图数据。
 
-[控制台工作区测试](../../admin/workspace_test.go)覆盖宿主显式资源和自动发现两种配置，核对表白名单、隐藏视图、字段上限和写入拒绝。另用 Chromium 连接临时 SQLite 工作区，验证已登记视图只读标记、隐藏唯一键开关禁用、写入选项隐藏及未登记视图不可见。
+[控制台工作区测试](../../extensions/console/workspace_test.go)覆盖宿主显式资源和自动发现两种配置，核对表白名单、隐藏视图、字段上限和写入拒绝。另用 Chromium 连接临时 SQLite 工作区，验证已登记视图只读标记、隐藏唯一键开关禁用、写入选项隐藏及未登记视图不可见。
 
 R04 的 `FeedSubject` 包含商品和分类，按类型展开片段，真实三库验证缺失和不可见记录返回 null，字段拒绝时不发 SQL。别名、跳过指令及跨层读取仍使用一条 SQL。[单独的契约测试](../../polymorphic_test.go)覆盖配置冲突、来源列和分支字段权限、命名片段及配置构建后被修改的情况。
 

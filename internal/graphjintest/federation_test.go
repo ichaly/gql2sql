@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/gateway"
+	"gitee.com/ichaly/gql2sql/extensions/gateway"
 	gql "github.com/gql-go/graphql"
 )
 

@@ -26,7 +26,7 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 | 示例包 | [集合展示元数据](../examples/cmsmeta/cms.go) · [文件分段读取](../examples/files/chunks.go) |
 | 业务实现示例 | [CMS 宿主](../examples/cms/main.go) 配置资源、角色和动作，[前端](../cms/src/App.vue) 消费公开 GraphQL 接口 |
 | 三种数据库的 SQL 差异 | [PostgreSQL](../dialect/postgres/postgres.go) · [MySQL](../dialect/mysql/mysql.go) · [SQLite](../dialect/sqlite/sqlite.go) |
-| 网络请求与业务网关 | [HTTP](../http.go) · [WebSocket](../websocket.go) · [跨服务关联](../gateway/relation.go) |
+| 网络请求与业务网关 | [HTTP](../http.go) · [WebSocket](../websocket.go) · [跨服务关联](../extensions/gateway/relation.go) |
 
 ## 用样例和测试对照行为
 
@@ -35,7 +35,7 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 | 最小可运行应用 | [商品与标签](../examples/main.go) 支持命令行查询，也提供控制台演示数据。运行方法见[商品示例](../examples/README.md)。 |
 | 验证自动生成的接口 | [discovery_test.go](../discovery_test.go) 覆盖自动发现和排除配置；[engine_test.go](../engine_test.go) 对照三库 CRUD、授权与缓存；[operation_test.go](../operation_test.go) 验证文档限制与操作选择。 |
 | 验证本地关联、事务及 HTTP | [many_test.go](../many_test.go) 覆盖中间表、自关联和 SQL 次数；[gorm_test.go](../gorm_test.go) 演示 GORM 与引擎共享事务并回滚；[transport_test.go](../transport_test.go) 覆盖 HTTP、SSE、事务原子性和时钟恢复。 |
-| 验证权限与网关 | [适配器测试](../auth/auth_test.go) 验证 Casbin 接口行为；[网关授权测试](../gateway/auth_test.go)、[组合测试](../gateway/gateway_test.go)、[跨服务关系测试](../gateway/relation_test.go) 分别展示模块策略、两个服务的组合以及关联回填和批量请求次数。 |
+| 验证权限与网关 | [适配器测试](../auth/auth_test.go) 验证 Casbin 接口行为；[网关授权测试](../extensions/gateway/auth_test.go)、[组合测试](../extensions/gateway/gateway_test.go)、[跨服务关系测试](../extensions/gateway/relation_test.go) 分别展示模块策略、两个服务的组合以及关联回填和批量请求次数。 |
 | 复现性能与回归验证 | [performance_test.go](../performance_test.go) 比较不同数据库的并发分页；[soak_test.go](../soak_test.go) 测量 PostgreSQL 持续 HTTP 负载。[test.sh](../scripts/test.sh) 准备临时数据库并验证两个模块，测量环境见[验证记录](verification.md)。 |
 
 [返回项目首页与功能文档](../README.md)
@@ -44,10 +44,10 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 
 | 入口 | 职责 |
 |---|---|
-| console/src | Vue 资源编辑、关系配置、版本历史和 GraphQL 客户端 |
-| [console/ui.go](../console/ui.go) | 嵌入生产资源并注入部署路径和模块名 |
-| [admin/schema.go](../admin/schema.go) | 管理 GraphQL 的输入、输出和根字段 |
-| [admin/workspace.go](../admin/workspace.go) | 鉴权、预览、发布、回滚和多实例刷新 |
-| [admin/document.go](../admin/document.go) | 将管理员声明与宿主配置合并为引擎 Config |
-| [admin/store.go](../admin/store.go) | 初始化配置存储、条件写入版本及分页读取 |
-| [gateway/workspace.go](../gateway/workspace.go) | 把宿主允许的服务接入可视化组合 |
+| extensions/console/ui/src | Vue 资源编辑、关系配置、版本历史和 GraphQL 客户端 |
+| [extensions/console/ui.go](../extensions/console/ui.go) | 分发业务请求，校验页面和静态资源的管理权限 |
+| [extensions/console/schema.go](../extensions/console/schema.go) | 管理 GraphQL 的输入、输出和根字段 |
+| [extensions/console/workspace.go](../extensions/console/workspace.go) | 鉴权、预览、发布、回滚和多实例刷新 |
+| [extensions/console/document.go](../extensions/console/document.go) | 将管理员声明与宿主配置合并为引擎 Config |
+| [extensions/console/store.go](../extensions/console/store.go) | 初始化配置存储、条件写入版本及分页读取 |
+| [extensions/gateway/workspace.go](../extensions/gateway/workspace.go) | 把宿主允许的服务接入可视化组合 |

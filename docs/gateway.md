@@ -1,6 +1,8 @@
 # 网关组合与跨模块关系
 
-单独提供服务时直接挂载 Engine。可选的 `gateway` 模块复用 Nautilus 发现各服务的 Schema，组合 Query 和 Mutation。重复根字段会阻止启动。订阅使用引擎直连入口，跨服务写入由各服务分别提交事务。
+单独提供服务时直接挂载 Engine。可选模块 `gitee.com/ichaly/gql2sql/extensions/gateway` 复用 Nautilus 发现各服务的 Schema，组合 Query 和 Mutation。重复根字段会阻止启动。订阅使用引擎直连入口，跨服务写入由各服务分别提交事务。
+
+独立组合调用 `gateway.Compose(ctx, cfg)`。由[控制台](console.md)按发布版本选择下游时，宿主在 `console.Open` 前设置 `opts.Registry.Gateway = cfg`。两种场景共用同一个组合器，下游地址、认证和传输均由宿主提供。
 
 ## 组合入口的公开范围
 
@@ -62,7 +64,7 @@ held := engine.WithWritesHeld(r.Context())
 handler.ServeHTTP(w, r.WithContext(held))
 ```
 
-这里的 handler 是 Compose 返回的处理器。限制只作用于本次请求及其派生上下文。宿主在批准后使用新授权请求执行已核准的操作。Go 的上下文不会自动跨网络传输，独立部署的入口需自行鉴权。见[组合网关测试](../gateway/mutation_test.go)。
+这里的 handler 是 Compose 返回的处理器。限制只作用于本次请求及其派生上下文。宿主在批准后使用新授权请求执行已核准的操作。Go 的上下文不会自动跨网络传输，独立部署的入口需自行鉴权。见[组合网关测试](../extensions/gateway/mutation_test.go)。
 
 同一个 Mutation 文档中，按实际选中的根字段顺序依次调用服务。把同一服务的根字段放在一起，保留该服务自己的事务边界。若选择顺序是甲、乙、甲，网关在执行前拒绝，调用方应先确定业务次序，再拆成独立请求。配置变更和[外部突变](extensions.md#外部突变的事务边界)各自必须单独执行。查询仍可并行。
 
@@ -77,7 +79,7 @@ mutation ResolveAndNote {
 
 组合 schema 不接受的字段和变量在写入前被拒绝。各服务在执行时独立检查权限、约束并提交。若工单成功，备注失败，网关停止后续调用，返回工单列表以及带有 `extensions.failedService = "ledger"`、`extensions.completedServices = ["app"]` 的错误。保留下游错误路径和已有扩展信息。第一项就失败时成功列表为空。
 
-没有跨服务回滚保证。成功列表仅表示已成功返回的服务，出现超时或连接中断时不能由此推断失败服务的写入状态。调用方应先核对实际结果，避免重复写入。见[三库验证](../gateway/mutation_test.go)。
+没有跨服务回滚保证。成功列表仅表示已成功返回的服务，出现超时或连接中断时不能由此推断失败服务的写入状态。调用方应先核对实际结果，避免重复写入。见[三库验证](../extensions/gateway/mutation_test.go)。
 
 ## 关系配置
 
@@ -167,7 +169,7 @@ query Purchases($filter: OrdersWhere, $size: Int!) {
 
 `latest` 按客户分别筛选和截断，无匹配时返回 `[]`。`totals` 统计该客户的所有可见订单，不受另一个别名的筛选影响。目标集合须支持 `where.and` 和目标列的 `eq`，匹配类型为 Int、String 或 ID。关系自省沿用目标集合的列表类型和可用参数，包括 `where`、`orderBy`、`offset`、`limit`、`after`、`before`、`distinct` 和目标公开的 `bucket`、`timeZone`、`unrestricted`。是否能按外键筛选由目标服务判断。来源引用键权限照常生效。
 
-每个关联投影先去重父键。连续发往同一目标服务的单值和集合关联可以共用一次请求，每批最多 50 个根字段。单值关联的每个别名独立查询最多 200 个键，集合关联每个父键各占一个根字段。例如 20 位客户各查一次明细和合计会产生 40 个页面，普通选集仅需一次远端请求。每个页面的筛选、排序、游标和结果分别处理，目标引擎将同批根查询合并成一条 SQL。嵌套关联在本批全部页面上再次批量读取。若多根文档超出引擎的长度或选集预算，网关在发送前缩小批次。不同请求与不同服务之间没有一致性快照。参见[三库和 HTTPS 测试](../gateway/collection_test.go)。
+每个关联投影先去重父键。连续发往同一目标服务的单值和集合关联可以共用一次请求，每批最多 50 个根字段。单值关联的每个别名独立查询最多 200 个键，集合关联每个父键各占一个根字段。例如 20 位客户各查一次明细和合计会产生 40 个页面，普通选集仅需一次远端请求。每个页面的筛选、排序、游标和结果分别处理，目标引擎将同批根查询合并成一条 SQL。嵌套关联在本批全部页面上再次批量读取。若多根文档超出引擎的长度或选集预算，网关在发送前缩小批次。不同请求与不同服务之间没有一致性快照。参见[三库和 HTTPS 测试](../extensions/gateway/collection_test.go)。
 
 ### 续读每位客户的订单
 
@@ -245,7 +247,7 @@ query Dashboard($pattern: RegexTextComparison!, $literal: TextComparison!) {
 {"pattern":{"regex":"^User 1$"},"literal":{"eq":"CREATE"}}
 ```
 
-[三库查询](../gateway/multidb_test.go)和[跨服务筛选](../gateway/partition_test.go)由仓库根目录的 `sh scripts/test.sh` 在临时库执行。组合仍要求不同服务的根字段和关系所属类型可区分。
+[三库查询](../extensions/gateway/multidb_test.go)和[跨服务筛选](../extensions/gateway/partition_test.go)由仓库根目录的 `sh scripts/test.sh` 在临时库执行。组合仍要求不同服务的根字段和关系所属类型可区分。
 
 ## 部署
 
@@ -257,6 +259,6 @@ query Dashboard($pattern: RegexTextComparison!, $literal: TextComparison!) {
 
 模块由部署配置登记，多个副本由服务地址后的负载均衡处理。业务关系由带模块名的坐标显式声明，仅合并根字段不会产生跨服务连接。下游 schema 或服务清单改变后重新组合并部署入口。
 
-从仓库根目录运行 `(cd gateway && go test -v -run '^TestCasbinPolicy$' .)` 可验证订单联查客户和撤销字段权限后的结果。[双模块授权测试](../gateway/auth_test.go) · [远端 HTTPS 及凭据测试](../gateway/relation_test.go)
+从仓库根目录运行 `(cd extensions/gateway && go test -v -run '^TestCasbinPolicy$' .)` 可验证订单联查客户和撤销字段权限后的结果。[双模块授权测试](../extensions/gateway/auth_test.go) · [远端 HTTPS 及凭据测试](../extensions/gateway/relation_test.go)
 
 [返回模块目录](../README.md)

@@ -6,7 +6,6 @@ require (
 	github.com/coder/websocket v1.8.14
 	github.com/ettle/strcase v0.2.0
 	github.com/go-sql-driver/mysql v1.11.0
-	github.com/gofrs/flock v0.13.0
 	github.com/gql-go/graphql v0.17.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/jackc/pgx/v5 v5.13.0
@@ -27,6 +26,5 @@ require (
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	golang.org/x/sync v0.23.0 // indirect
-	golang.org/x/sys v0.46.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
 )

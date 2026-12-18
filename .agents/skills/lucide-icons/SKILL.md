@@ -7,7 +7,7 @@ description: 为 gql2sql 控制台补画或重绘 Lucide 风格的静态 SVG，�
 
 ## 先找参照
 
-明确图标表达的动作或状态、使用位置和显示尺寸。从控制台现有用法及项目安装的 `console/node_modules/@iconify-json/lucide/icons.json` 查找近义名称，同时检查 `icons` 和 `aliases`。已有合适图标就直接用 `<UIcon name="i-lucide-名称" />`。例如隐藏内容通常可用 `eye-off`，只有必须区分“隐藏列”和“隐藏整表”时才需要专用轮廓。
+明确图标表达的动作或状态、使用位置和显示尺寸。从控制台现有用法及项目安装的 `extensions/console/ui/node_modules/@iconify-json/lucide/icons.json` 查找近义名称，同时检查 `icons` 和 `aliases`。已有合适图标就直接用 `<UIcon name="i-lucide-名称" />`。例如隐藏内容通常可用 `eye-off`，只有必须区分“隐藏列”和“隐藏整表”时才需要专用轮廓。
 
 补画前选择一个最接近的 Lucide 基础形状和一个相同修饰符的参照。例如隐藏列可对照 `columns-2` 的列轮廓和 `eye-off` 的斜线与断口。从安装版本读取其 SVG body，保留同族图形的朝向、比例和修饰符位置。优先简化难以在小尺寸下辨认的细节。完整规范见 [Lucide 设计规范](https://lucide.dev/contribute/icons/specification)。
 
@@ -20,12 +20,12 @@ description: 为 gql2sql 控制台补画或重绘 Lucide 风格的静态 SVG，�
 
 ## 校验并接入
 
-将小写短横线命名的 SVG 放在 `console/src/icons/`。从仓库根目录执行，例如：
+将小写短横线命名的 SVG 放在 `extensions/console/ui/src/icons/`。从仓库根目录执行，例如：
 
 ```sh
-python3 .agents/skills/lucide-icons/scripts/check_svg.py console/src/icons/hidden-column.svg
+python3 .agents/skills/lucide-icons/scripts/check_svg.py extensions/console/ui/src/icons/hidden-column.svg
 ```
 
 脚本检查文件名、静态几何和描边属性。另将图标和参照在 16px、24px 下并排查看，再按实际控件的颜色、线宽和尺寸检查视觉重量、间距及居中。需要修正时优先调整几何。给独立状态标记提供中文无障碍名称，已有文字的装饰图标使用 `aria-hidden`。
 
-在业务组件使用 `<UIcon name="i-local-文件名" />`，本地加载器按文件名自动发现 SVG。Nuxt UI 控件沿用其默认主题图标。在 `console/` 执行 `pnpm build`，交付时说明采用的 Lucide 参照和实际检查过的尺寸。
+在业务组件使用 `<UIcon name="i-local-文件名" />`，本地加载器按文件名自动发现 SVG。Nuxt UI 控件沿用其默认主题图标。在 `extensions/console/ui/` 执行 `pnpm build`，交付时说明采用的 Lucide 参照和实际检查过的尺寸。

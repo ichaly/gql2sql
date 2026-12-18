@@ -134,7 +134,7 @@
 | 2332 (12,71) | 无效预览产生脱敏失败事件 | configEvents 严格比较查询和订阅中的操作、错误数、变更数和空版本，拒绝读取正文和操作者，撤权后终止 |
 | 2406 (14,73)、2435 (13,72) | 辅助函数先预览再提交 | 项目以保存、预览、发布为单一路径。businessCoordinates 另验证撤权期间无法提交，授权恢复后同一有效预览可发布，独立 SQL 核对数据 |
 
-上述 admin 子测试见 [工作区](../../admin/workspace_test.go)、[事件](../../admin/events_test.go)和[注册文档](../../admin/schema_stream_test.go)。网关组合测试使用两个独立 SQLite 来源。通用管理语义与项目差异分别登记，未将上游专有宿主能力记为通过。
+上述 admin 子测试见 [工作区](../../extensions/console/workspace_test.go)、[事件](../../extensions/console/events_test.go)和[注册文档](../../extensions/console/schema_stream_test.go)。网关组合测试使用两个独立 SQLite 来源。通用管理语义与项目差异分别登记，未将上游专有宿主能力记为通过。
 
 ## 编译器文档和关系查询 {#compiler-documents}
 
@@ -215,7 +215,7 @@
 | qcode/hasura_mutation 15 | 解析前缀突变、返回包装和原生写法，拒绝不支持的组合 | [TestCompilerWrites](../../internal/graphjintest/mutation_contract_test.go) 将 25、72、92、107 与原生 122 对照。公开表根统一返回列表，包装语法未发布。138–166、176、182 检查拒绝和数据库状态，动态构造的 53 另测，不重复计数 |
 | psql/bulk_update_dialects 2、qcode/bulk_update 5 | 按主键连接批量更新输入，限制缺键和不一致字段 | [bulk_updates、bulk_rejections](../../internal/graphjintest/compiler_test.go) 核对有无过滤条件、错误和零执行。保留单字母违反种子约束的失败，另测首行合法而次行非法，两次均无数据且 100 行原值不变。合法写入核对三条语句、列表顺序及全部 100 行。75 的 MSSQL、Oracle、MongoDB 方言拒绝不适用于项目三库，61、64 的 Snowflake 另属 other-surface |
 | psql/conflict_get 2、qcode/conflict_get 15 | 推断冲突目标，按常量、变量、角色预设取已有记录 | [TestCompilerConflicts](../../internal/graphjintest/qcode_conflict_test.go) 使用 onConflict 枚举，仅允许 insert。复合主键只读，未发布对应突变。检查唯一键、预设、读权限和冲突后存量值。另由 conflict_winners、conflict_constraints 验证竞争和其他约束错误 |
-| cross_database_mutation 9 | 78、87、102、139、149、168、213、234、238 涉及跨库调度、失败及独占动作 | [TestServiceMutations](../../gateway/mutation_test.go) 按文档顺序提交各服务。首服务失败无数据，后续失败明确返回已提交的列表、failedService 和 completedServices。独占动作混用在写入前拒绝。核对两库的工单状态和备注数，未承诺分布式回滚 |
+| cross_database_mutation 9 | 78、87、102、139、149、168、213、234、238 涉及跨库调度、失败及独占动作 | [TestServiceMutations](../../extensions/gateway/mutation_test.go) 按文档顺序提交各服务。首服务失败无数据，后续失败明确返回已提交的列表、failedService 和 completedServices。独占动作混用在写入前拒绝。核对两库的工单状态和备注数，未承诺分布式回滚 |
 
 同一引擎的多根突变另测事务原子性。嵌套写入已暂存子表和父表通知，第二根批改条件失配时只返回 edited 路径的错误，两个表还原且无提交通知。更正条件后两个通知各一次，重复冲突回读不再通知。独立 SQL 逐次检查邮箱、名称、父子键和总数。
 
@@ -332,7 +332,7 @@ coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别�
 | core/openapi_saas (1) 82 | [TestAccountSources](../../internal/graphjintest/remote_test.go) 读取原文及 Salesforce 规范，账户根按主键返回列表。宿主提供包含原两页数据的完整工单列表及本例可表示的 GraphQL Int，关联后按状态筛选并排序。隐藏关联键，撤权或不可见账户不访问远程。同键两行每来源只请求一次。上游 int64 规范、固定 page[size] 和 links.next 自动续页不在扩展契约内，不计为原端点通过 |
 | tests/openapi_query_regression (3) 129、166、219，tests/openapi (1) 149，tests/openapi_text_response (1) 69，tests/openapi_toplevel (3) 128、230、339，tests/query (2) 1562、1627 | [remote_join](../../internal/graphjintest/remote_test.go) 对照过滤排序分页、关联失配、超时、付款、文本、顶层与别名、混合根和远程加载。超时场景只在 SQLite 经 HTTP 验部分结果，其余九项三库各执行一次 |
 | core/multidb (5) 629、643、672、703、854 | 五项是预期的子查询文本，涉及数字键、字符串键、嵌套投影和默认键。网关按服务组合和批量键执行，排除内部字符串逐字相同。TestJoinedCollection、TestJoinedFilterBatches、TestJoinedAliases 与 TestNestedServiceFailure 检查实际结果、批次、别名与失败路径 |
-| tests/multidb (8) 63、97、130、172、179、323、365、404 | [TestMultiDBDashboard](../../gateway/multidb_test.go) 对照两种单来源读取、缓存隔离、并发两根和三根及分页变量。130 依赖 MongoDB，排除其原生读取。365 的第三库使用 MySQL 验证路由，详见[网关](#网关) |
+| tests/multidb (8) 63、97、130、172、179、323、365、404 | [TestMultiDBDashboard](../../extensions/gateway/multidb_test.go) 对照两种单来源读取、缓存隔离、并发两根和三根及分页变量。130 依赖 MongoDB，排除其原生读取。365 的第三库使用 MySQL 验证路由，详见[网关](#网关) |
 | tests/codesql_live (1) 102 | TestLiveCodeIndex 核对文件变更与元数据引用。代码索引属于可选宿主来源 |
 | tests/catalog_control_plane (15) 19、91、125、168、195、225、250、274、302–305、307、315、375 | 19 为目录搜索，250、274、315 为配置预览、应用与修订，见 TestCatalogSearch、TestWorkspaceVersions。302–305 对应重载、变更预览、查询校验和修订提示，项目使用发布流程与文档校验，排除上游专用管理根。307、375 为调用点。91、125、168、195、225 见[工作流目录](#workflow-catalog)，宿主运行时用独立测试模块验证 |
 
@@ -432,7 +432,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 | autonomy 84、92 | 区分允许的外部创建和未授予的删除 | 按显式注册的操作和宿主授权决定。TestOpenAPIWrites 核对合法 POST、DELETE、拒绝与挂起时的请求及完成通知数。TestExternalMutation 验证独立执行。上游动作标签和 call 封装不属于项目接口 |
 | autonomy 108–111 | 新增、缺条件更新、跨两个别名的删除与查询均不生成隐式计数 | 明确主键新增，缺条件更新拒绝。两个删除根分别返回一行和空列表，另一租户原值不变，挂起时零 SQL。查询只返回当前租户。项目不推断计数文档 |
 
-[网关回归](../../gateway/mutation_test.go)在本机 HTTPS 服务复现了待审操作被转发的问题。选中操作后检查请求上下文，早于单服务执行和多服务拆分。相同计划重复受限、混合本地与远端服务、外部动作都必须返回空数据和唯一审批错误。普通查询可执行，新授权请求复用计划后只提交一次。此限制不能替代下游身份校验。
+[网关回归](../../extensions/gateway/mutation_test.go)在本机 HTTPS 服务复现了待审操作被转发的问题。选中操作后检查请求上下文，早于单服务执行和多服务拆分。相同计划重复受限、混合本地与远端服务、外部动作都必须返回空数据和唯一审批错误。普通查询可执行，新授权请求复用计划后只提交一次。此限制不能替代下游身份校验。
 
 ## 排序、分组与证据匹配 {#suite-ranked}
 
@@ -488,7 +488,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 
 ## 服务端权限和配置发布 {#suite-service-roles}
 
-以下 78 个位置沿用固定上游行号，省略 `_test.go`。同一文档的不同调用分别列入。三库执行见[角色与首次启动](../../internal/graphjintest/service_roles_test.go)、[外部源上下线](../../internal/graphjintest/remote_test.go)、[数据源权限](../../internal/graphjintest/source_access_test.go)和[工作区版本](../../admin/workspace_test.go)。涉及身份的测试直接注入宿主确认的身份，不计作上游登录协议验证。
+以下 78 个位置沿用固定上游行号，省略 `_test.go`。同一文档的不同调用分别列入。三库执行见[角色与首次启动](../../internal/graphjintest/service_roles_test.go)、[外部源上下线](../../internal/graphjintest/remote_test.go)、[数据源权限](../../internal/graphjintest/source_access_test.go)和[工作区版本](../../extensions/console/workspace_test.go)。涉及身份的测试直接注入宿主确认的身份，不计作上游登录协议验证。
 
 | 文件及行 | 上游原预期、项目契约与依据 |
 |---|---|
@@ -516,7 +516,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 |---|---|
 | serv/relationship_config 63–66、68 | 上游同时接受表名和关系别名。项目只发布 category 和 item。TestServiceRelations 在没有物理外键的表上配置 Join，以独立 SQL 核对 Cables。另一 SQLite 服务通过网关批量取 item，指向外租户时为 null。两种未登记的旧名均报错且无数据。[单值关系](../gateway.md)的目标主键必须公开为 ID |
 | cmd/eval_cross_database_mutation 72、75、77、96 | 上游评估器拒绝内部任务与工单混写，报错点名两根并建议拆分，单独更新成功。项目业务网关不发布内部任务根，标准校验指明未知字段，拒绝前后查询都严格等于 SQL 的 open 和空备注。单独更新返回一行 resolved，SQL 确认备注仍为空。已发布的管理根混写由 TestWorkspaceComposition 另验，未仿制评估器提示 |
-| serv/cross_database_lock 66 | 上游正常业务跨库写入后重开连接不得挂起。[TestServiceMutationReopen](../../gateway/mutation_test.go) 检查两库重开和再写。TestServiceMutations 按文档顺序检查独立提交、部分失败、预校验和两库结果，未承诺分布式事务 |
+| serv/cross_database_lock 66 | 上游正常业务跨库写入后重开连接不得挂起。[TestServiceMutationReopen](../../extensions/gateway/mutation_test.go) 检查两库重开和再写。TestServiceMutations 按文档顺序检查独立提交、部分失败、预校验和两库结果，未承诺分布式事务 |
 | cmd/subscribe_live 133，cmd/subscribe 80、140、167 | 上游 CLI 读取实时聊天、两帧用户列表、取消和 HTTP 错误。TestServiceStream 真实 POST SSE，严格比较 next 事件与独立 SQL，外租户更高编号不影响最新聊天。用户从 1 变 2，实例撤回后 complete 和 EOF。聊天流取消后两秒内处理结束。上游取消用占位根 x，改用可持续的合法订阅。无效 x 验证 HTTP 400 和字段错误。命令行参数和模拟服务的 ping 不适用 |
 | serv/metric_watch 217、267、269、279，serv/watch_routine 26、145、243、392、396 | 上游定时指标只接收普通查询，游标监控拒绝聚合订阅。项目区分快照与续读。TestServiceMetric 按 SQL 核对四次未结订单数。Execute 拒绝订阅，Subscribe 对总量返回 2、0、1 三个单元素列表。未知根零 SQL。用户游标变量显式声明，删除旁路游标根，PrepareSubscription 返回 users。阈值、代理回答和对话归属由宿主处理 |
 | serv/schedule_runner 584、616 | 上游保存工作日时区表达式并回读下次触发时间。cron 计算和任务表属于调度宿主，未将快照或重试当作定时器验证 |

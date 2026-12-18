@@ -142,7 +142,7 @@ mutation { products(where: {id: {eq: 1}}, delete: true) { id } }
 - 执行检查　拒绝发生在写 SQL 前。匿名、无角色、已配置角色分别复测。
 - 原文与断言　[TestReadOnlyDB_AnonRole](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/readonly_test.go#L201) · [TestReadOnlyDB_NoRolesNoTables](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/readonly_test.go#L139) · [TestReadOnlyDB_RolesButNoTableConfig](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/readonly_test.go#L167) · [TestReadOnlyDB_WithRolesAndTables](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/readonly_test.go#L102)
 
-[数据源只读测试](../../readonly_test.go)在三库核对自省、别名和片段、两种执行入口的零 SQL 拒绝、单条 SQL 关联读取和外部更新后的订阅结果。[工作区测试](../../admin/workspace_test.go)覆盖宿主限制、发布和恢复。[完整 CMS 示例](../../examples/cms/readonly_test.go)核对管理员可读取文章且集合不提供写权限。另用 Chromium 在 SQLite 上验证独立 CMS 可读且隐藏新增按钮，控制台发布只读后拒绝更新，取消后再次发布可写。
+[数据源只读测试](../../readonly_test.go)在三库核对自省、别名和片段、两种执行入口的零 SQL 拒绝、单条 SQL 关联读取和外部更新后的订阅结果。[工作区测试](../../extensions/console/workspace_test.go)覆盖宿主限制、发布和恢复。[完整 CMS 示例](../../examples/cms/readonly_test.go)核对管理员可读取文章且集合不提供写权限。另用 Chromium 在 SQLite 上验证独立 CMS 可读且隐藏新增按钮，控制台发布只读后拒绝更新，取消后再次发布可写。
 
 ## H04 文档白名单与持久化 {#h04}
 
@@ -184,11 +184,11 @@ query Allowed { products { id } }
 
 ### 实例与附加策略
 
-上游 `TestAnalyticsMode_PerDBOverride` 只调用 GraphJin 自身的配置方法。gql2sql 由宿主为每个实例提供 `Config.Analytics`。[控制台三库测试](../../admin/workspace_test.go) 使用同一数据库构建普通实例和分析实例，复用资源定义，检查普通实例不接受 `unrestricted`，分析实例要求有效分区条件。附加策略和宿主都允许时才授予豁免，仍仅返回当前租户。去掉附加策略后继续按宿主授权。此测试不计为上游配置方法断言通过。
+上游 `TestAnalyticsMode_PerDBOverride` 只调用 GraphJin 自身的配置方法。gql2sql 由宿主为每个实例提供 `Config.Analytics`。[控制台三库测试](../../extensions/console/workspace_test.go) 使用同一数据库构建普通实例和分析实例，复用资源定义，检查普通实例不接受 `unrestricted`，分析实例要求有效分区条件。附加策略和宿主都允许时才授予豁免，仍仅返回当前租户。去掉附加策略后继续按宿主授权。此测试不计为上游配置方法断言通过。
 
 ### 跨数据源关联
 
-[网关测试](../../gateway/partition_test.go)使用 SQLite 订单源，客户目标分别接 SQLite、PostgreSQL、MySQL。核对关联参数自省、日期边界、缺少分区范围、申请豁免、切换账号及租户。使用独立 SQL 核对客户名称，并用查询观察器检查目标页没有同租户的无关客户。HTTPS 场景另外覆盖拒绝用未授权列筛选、显式 null、跳过关联及 201 个不同键的分批读取。见[参数示例](../gateway.md#筛选跨服务关联)。
+[网关测试](../../extensions/gateway/partition_test.go)使用 SQLite 订单源，客户目标分别接 SQLite、PostgreSQL、MySQL。核对关联参数自省、日期边界、缺少分区范围、申请豁免、切换账号及租户。使用独立 SQL 核对客户名称，并用查询观察器检查目标页没有同租户的无关客户。HTTPS 场景另外覆盖拒绝用未授权列筛选、显式 null、跳过关联及 201 个不同键的分批读取。见[参数示例](../gateway.md#筛选跨服务关联)。
 
 ## H06 并发与配置复用 {#h06}
 

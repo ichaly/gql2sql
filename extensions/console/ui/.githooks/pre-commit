@@ -1,0 +1,4 @@
+#!/bin/sh
+if ! git diff --cached --quiet --diff-filter=ACMR -- ':(glob)extensions/console/ui/src/**/*.vue'; then
+  cd extensions/console/ui && pnpm exec lint-staged --cwd .
+fi

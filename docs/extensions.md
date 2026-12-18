@@ -2,7 +2,9 @@
 
 ## 可选扩展
 
-`extensions/` 只包含两个独立 Go 模块。[结构迁移](#结构迁移)通过 `Config.Management` 接入已审核的 Atlas 版本，[OpenAPI](#openapi-查询)通过 `Config.Extensions` 接入指定的 HTTP 操作。两者均可单独使用。
+`extensions/` 下的四个 Go 模块均可独立接入。核心引擎不依赖它们。
+
+[控制台](console.md)通过 `console.Open` 加载已发布的配置，管理功能默认关闭。[网关](gateway.md)通过 `gateway.Compose` 组合多个服务。[结构迁移](#结构迁移)通过 `Config.Management` 接入已审核的 Atlas 版本，[OpenAPI](#openapi-查询)通过 `Config.Extensions` 接入指定的 HTTP 操作。
 
 ## 选择注册入口
 

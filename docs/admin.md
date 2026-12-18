@@ -1,6 +1,6 @@
 # 通过 GraphQL 发布关系配置
 
-已有管理端可以直接使用 [GraphQL 配置工作区](config-storage.md)。宿主按[控制台接入步骤](console.md#挂载到已有应用)创建 `admin.OpenWorkspace` 并挂载其 GraphQL 处理器。使用自己的前端时无需挂载控制台页面。宿主的 `Identify` 从认证上下文获取有权管理整个模块的操作人，业务 `Policy` 独立授权。
+已有管理端可以直接使用 [GraphQL 配置工作区](config-storage.md)。宿主按[控制台接入步骤](console.md#挂载到已有应用)调用 `console.Open` 并设置 `Enabled: true`。使用自己的前端时，可只将返回的处理器挂到 `/graphql`。宿主的 `Identify` 从认证上下文获取有权管理整个模块的操作人，业务 `Policy` 独立授权。
 
 ## 从旧关系接口迁移
 
@@ -61,4 +61,4 @@ mutation Publish($input: EngineAdminPublishInput!) {
 query { items(id: 1) { label { id } } }
 ```
 
-[标准客户端用例](../cms/tests/management.mjs)覆盖目录、授权、版本冲突、发布、移除、恢复和订阅。[文件存储测试](../admin/admin_test.go)检查重启及持久化失败后的运行版本。
+[标准客户端用例](../cms/tests/management.mjs)覆盖目录、授权、版本冲突、发布、移除、恢复和订阅。[文件存储测试](../extensions/console/file_test.go)检查重启及持久化失败后的运行版本。

@@ -1,7 +1,7 @@
 #!/bin/sh
 # 三个数据库都使用临时存储。宿主机只绑定回环地址。
 set -eu
-(cd console && pnpm install --frozen-lockfile && pnpm build)
+(cd extensions/console/ui && pnpm install --frozen-lockfile && pnpm build)
 pg=''
 mysql=''
 cleanup() {
@@ -26,8 +26,25 @@ export GQL2SQL_TEST_MYSQL="root@tcp($myport)/engine"
 if [ "${GQL2SQL_CMS_E2E:-}" = "1" ]; then ./scripts/test-cms.sh "$pg" "$mysql"; fi
 soak_duration=${GQL2SQL_SOAK:-}
 unset GQL2SQL_SOAK
-# 引擎与 admin 共用临时库，避免并发建删表改变另一个包的目录快照。
+# 引擎与控制台共用临时库，避免并发建删表改变另一个包的目录快照。
 go test -tags sqlite_fts5 -p 1 -race -count=1 ./...
+(
+  cd extensions/console
+  go test -race -count=1 ./...
+  go vet ./...
+  go build ./...
+  go test -run '^$' -bench . -benchmem ./...
+)
+(
+  cd examples/console
+  go test -race ./...
+  go vet ./...
+  go build -o /dev/null .
+)
+(
+  cd internal/graphjintest
+  go test -race -count=1 -run "^Test(WorkspaceComposition|OpenAPIWrites)$" .
+)
 (
   cd extensions/migrate
   go test -race -count=1 ./...
@@ -56,7 +73,7 @@ go build ./...
 go test -run '^$' -bench . -benchmem ./...
 git diff --check
 (
-  cd gateway
+  cd extensions/gateway
   go test -tags sqlite_fts5 -race -count=1 ./...
   go vet ./...
   go build ./...

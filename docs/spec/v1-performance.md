@@ -93,7 +93,7 @@ done
 
 ## SQL 与资源诊断
 
-使用同一候选的临时 Go 测试 overlay 单独采样，不把额外计数器或强制回收的成本计入上表。将列表、分组、并发页基准计时前的首个 Execute 改为 ExecuteOn，传入 [counting](../../transport_test.go) 包装原数据库。SQLite 列表、两种分组及三库并发页各自预检均为一次查询、零次写入。并发吞吐循环不插入计数器。另跑 TestSQLCountBound，1、50、100 行带父关系都只有一次查询。[网关 TestSubscriptionSQLCount](../../gateway/relation_test.go) 通过 SQLite 驱动独立确认，包含反向集合的首次订阅与刷新各一条查询。
+使用同一候选的临时 Go 测试 overlay 单独采样，不把额外计数器或强制回收的成本计入上表。将列表、分组、并发页基准计时前的首个 Execute 改为 ExecuteOn，传入 [counting](../../transport_test.go) 包装原数据库。SQLite 列表、两种分组及三库并发页各自预检均为一次查询、零次写入。并发吞吐循环不插入计数器。另跑 TestSQLCountBound，1、50、100 行带父关系都只有一次查询。[网关 TestSubscriptionSQLCount](../../extensions/gateway/relation_test.go) 通过 SQLite 驱动独立确认，包含反向集合的首次订阅与刷新各一条查询。
 
 在 [BenchmarkSharedSubscription](../../performance_test.go) 每轮关闭两个通道之后递增计数，按 100、1000、5000、10000 四个位置调用 runtime.GC 和 runtime.ReadMemStats，记录 runtime.NumGoroutine 和 db.Stats().InUse。每库 10000 轮，共 60000 个订阅，四个采样位置均无占用连接。以下为 Go 测试进程数据，不能推断数据库进程或驱动本地内存用量。
 
@@ -107,7 +107,7 @@ done
 
 ## 网关共享变量修复复测 {#gateway-variables}
 
-本组单独对照网关改动前的 `0d8713c`，不改动前文冻结的核心基线。Apple M1 Max、Go 1.27.4、GOMAXPROCS=10、默认标签，在 gateway 目录使用 go test -overlay 替换 gateway.go、mutation.go、relation.go 为该提交的版本。基线和候选均使用同一份 [BenchmarkJoinedAliases 与 BenchmarkJoinedVariables](../../gateway/relation_test.go)。两个 SQLite 服务，100 行订单、两个关联别名，一项使用字面量，另一项传入过滤对象。每轮断言两个别名各返回 100 项，数据 SQL 两次，HTTPS 请求一次。并行复用同一对象的原问题单独用竞态检查复现，不在有竞态的旧路径计时。
+本组单独对照网关改动前的 `0d8713c`，不改动前文冻结的核心基线。Apple M1 Max、Go 1.27.4、GOMAXPROCS=10、默认标签，在 gateway 目录使用 go test -overlay 替换 gateway.go、mutation.go、relation.go 为该提交的版本。基线和候选均使用同一份 [BenchmarkJoinedAliases 与 BenchmarkJoinedVariables](../../extensions/gateway/relation_test.go)。两个 SQLite 服务，100 行订单、两个关联别名，一项使用字面量，另一项传入过滤对象。每轮断言两个别名各返回 100 项，数据 SQL 两次，HTTPS 请求一次。并行复用同一对象的原问题单独用竞态检查复现，不在有竞态的旧路径计时。
 
 按上述方法预热 100ms，AB、BA 交替各 6 轮，每项 1 秒。下表按配对时间比的中位数报告，分配列为各版中位数。两项均未触发 5% 复测线，不据此宣称提速。
 

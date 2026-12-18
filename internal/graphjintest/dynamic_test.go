@@ -13,8 +13,8 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/admin"
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/extensions/console"
 )
 
 // The dynamic call on line 41 replays both static literals. Inspect the
@@ -78,9 +78,9 @@ func TestCompilerSchemaPublication(t *testing.T) {
 		exec("CREATE TABLE gj_customers(id INTEGER PRIMARY KEY,name VARCHAR(60))")
 		defer db.Exec("DROP TABLE gj_customers")
 		exec("INSERT INTO gj_customers VALUES(1,'Ada')")
-		opts := admin.Options{Base: cfg, Module: "watch", File: filepath.Join(t.TempDir(), "history.json"), Identify: func(context.Context) (string, error) { return "operator", nil }}
-		open := func() *admin.Workspace {
-			w, err := admin.OpenWorkspace(ctx, db, d.dialect, opts)
+		opts := console.Options{Enabled: true, Base: cfg, Module: "watch", File: filepath.Join(t.TempDir(), "history.json"), Identify: func(context.Context) (string, error) { return "operator", nil }}
+		open := func() *console.Workspace {
+			w, err := console.Open(ctx, db, d.dialect, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +135,7 @@ func TestCompilerSchemaPublication(t *testing.T) {
 	})
 }
 
-func workspaceRequest(t *testing.T, w *admin.Workspace, q string) (json.RawMessage, []struct{ Message string }) {
+func workspaceRequest(t *testing.T, w *console.Workspace, q string) (json.RawMessage, []struct{ Message string }) {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{"query": q})
 	req := httptest.NewRequestWithContext(t.Context(), "POST", "/graphql", bytes.NewReader(body))
@@ -151,7 +151,7 @@ func workspaceRequest(t *testing.T, w *admin.Workspace, q string) (json.RawMessa
 	}
 	return res.Data, res.Errors
 }
-func checkWorkspace(t *testing.T, w *admin.Workspace, q, want string) {
+func checkWorkspace(t *testing.T, w *console.Workspace, q, want string) {
 	t.Helper()
 	data, errs := workspaceRequest(t, w, q)
 	if want == "" {
@@ -185,7 +185,7 @@ func TestCompilerCatalogReload(t *testing.T) {
 		exec("INSERT INTO snap_da VALUES(1,'Ada')")
 		const want = `{"da":[{"id":1,"name":"Ada"}]}`
 		const status = `{engineConfig(module:"snap"){generation loadedRevision resources{fields table}}}`
-		var workspace *admin.Workspace
+		var workspace *console.Workspace
 		for i, column := range []string{old, next} {
 			if i > 0 {
 				exec("ALTER TABLE snap_da RENAME COLUMN " + old + " TO temp_name")
@@ -208,7 +208,7 @@ func TestCompilerCatalogReload(t *testing.T) {
 			}
 			waits := db.Stats().WaitCount
 			if i == 0 {
-				workspace, err = admin.OpenWorkspace(offline, db, d.dialect, admin.Options{Base: cfg, Module: "snap", File: filepath.Join(t.TempDir(), "snap.json"), Identify: func(context.Context) (string, error) { return "operator", nil }})
+				workspace, err = console.Open(offline, db, d.dialect, console.Options{Enabled: true, Base: cfg, Module: "snap", File: filepath.Join(t.TempDir(), "snap.json"), Identify: func(context.Context) (string, error) { return "operator", nil }})
 			} else {
 				err = workspace.Reload(offline, cfg.Catalog)
 			}

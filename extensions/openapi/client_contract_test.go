@@ -5,6 +5,7 @@ package openapi_test
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,9 @@ import (
 	"gitee.com/ichaly/gql2sql/extensions/openapi"
 	"gitee.com/ichaly/gql2sql/internal/testclient"
 )
+
+//go:embed testdata/widgets.yaml
+var widgetSpec []byte
 
 func TestOpenAPIClient(t *testing.T) {
 	withProjects(t, func(t *testing.T, db *sql.DB, d catalog.Dialect, project openapi.Source, id string, projects *atomic.Int32) {
@@ -87,7 +91,7 @@ func TestOpenAPIClient(t *testing.T) {
 			"items":         {Name: "gjManagedItem", CursorKey: "id", Counts: true},
 		}
 		write := read
-		write.Document = []byte(widgetSpec)
+		write.Document = widgetSpec
 		write.Queries = nil
 		write.Mutations = map[string]string{"createWidget": "createWidget", "replaceWidget": "replaceWidget", "patchWidget": "patchWidget", "deleteWidget": "deleteWidget"}
 		write.OnComplete = func(_ context.Context, c openapi.Completion) {

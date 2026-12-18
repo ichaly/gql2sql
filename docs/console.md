@@ -7,39 +7,38 @@
 首次在仓库根目录运行以下命令。
 
 ```sh
-cd console
+cd extensions/console/ui
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-日常开发在 IDEA 的 `console/package.json` 里运行 `dev`，或在 `console/` 运行 `pnpm dev`。打开[本地控制台](http://127.0.0.1:5173/console/)即可编辑 Vue 和 CSS 并查看热更新。演示数据来自内存 SQLite，停止开发服务后清空。
+日常开发在 IDEA 的 `extensions/console/ui/package.json` 里运行 `dev`，或在 `extensions/console/ui/` 运行 `pnpm dev`。打开[本地控制台](http://127.0.0.1:5173/console/)即可编辑 Vue 和 CSS 并查看热更新。演示数据来自内存 SQLite，停止开发服务后清空。`examples/console` 的本机演示由开发代理注入测试身份，仅用于本地调试。生产环境须由宿主验证用户会话。
 
 ## 挂载到已有应用
 
-在 gql2sql 源码根目录运行 `(cd console && pnpm install --frozen-lockfile && pnpm build)` 生成本地页面。宿主通过 Go workspace 或 `replace` 引用这份已构建的源码后，再编译宿主。
+导入独立 Go 模块 `gitee.com/ichaly/gql2sql/extensions/console`。原 `admin` 的版本存储、管理字段和控制台页面已合并到同一包。只运行普通业务查询时，可以直接使用核心引擎，无需安装控制台。
 
-导入 `gitee.com/ichaly/gql2sql/admin` 和 `gitee.com/ichaly/gql2sql/console`。下例中，`pool` 是宿主的标准连接池，`ctx` 随服务关闭而取消。GORM 可通过 `db.DB()` 取得连接池。
+`console.Options.Enabled` 默认关闭。此时 `console.Open` 仍加载已发布配置并提供业务 GraphQL，控制台页面和资源返回 404，自省中没有控制台管理字段。宿主单独注册的迁移等能力仍由各自的权限策略控制。已发布配置无法加载时，关闭管理的实例会返回错误，避免意外放开资源。
+
+需要内嵌页面时，在源码根目录运行 `(cd extensions/console/ui && pnpm install --frozen-lockfile && pnpm build)`，再通过 Go workspace 或 `replace` 引用这份源码并编译宿主。未构建页面时，已授权的页面请求返回 503。下例中 `pool` 是宿主的标准连接池，`ctx` 随服务关闭而取消。GORM 可通过 `db.DB()` 取得连接池。
 
 ```go
-const module = "catalog"
 const base = "/tools/gql/"
-opts := admin.Options{
-    Module: module,
-    Base:   gql2sql.Config{Policy: authorize},
+workspace, err := console.Open(ctx, pool, postgres.Dialect{}, console.Options{
+    Enabled:  true,
+    Module:   "catalog",
+    Prefix:   base,
+    Base:     gql2sql.Config{Policy: authorize},
     Identify: identifyCatalogAdmin,
-    Poll: 5 * time.Second,
-}
-workspace, err := admin.OpenWorkspace(ctx, pool, postgres.Dialect{}, opts)
+    Poll:     5 * time.Second,
+})
 if err != nil { return err }
-ui, err := console.UI(base, module)
-if err != nil { return err }
-mux.Handle(base+"graphql", authenticate(workspace))
-mux.Handle(base+"console/", authenticate(ui))
+mux.Handle(base, authenticate(workspace))
 ```
 
-`identifyCatalogAdmin(ctx) (string, error)` 必须从已验证会话检查当前用户是否可以管理整个 catalog 模块，成功时返回用于审计的用户标识。业务行、字段和租户权限由 `Base.Policy` 执行。模块的所有业务租户共享已发布的配置，租户管理员身份本身不授予模块配置权。
+启用时必须提供 `Identify func(context.Context) (string, error)`。宿主认证中间件将可信会话放入请求上下文，回调检查整个模块的管理权限并返回审计用标识。匿名用户返回 `"", nil`，页面和静态资源响应 401。无权限时返回错误，响应 403。管理查询、写入和订阅也检查管理员身份。开启后管理字段名可能通过共享 GraphQL 自省可见，管理数据和操作仍需授权。业务行、字段和租户权限由 `Base.Policy` 执行。模块内的租户共享配置，租户管理员身份本身不授予模块配置权。
 
-浏览器访问 `/tools/gql/console/`，通过同源相对地址请求 `/tools/gql/graphql`。若代理已剥离前缀，仍把外部路径传给 `console.UI`，在内部 mux 挂载 `/console/` 和 `/graphql`。独立部署前端时，页面需要等价的 HTML base 和 engine-module 元信息，以及同源 GraphQL 转发。
+浏览器访问 `/tools/gql/console/`，通过同源相对地址请求 `/tools/gql/graphql`。代理已剥离前缀时仍将外部路径传给 `Prefix`，在内部挂载 `/console/` 和 `/graphql`。根路径部署可省略 `Prefix`。
 
 ## 配置与发布
 
@@ -178,15 +177,15 @@ estimatedRows 使用十进制字符串保存大整数。SQLite 从 ANALYZE 产�
 
 [分析模式](operations.md#分析模式)由宿主在各模块的 `Base.Analytics` 中指定。同一数据库上的普通模块和分析模块可以采用不同配置。控制台绑定附加策略时，无分区条件读取需要宿主和附加策略同时授予 `AllowUnboundedRead`。只使用宿主策略时按宿主授权执行，租户和其他行条件仍生效。
 
-`admin.Registry` 由宿主提供名称到实现的映射。策略、修订源、计算字段和动作仍执行 Go 实现，凭据留在宿主。启用组合时，在打开 workspace 之前调用 `gateway.Register(&opts.Registry, gateway.Config{...})`，注册允许访问的下游服务、认证和传输。控制台据此选择服务、声明跨模块关系，组合结果随配置发布。每个 workspace 管理自己的模块；下游模块的私有配置在该模块自己的入口管理。网关对订阅的支持范围见[网关组合](gateway.md)。
+`console.Registry` 由宿主提供名称到实现的映射。策略、修订源、计算字段和动作仍执行 Go 实现，凭据留在宿主。启用组合时，在调用 `console.Open` 前设置 `opts.Registry.Gateway = gateway.Config{Services: services}`，注册允许访问的下游服务、认证和传输。控制台据此选择服务、声明跨模块关系，组合结果随配置发布。每个 workspace 管理自己的模块；下游模块的私有配置在该模块自己的入口管理。网关对订阅的支持范围见[网关组合](gateway.md)。
 
 ## 验证
 
 在仓库根目录运行 `./scripts/test.sh` 进行数据库集成、竞态、构建和基准测试。
 
-首次克隆后，在 `console/` 安装依赖并运行一次 `pnpm hooks:install` 启用提交前钩子。提交时自动用 Prettier 格式化已暂存的 Vue 源码，部分暂存文件中的其他修改保留在工作区。手动格式化全部 Vue 文件可运行 `pnpm format`。
+首次克隆后，在 `extensions/console/ui/` 安装依赖并运行一次 `pnpm hooks:install` 启用提交前钩子。提交时自动用 Prettier 格式化已暂存的 Vue 源码，部分暂存文件中的其他修改保留在工作区。手动格式化全部 Vue 文件可运行 `pnpm format`。
 
-本地生成的 `console/dist` 由 Git 忽略。发布内嵌页面时，先重新构建页面，再编译 Go 程序。配置存储字段和管理操作见[存储与 GraphQL 接口](config-storage.md)。
+本地生成的 `extensions/console/static/dist` 由 Git 忽略。发布内嵌页面时，先重新构建页面，再编译 Go 程序。配置存储字段和管理操作见[存储与 GraphQL 接口](config-storage.md)。
 
 ## 使用控制台图标
 
@@ -200,7 +199,7 @@ Nuxt UI 内置控件沿用默认主题。业务组件使用同一个 `UIcon` 按
 
 构建时扫描 `src/` 下 Vue 和 TypeScript 源码中的完整 Lucide 名称，从本地 `@iconify-json/lucide` 提取所需图标。动态选择时把完整名称写在选项里。可以在 [Lucide 图库](https://lucide.dev/icons/) 查找图标。
 
-自绘 SVG 放在 `console/src/icons/`，去掉 `.svg` 的文件名即 `i-local-` 后的名称。`console/src/icons/index.ts` 为这个集合注册本地加载器，首次显示时从本次构建的静态资源加载。新增 SVG 后重新构建即可，无需逐个注册。
+自绘 SVG 放在 `extensions/console/ui/src/icons/`，去掉 `.svg` 的文件名即 `i-local-` 后的名称。`extensions/console/ui/src/icons/index.ts` 为这个集合注册本地加载器，首次显示时从本次构建的静态资源加载。新增 SVG 后重新构建即可，无需逐个注册。
 
 ### 用项目 Skill 补画
 

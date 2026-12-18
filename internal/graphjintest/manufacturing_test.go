@@ -17,8 +17,8 @@ import (
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/extensions/gateway"
 	"gitee.com/ichaly/gql2sql/extensions/openapi"
-	"gitee.com/ichaly/gql2sql/gateway"
 	"github.com/ettle/strcase"
 )
 

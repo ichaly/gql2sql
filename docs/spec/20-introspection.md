@@ -8,11 +8,13 @@
 
 ## 按实例发布
 
+[控制台开关](../../extensions/console/ui_test.go)默认为关闭。未启用时，业务 schema 不包含任何控制台管理字段和输入类型，宿主独立注册的迁移字段保持可用。启用后，管理字段随共享 schema 自省公开，管理解析器逐次校验模块权限。网关组合只允许本地工作区提供管理接口，不转发下游的管理根字段或专属类型。
+
 GraphJin 的部分测试要求按请求角色隐藏操作。项目的自省描述实例固定发布的能力，角色授权在执行时生效。需要隐藏操作的宿主按公开范围构建实例，按当前身份选择。角色变化不能复用旧范围的实例选择结果。撤销操作时先构建新实例，成功后再切换。重载失败仍使用旧实例，此时撤权必须由执行授权保证。
 
-[OpenAPI 写入测试](../../extensions/openapi/mutation_test.go)通过 HTTP 核对只读与可写两份自省，重载失败仍可调用旧操作。成功撤销后原操作不可见且无法调用，不新增外部请求和事件，未撤销操作仍可见。
+[OpenAPI 写入测试](../../internal/graphjintest/console_openapi_test.go)通过 HTTP 核对只读与可写两份自省，重载失败仍可调用旧操作。成功撤销后原操作不可见且无法调用，不新增外部请求和事件，未撤销操作仍可见。
 
-管理操作名只在相应根类型占用名称。业务字段 `Profiles.engineConfig` 可与控制台根 `Query.engineConfig` 同名。字段处于公开范围内时，其坐标及参数必须出现在配置预览和目录摘要的输入中。未挂载管理接口的业务实例在未知字段提示中也应列出该列。验证见[工作区](../../admin/workspace_test.go)、[网关](../../gateway/workspace_test.go)和[校验缓存](../../operation_test.go)。
+管理操作名只在相应根类型占用名称。业务字段 `Profiles.engineConfig` 可与控制台根 `Query.engineConfig` 同名。字段处于公开范围内时，其坐标及参数必须出现在配置预览和目录摘要的输入中。未挂载管理接口的业务实例在未知字段提示中也应列出该列。验证见[工作区](../../extensions/console/workspace_test.go)、[网关](../../internal/graphjintest/console_gateway_test.go)和[校验缓存](../../operation_test.go)。
 
 ## 查询示例
 
@@ -30,7 +32,7 @@ GraphJin 的部分测试要求按请求角色隐藏操作。项目的自省描�
 
 [上游 result_columns](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/result_columns_test.go)通过结果对象读取列角色。项目通过可自省的 `@columns` 选择此能力，响应使用标准 extensions。只有执行成功才遍历已授权投影，复用分页观察器的路径，无须重新解析文档、扫描返回行或访问物理目录。
 
-三库按项目命名规则把 plan_id、mrr_cents、renews_at 转为小驼峰，核对六列的路径、角色、源类型以及 countId、sumMrrCents 的聚合名称。两次读取各一条数据 SQL，另查父子关系、金额、时间和新增行。突变必须成功并只返回一个列表元素，不附带列说明。额外验证别名、重复片段、变量省略、无匹配结果、缓存和拒绝访问。[网关自省](../../gateway/gateway_test.go)验证未合并结果扩展的入口不公布该指令。
+三库按项目命名规则把 plan_id、mrr_cents、renews_at 转为小驼峰，核对六列的路径、角色、源类型以及 countId、sumMrrCents 的聚合名称。两次读取各一条数据 SQL，另查父子关系、金额、时间和新增行。突变必须成功并只返回一个列表元素，不附带列说明。额外验证别名、重复片段、变量省略、无匹配结果、缓存和拒绝访问。[网关自省](../../extensions/gateway/gateway_test.go)验证未合并结果扩展的入口不公布该指令。
 
 Apple M1 Max、SQLite 临时库、50 行两列，执行 `go test -run '^$' -bench '^(BenchmarkList|BenchmarkResultColumns)$' -benchtime=250ms -count=3 .`。三轮中位数，普通列表 93.6 µs、59,126 B、824 次分配，带列说明 95.0 µs、59,881 B、832 次分配。未计入 HTTP 编码。
 
@@ -49,7 +51,7 @@ Apple M1 Max、SQLite 临时库、50 行两列，执行 `go test -run '^$' -benc
 
 ### 物理目录恢复
 
-[工作区](../../admin/workspace.go)把目录快照与运行实例一起发布。普通刷新、预览、配置发布沿用当前目录。使用快照后，主动重载须显式传入新快照，不能静默退回实时发现。轮询只引用工作区选项，旧快照可随旧实例释放。
+[工作区](../../extensions/console/workspace.go)把目录快照与运行实例一起发布。普通刷新、预览、配置发布沿用当前目录。使用快照后，主动重载须显式传入新快照，不能静默退回实时发现。轮询只引用工作区选项，旧快照可随旧实例释放。
 
 [三库重载测试](../../internal/graphjintest/dynamic_test.go)保持公开字段 `name` 不变，把物理列从 `Name` 改为 `name`。占用唯一连接时完成初始化和切换，核对无连接等待、代次变化、结果列表和实际 SQL 引用。损坏快照或不匹配的绑定不能替换已发布版本。
 

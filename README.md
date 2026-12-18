@@ -6,7 +6,7 @@ gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通
 
 [v1.0 验收报告](docs/spec/v1.md#release) · [性能基准与复现方法](docs/spec/v1-performance.md#schema-recheck) · [开发计划与用例规格](docs/spec/README.md)
 
-核心包可以单独使用。可选扩展包括[结构迁移](docs/extensions.md#结构迁移)和 [OpenAPI](docs/extensions.md#openapi-查询)。CMS、文件读写和健康检查见[示例](examples/README.md)，业务角色、流程和表结构由宿主定义。
+核心包可以单独使用。可选扩展包括[配置控制台](docs/console.md)、[网关](docs/gateway.md)、[结构迁移](docs/extensions.md#结构迁移)和 [OpenAPI](docs/extensions.md#openapi-查询)。CMS、文件读写和健康检查见[示例](examples/README.md)，业务角色、流程和表结构由宿主定义。
 
 ## 快速开始
 
@@ -52,17 +52,17 @@ mux.Handle("/graphql", authenticate(engine))
 
 ## 验证
 
-在仓库根目录执行 `./scripts/test.sh`。脚本使用 Docker 临时启动 PostgreSQL 和 MySQL，并运行 SQLite、网关、竞态检查、静态检查、构建和性能基准。手动测试时，先在本地生成 Go 包要嵌入的控制台页面，再运行两个模块的测试：
+在仓库根目录执行 `./scripts/test.sh`。脚本使用 Docker 临时启动 PostgreSQL 和 MySQL，并运行 SQLite、网关、竞态检查、静态检查、构建和性能基准。手动测试时，核心和其他扩展可以直接运行 Go 测试。控制台测试需先构建内嵌页面。
 
 ```sh
-(cd console && pnpm install --frozen-lockfile && pnpm build)
+(cd extensions/console/ui && pnpm install --frozen-lockfile && pnpm build)
 go test -race ./...
-(cd gateway && go test -race ./...)
+for mod in console gateway migrate openapi; do (cd extensions/$mod && go test -race ./...) || exit 1; done
 ```
 
 ## 本地预览文档
 
-文档站（`.vitepress/`）和控制台（`console/`）分别维护 pnpm 锁文件。两个目录各自通过 `.npmrc` 将默认源和 `@types` 源指定为 npmmirror。
+文档站（`.vitepress/`）和控制台（`extensions/console/ui/`）分别维护 pnpm 锁文件。两个目录各自通过 `.npmrc` 将默认源和 `@types` 源指定为 npmmirror。
 
 使用 Node.js 22 和 pnpm 12.25.1，从仓库根目录执行：
 
