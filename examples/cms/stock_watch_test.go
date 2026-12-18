@@ -3,25 +3,22 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/extensions/ai"
-	"gitee.com/ichaly/gql2sql/extensions/runs"
-	"gitee.com/ichaly/gql2sql/extensions/watch"
+	"gitee.com/ichaly/gql2sql/examples/runs"
+	"gitee.com/ichaly/gql2sql/examples/watch"
 	gql "github.com/gql-go/graphql"
 )
 
 func TestStockWatch(t *testing.T) {
 	db, d := storageDB(t)
+	setupTasks(t, db)
 	db.SetMaxOpenConns(1)
 	cfg := config(d, security{}, nil)
 	cfg.Refresh = 50 * time.Millisecond
@@ -31,7 +28,7 @@ func TestStockWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	store := runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events")
+	store := runs.New(db, d, "__gql2sql_task_runs", "__gql2sql_task_events")
 	owner := func(ctx context.Context) (string, error) {
 		who, _ := ctx.Value(identity{}).(session)
 		if !who.read || who.share != "" || who.id == "" {
@@ -258,7 +255,7 @@ func TestStockWatch(t *testing.T) {
 		t.Fatal(err, end)
 	}
 	const pending = `{watchProposals{runId threadId body cursor origin{kind id eventId revision}}}`
-	threads, err := store.Threads("__gql2sql_ai_threads", 3)
+	threads, err := store.Threads("__gql2sql_task_threads", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,8 +300,8 @@ func TestStockWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("paused")
-	// Rebuild after the transaction committed and before any model request.
-	recovered, err := runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events").Threads("__gql2sql_ai_threads", 3)
+	// Rebuild after the transaction committed and before the follow-up is sent.
+	recovered, err := runs.New(db, d, "__gql2sql_task_runs", "__gql2sql_task_events").Threads("__gql2sql_task_threads", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,24 +310,6 @@ func TestStockWatch(t *testing.T) {
 		t.Fatal(ids, err)
 	}
 	var requests atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		var req struct {
-			Messages []ai.Message
-			Tools    json.RawMessage
-		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Tools != nil || len(req.Messages) != 3 || req.Messages[0] != (ai.Message{Role: "user", Content: "提醒状态"}) || req.Messages[1] != (ai.Message{Role: "assistant", Content: "已启用"}) || req.Messages[2].Role != "user" {
-			t.Error("unexpected history or tools")
-			return
-		}
-		var input row
-		if json.Unmarshal([]byte(req.Messages[2].Content), &input) != nil || !reflect.DeepEqual(input, row{"prompt": "已批准并暂停一条补货提醒", "context": row{"status": "executed", "watch": id, "event": item.ID}}) {
-			t.Error(input)
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"提醒已暂停。\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-	}))
-	defer srv.Close()
 	generate := func(ctx context.Context, f runs.Followup) (string, error) {
 		if f.Owner != "editor" || f.ProposalID != run || f.ThreadID != first.ThreadID || f.Origin == nil || *f.Origin != (runs.Origin{Kind: "watch", ID: item.WatchID, EventID: item.ID, Revision: 4}) {
 			return "", unavailable
@@ -339,23 +318,15 @@ func TestStockWatch(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		history := make([]ai.Message, len(previous))
-		for i, m := range previous {
-			history[i] = ai.Message{Role: m.Role, Content: m.Body}
+		requests.Add(1)
+		if len(previous) != 2 || previous[0].Role != "user" || previous[0].Body != "提醒状态" || previous[1].Role != "assistant" || previous[1].Body != "已启用" || f.Summary != "已批准并暂停一条补货提醒" {
+			return "", fmt.Errorf("unexpected follow-up: %v %v", previous, f.Summary)
 		}
-		req := ai.Request{Endpoint: srv.URL, Model: "test", Tokens: 256, Prompt: f.Summary, Transport: srv.Client().Transport, Context: func(ctx context.Context) (any, error) {
-			res := api.Execute(session{id: f.Owner}.context(ctx), `{stockWatches{id state}}`, "", nil)
-			if len(res.Errors) > 0 || !reflect.DeepEqual(res.Data, row{"stockWatches": []any{row{"id": id, "state": "paused"}}}) {
-				return nil, unavailable
-			}
-			return row{"status": "executed", "watch": f.Origin.ID, "event": f.Origin.EventID}, nil
-		}}
-		task, err := req.Prepare(history)
-		if err != nil {
-			return "", err
+		res := api.Execute(session{id: f.Owner}.context(ctx), `{stockWatches{id state}}`, "", nil)
+		if len(res.Errors) > 0 || !reflect.DeepEqual(res.Data, row{"stockWatches": []any{row{"id": id, "state": "paused"}}}) {
+			return "", unavailable
 		}
-		answer, err := task.Run(ctx, func(string) error { return nil })
-		return answer + "未提出其他变更。", err
+		return "提醒已暂停。未提出其他变更。", nil
 	}
 	notify := func(ctx context.Context, tx *sql.Tx, f runs.Followup, answer string) error {
 		res := api.ExecuteOn(session{id: f.Owner}.context(ctx), tx, `mutation Notice($answer:String!,$request:ID!){sendNotification(requestId:$request,recipients:["editor"],subject:"审批跟进",message:$answer)}`, "", row{"request": f.RunID, "answer": answer})

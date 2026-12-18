@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 )
 
 func TestReferences(t *testing.T) {
@@ -18,7 +18,7 @@ func TestReferences(t *testing.T) {
 		exec(t, db, "INSERT INTO products VALUES (1,'A','one'),(2,'A','two'),(3,'B','other')")
 		api := setup(t, db, d, configured())
 		counter := &counting{Runner: db}
-		sources := cms.Sources{"products": {"name"}}
+		sources := cmsmeta.Sources{"products": {"name"}}
 		type row = map[string]any
 		ref := func(id string) row { return row{"products": row{"id": id, "fields": []any{"name"}}} }
 		items := make([]any, 10)
@@ -94,7 +94,7 @@ func BenchmarkReferences(b *testing.B) {
 		}
 		api := setup(b, db, d, configured())
 		ctx := context.WithValue(b.Context(), identity{}, "A")
-		sources := cms.Sources{"products": {"name"}}
+		sources := cmsmeta.Sources{"products": {"name"}}
 		for _, n := range []int{1, 10} {
 			b.Run(fmt.Sprintf("batch%d", n), func(b *testing.B) {
 				counter := &counting{Runner: db}

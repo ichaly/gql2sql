@@ -5,7 +5,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -22,10 +22,10 @@ INSERT INTO app_extensions(id,tenant_id,name,kind,bundle,source,release_tag,enab
 UPDATE app_extensions SET operation_key=name WHERE kind='operation' AND source='local';
 `
 
-func registerExtensions(cfg *engine.Config, collections map[string]cms.Collection, d catalog.Dialect) {
+func registerExtensions(cfg *engine.Config, collections map[string]cmsmeta.Collection, d catalog.Dialect) {
 	cfg.Discovery.Exclude = append(cfg.Discovery.Exclude, "app_extension_packages")
 	cfg.Discovery.Overrides = append(cfg.Discovery.Overrides, engine.Resource{Table: "app_extensions", Operations: []string{"get", "list", "count"}})
-	collections["app_extensions"] = cms.Collection{Zh: "扩展管理", En: "Extensions", Display: "name"}
+	collections["app_extensions"] = cmsmeta.Collection{Zh: "扩展管理", En: "Extensions", Display: "name"}
 	id := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)}
 	cfg.Actions["updateExtension"] = engine.Action{Resource: "AppExtension", Type: gql.NewNonNull(gql.Boolean), Description: "启停扩展，同步扩展包与子项状态。", Args: gql.FieldConfigArgument{"id": id, "enabled": {Type: gql.NewNonNull(gql.Boolean)}}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 		return true, toggleExtension(ctx, r, d, g.Tenant, a["id"].(string), a["enabled"].(bool))

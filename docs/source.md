@@ -22,7 +22,8 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 | 变量、片段、过滤条件 | [selection.go](../selection.go) · [predicate.go](../predicate.go) |
 | 权限与宿主扩展 | [policy.go](../policy.go) · [业务动作](../action.go) · [Casbin 适配器](../auth/auth.go) |
 | 宿主扩展注册与受权查询 | [extension.go](../extension.go) · [字段与关系描述](../field_info.go) |
-| 可选扩展 | [集合展示元数据](../extensions/cms/cms.go) · [文件分段读取](../extensions/files/chunks.go) |
+| 可选扩展 | [结构迁移](../extensions/migrate/migrate.go) · [OpenAPI](../extensions/openapi/source.go) |
+| 示例包 | [集合展示元数据](../examples/cmsmeta/cms.go) · [文件分段读取](../examples/files/chunks.go) |
 | 业务实现示例 | [CMS 宿主](../examples/cms/main.go) 配置资源、角色和动作，[前端](../cms/src/App.vue) 消费公开 GraphQL 接口 |
 | 三种数据库的 SQL 差异 | [PostgreSQL](../dialect/postgres/postgres.go) · [MySQL](../dialect/mysql/mysql.go) · [SQLite](../dialect/sqlite/sqlite.go) |
 | 网络请求与业务网关 | [HTTP](../http.go) · [WebSocket](../websocket.go) · [跨服务关联](../gateway/relation.go) |

@@ -17,7 +17,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"gitee.com/ichaly/gql2sql/extensions/files"
+	"gitee.com/ichaly/gql2sql/examples/files"
 	"gitee.com/ichaly/gql2sql/extensions/openapi"
 )
 

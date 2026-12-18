@@ -11,7 +11,7 @@ import (
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"gitee.com/ichaly/gql2sql/extensions/runs"
+	"gitee.com/ichaly/gql2sql/examples/runs"
 )
 
 // GraphJin serv/threads_test.go:46-117,141-171,226-276.

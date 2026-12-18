@@ -23,7 +23,7 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"gitee.com/ichaly/gql2sql/extensions/runs"
+	"gitee.com/ichaly/gql2sql/examples/runs"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/mattn/go-sqlite3"

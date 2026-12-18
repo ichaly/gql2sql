@@ -9,7 +9,7 @@ import (
 	"unicode"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 )
 
 func validateRoles(s *engine.Schema) error {
@@ -106,8 +106,8 @@ func fieldChoices(extra ...string) []string {
 	return slices.Compact(fields)
 }
 
-func restrictionCollection() cms.Collection {
-	return cms.Collection{Zh: "角色限制", En: "Role restrictions", Display: "collection", Fields: map[string]cms.Label{
+func restrictionCollection() cmsmeta.Collection {
+	return cmsmeta.Collection{Zh: "角色限制", En: "Role restrictions", Display: "collection", Fields: map[string]cmsmeta.Label{
 		"role":        {Zh: "受限角色", En: "Restricted role", Control: "roleChoice"},
 		"collection":  {Zh: "目标集合", En: "Target collection", Control: "collection", Options: restrictedCollections},
 		"category_id": {Zh: "限定分类", En: "Allowed category", Control: "scopeCategory"},

@@ -13,7 +13,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -23,7 +23,7 @@ func TestCMSAccess(t *testing.T) {
 	type editor struct{}
 	e := setup(t, db, sqlite.Dialect{}, &engine.Config{
 		MaxLimit:   3,
-		Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {Display: "title"}}, nil)},
+		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {Display: "title"}}, nil)},
 		Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if ctx.Value(editor{}) == nil && (a.Action != "list" && a.Action != "get" || slices.Contains(a.Fields, "private_note")) {
 				return engine.Grant{}, errors.New("denied")
@@ -77,7 +77,7 @@ func TestAuthenticatedPresets(t *testing.T) {
 	var calls int
 	cfg := &engine.Config{
 		Discovery:  &engine.Discovery{Overrides: []engine.Resource{{Table: "notes", Presets: []string{"author"}}}},
-		Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"notes": {Display: "body"}}, nil)},
+		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"notes": {Display: "body"}}, nil)},
 		Authenticate: func(ctx context.Context, r engine.Runner) (context.Context, error) {
 			calls++
 			if _, ok := r.(*sql.Tx); ok {
@@ -320,7 +320,7 @@ func TestCMSDefaultsProjection(t *testing.T) {
 			}
 			return engine.Grant{}, nil
 		},
-		Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {}, "files": {}, "hidden": {}}, func(_ context.Context, r engine.Runner, names []string) (map[string]string, error) {
+		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {}, "files": {}, "hidden": {}}, func(_ context.Context, r engine.Runner, names []string) (map[string]string, error) {
 			calls++
 			if r != counter || !slices.Equal(names, []string{"files", "posts"}) {
 				t.Errorf("unexpected scope %v", names)
@@ -374,7 +374,7 @@ func TestExternalText(t *testing.T) {
 			return values, nil
 		}
 		fields["body"] = input
-		cfg.Extensions = []engine.Extension{cms.Register(map[string]cms.Collection{"documents": {Display: "body"}}, nil)}
+		cfg.Extensions = []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"documents": {Display: "body"}}, nil)}
 		e := setup(t, db, d, &cfg)
 		meta := success(t, e.Execute(ctx, "{cms{fields{name sortable operators}}}", "", nil))["cms"].([]any)[0].(map[string]any)
 		for _, row := range meta["fields"].([]any) {
@@ -417,7 +417,7 @@ func TestCMSReverseLinks(t *testing.T) {
  INSERT INTO people VALUES(1),(2);
  INSERT INTO papers VALUES(10,1,2),(11,2,1)`)
 	type deny struct{}
-	cfg := engine.Config{Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"people": {}, "papers": {}}, nil)},
+	cfg := engine.Config{Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"people": {}, "papers": {}}, nil)},
 		Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			// The foreign key remains readable even when filtering by it is denied.
 			col, _ := ctx.Value(deny{}).(string)
@@ -485,7 +485,7 @@ func TestItemAccess(t *testing.T) {
 		t.Cleanup(func() { exec(t, db, "DROP TABLE pages") })
 		exec(t, db, "INSERT INTO pages VALUES(1,'A','draft','alice',NULL,'draft'),(2,'A','live','bob',NULL,'published'),(3,'B','other','alice',NULL,'draft'),(4,'A','hidden','bob',NULL,'hidden')")
 		type deny struct{}
-		e := setup(t, db, d, &engine.Config{Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"pages": {Display: "title"}}, nil)}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+		e := setup(t, db, d, &engine.Config{Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"pages": {Display: "title"}}, nil)}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			g := engine.Grant{Tenant: "A"}
 			if ctx.Value(deny{}) != nil || slices.Contains(a.Fields, "secret_note") {
 				return g, errors.New("denied")
@@ -538,9 +538,9 @@ func TestTransitionScopes(t *testing.T) {
 		type hidden struct{}
 		type keyOnly struct{}
 		calls := 0
-		api := setup(t, db, d, &engine.Config{Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "jobs", Writable: []string{"title"}}}}, Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"jobs": {
-			Display: "title", StateField: "state", EditableState: "draft", PublishedValue: "live", Fields: map[string]cms.Label{"state": {Options: []string{"draft", "live"}}},
-			Transitions: []cms.Transition{{Name: "publishJob", From: "draft", To: "live", Zh: "发布", En: "Publish"}},
+		api := setup(t, db, d, &engine.Config{Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "jobs", Writable: []string{"title"}}}}, Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"jobs": {
+			Display: "title", StateField: "state", EditableState: "draft", PublishedValue: "live", Fields: map[string]cmsmeta.Label{"state": {Options: []string{"draft", "live"}}},
+			Transitions: []cmsmeta.Transition{{Name: "publishJob", From: "draft", To: "live", Zh: "发布", En: "Publish"}},
 		}}, nil)}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if a.PublicName == "teams" {
 				return engine.Grant{Match: map[string]any{"region": "east"}}, nil
@@ -613,7 +613,7 @@ func TestCMSCreateOnly(t *testing.T) {
 	db := sqliteDB(t)
 	exec(t, db, "CREATE TABLE posts(id INTEGER PRIMARY KEY,title TEXT NOT NULL,note TEXT);CREATE TABLE incomplete(id INTEGER PRIMARY KEY,title TEXT NOT NULL,note TEXT NOT NULL)")
 	e := setup(t, db, sqlite.Dialect{}, &engine.Config{
-		Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {}, "incomplete": {}}, nil)},
+		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {}, "incomplete": {}}, nil)},
 		Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if a.Action == "create" && slices.Equal(a.Inputs, []string{"title"}) {
 				return engine.Grant{}, nil
@@ -640,7 +640,7 @@ func TestCMSMixedFields(t *testing.T) {
 		exec(t, db, "CREATE TABLE bids(id "+generatedKeyType(d)+", name VARCHAR(30) NOT NULL, price SMALLINT NOT NULL, note VARCHAR(20))")
 		t.Cleanup(func() { exec(t, db, "DROP TABLE bids") })
 		api := setup(t, db, d, &engine.Config{
-			Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"bids": {Display: "price"}}, nil)},
+			Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"bids": {Display: "price"}}, nil)},
 			Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
 				for _, f := range a.Fields {
 					if f == "note" || f == "price" && a.Action != "create" {
@@ -694,7 +694,7 @@ func TestCMSDeleteAction(t *testing.T) {
 	}}
 	cfg := engine.Config{Resources: []engine.Resource{{Table: "posts", Name: "Post", Fields: []string{"id", "title"}}, {Table: "notes", Name: "Note", Fields: []string{"id"}}},
 		Actions:    map[string]engine.Action{"removePosts": drop, "archivePosts": drop},
-		Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {DeleteAction: "removePosts", Actions: []string{"archivePosts"}}}, nil)},
+		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {DeleteAction: "removePosts", Actions: []string{"archivePosts"}}}, nil)},
 		Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if (a.Action == "removePosts" || a.Action == "archivePosts") && (!a.Custom || !slices.Equal(a.Inputs, []string{"ids"}) || ctx.Value(editor{}) == nil) {
 				return engine.Grant{}, errors.New("denied")
@@ -750,7 +750,7 @@ func TestCMSSearchKinds(t *testing.T) {
 	db := sqliteDB(t)
 	exec(t, db, "CREATE TABLE entries(id INTEGER PRIMARY KEY, body TEXT, rank SMALLINT, cost DECIMAL, hidden TEXT, restricted TEXT, payload TEXT)")
 	api := setup(t, db, sqlite.Dialect{}, &engine.Config{
-		Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"entries": {Fields: map[string]cms.Label{
+		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"entries": {Fields: map[string]cmsmeta.Label{
 			"body": {Control: "textarea"}, "hidden": {NoSearch: true}, "payload": {Control: "file"},
 		}}}, nil)},
 		Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
@@ -781,7 +781,7 @@ func TestCMSSingleton(t *testing.T) {
 		exec(t, db, "CREATE TABLE preferences(id "+generatedKeyType(d)+",tenant_id VARCHAR(12) NOT NULL, title VARCHAR(50) NOT NULL, UNIQUE(tenant_id,title))")
 		defer db.Exec("DROP TABLE preferences")
 		exec(t, db, "INSERT INTO preferences(tenant_id,title) VALUES('A','one'),('B','two')")
-		cfg := engine.Config{Policy: policy, Resources: []engine.Resource{{Table: "preferences", Tenant: "tenant_id", Fields: []string{"id", "title"}, Writable: []string{"title"}, Operations: []string{"list", "get", "update"}}}, Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"preferences": {Display: "title", Singleton: true}}, nil)}}
+		cfg := engine.Config{Policy: policy, Resources: []engine.Resource{{Table: "preferences", Tenant: "tenant_id", Fields: []string{"id", "title"}, Writable: []string{"title"}, Operations: []string{"list", "get", "update"}}}, Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"preferences": {Display: "title", Singleton: true}}, nil)}}
 		reject := func(want string) {
 			t.Helper()
 			if _, err := engine.New(t.Context(), db, d, cfg); err == nil || !strings.Contains(err.Error(), want) {
@@ -858,7 +858,7 @@ func TestCMSSingleton(t *testing.T) {
 func BenchmarkCMSProjection(b *testing.B) {
 	db := sqliteDB(b)
 	exec(b, db, "CREATE TABLE posts(id INTEGER PRIMARY KEY,title TEXT NOT NULL,body TEXT,status TEXT,slug TEXT,author TEXT,summary TEXT,notes TEXT,priority INTEGER,score INTEGER)")
-	api := setup(b, db, sqlite.Dialect{}, &engine.Config{Policy: policy, Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {Display: "title"}}, nil)}})
+	api := setup(b, db, sqlite.Dialect{}, &engine.Config{Policy: policy, Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {Display: "title"}}, nil)}})
 	defer api.Retire()
 	ctx := context.WithValue(b.Context(), identity{}, "A")
 	for _, fields := range []string{"name", "name display canCreate", "name display canCreate fields{name readable writable operators}"} {
@@ -884,7 +884,7 @@ func TestCMSCollectionProjection(t *testing.T) {
 	api := setup(t, db, sqlite.Dialect{}, &engine.Config{Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
 		checks = append(checks, a.Action+":"+strings.Join(a.Fields, ","))
 		return engine.Grant{}, nil
-	}, Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {Display: "title"}}, nil)}})
+	}, Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {Display: "title"}}, nil)}})
 	defer api.Retire()
 	counter := &counting{Runner: db}
 	for _, test := range []struct {

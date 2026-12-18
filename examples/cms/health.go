@@ -7,7 +7,7 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/extensions/health"
+	"gitee.com/ichaly/gql2sql/examples/health"
 )
 
 func serviceHealth(store *objects, url string) engine.Extension {

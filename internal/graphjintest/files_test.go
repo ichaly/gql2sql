@@ -19,7 +19,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/files"
+	"gitee.com/ichaly/gql2sql/examples/files"
 )
 
 func checkFileRoots(t *testing.T, db *sql.DB, d catalog.Dialect, cases inventory) {

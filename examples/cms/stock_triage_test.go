@@ -13,7 +13,7 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/extensions/watch"
+	"gitee.com/ichaly/gql2sql/examples/watch"
 	gql "github.com/gql-go/graphql"
 	"golang.org/x/time/rate"
 )
@@ -53,8 +53,8 @@ func TestStockTriage(t *testing.T) {
 	}))
 	defer provider.Close()
 	limit := rate.NewLimiter(rate.Every(time.Minute), 3)
-	cfg := watch.TriageConfig{Endpoint: provider.URL, Model: "local", ServiceTier: "standard", Instruction: "检查补货数量", Window: time.Hour}
-	flow, err := watch.NewTriage(cfg, provider.Client().Transport, limit.Wait)
+	cfg := TriageConfig{Endpoint: provider.URL, Model: "local", ServiceTier: "standard", Instruction: "检查补货数量", Window: time.Hour}
+	flow, err := NewTriage(cfg, provider.Client().Transport, limit.Wait)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestStockTriage(t *testing.T) {
 				return "", unavailable
 			}
 			frame, err := flow.Run(ctx, h, sample)
-			return frame.Verdict(), err
+			return verdict(frame), err
 		},
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -139,7 +139,7 @@ func TestStockTriage(t *testing.T) {
 		t.Fatal(err, n)
 	}
 	cfg.Instruction = "检查分类"
-	other, err := watch.NewTriage(cfg, provider.Client().Transport, limit.Wait)
+	other, err := NewTriage(cfg, provider.Client().Transport, limit.Wait)
 	if err != nil {
 		t.Fatal(err)
 	}

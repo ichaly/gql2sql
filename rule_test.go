@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/runs"
+	"gitee.com/ichaly/gql2sql/examples/runs"
 )
 
 // GraphJin serv/approvals_test.go:430,524. The update invalidates its own

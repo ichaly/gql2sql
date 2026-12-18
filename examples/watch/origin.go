@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"gitee.com/ichaly/gql2sql/extensions/runs"
+	"gitee.com/ichaly/gql2sql/examples/runs"
 )
 
 // Lock the original event and its current rule for the entire transaction.

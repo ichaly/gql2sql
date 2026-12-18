@@ -3,6 +3,7 @@ package openapi
 import (
 	"cmp"
 	"errors"
+	"math"
 	"slices"
 
 	engine "gitee.com/ichaly/gql2sql"
@@ -33,6 +34,11 @@ func (my column) value(row any) any {
 	return obj[my.key]
 }
 
+// A native root parameter always belongs to the upstream, even when fixed.
+func (my *operation) local(name string) bool {
+	return my.query.Join != nil || my.params[name] == nil
+}
+
 func (my *operation) listArgs(name string, args gql.FieldConfigArgument, list bool) {
 	where, order := gql.InputObjectConfigFieldMap{}, gql.InputObjectConfigFieldMap{}
 	inputs := map[*gql.Scalar]*gql.InputObject{}
@@ -49,17 +55,20 @@ func (my *operation) listArgs(name string, args gql.FieldConfigArgument, list bo
 		where[field] = &gql.InputObjectFieldConfig{Type: inputs[col.typ]}
 		order[field] = &gql.InputObjectFieldConfig{Type: direction}
 	}
-	for key, typ := range map[string]gql.Input{
-		"where":   gql.NewInputObject(gql.InputObjectConfig{Name: name + "Where", Fields: where}),
-		"orderBy": gql.NewList(gql.NewNonNull(gql.NewInputObject(gql.InputObjectConfig{Name: name + "OrderBy", Fields: order}))),
-		"offset":  gql.Int, "limit": gql.Int,
-	} {
-		if len(where) == 0 && (key == "where" || key == "orderBy") {
-			continue
-		}
-		if args[key] == nil && (list || key == "where") {
+	add := func(key string, typ gql.Input) {
+		if my.local(key) {
 			args[key] = &gql.ArgumentConfig{Type: typ, Description: "应用于本次远程响应中的记录。"}
 		}
+	}
+	if list {
+		add("limit", gql.Int)
+		add("offset", gql.Int)
+		if len(order) > 0 {
+			add("orderBy", gql.NewList(gql.NewNonNull(gql.NewInputObject(gql.InputObjectConfig{Name: name + "OrderBy", Fields: order}))))
+		}
+	}
+	if len(where) > 0 {
+		add("where", gql.NewInputObject(gql.InputObjectConfig{Name: name + "Where", Fields: where}))
 	}
 }
 
@@ -93,11 +102,6 @@ type condition struct {
 	want   any
 }
 
-func (my condition) matches(row any) bool {
-	got := my.col.value(row)
-	return (got != nil || my.want == nil) && my.accept(compare(got, my.want))
-}
-
 type sortKey struct {
 	col  column
 	desc bool
@@ -113,10 +117,9 @@ type page struct {
 }
 
 func (my *operation) page(args map[string]any) (page, error) {
-	p := page{limit: -1}
-	// Native API parameters are sent only to the upstream service.
+	p := page{limit: math.MaxInt}
 	local := func(name string) any {
-		if my.query.Join == nil && my.params[name] != nil {
+		if !my.local(name) {
 			return nil
 		}
 		return args[name]
@@ -177,16 +180,19 @@ func (my *operation) page(args map[string]any) (page, error) {
 			return p, errors.New("cursor allows at most 12 sort keys")
 		}
 		p.backward = args["before"] != nil
-		if p.backward && args["after"] != nil || (p.backward || args["after"] != nil || args["follow"] == true) && args["offset"] != nil {
+		forward := args["after"] != nil
+		if p.backward && forward || (p.backward || forward || args["follow"] == true) && args["offset"] != nil {
 			return p, errors.New("cursor direction and offset are mutually exclusive")
 		}
 	}
 	return p, nil
 }
 
-func (my page) reject(row any) bool {
-	for _, test := range my.tests {
-		if !test.matches(row) {
+func (my *page) reject(row any) bool {
+	for i := range my.tests {
+		test := &my.tests[i]
+		got := test.col.value(row)
+		if got == nil && test.want != nil || !test.accept(compare(got, test.want)) {
 			return true
 		}
 	}
@@ -200,7 +206,7 @@ type countMetric struct {
 }
 
 // Count before ordering or wrapping cursor rows. Never mutate a shared response.
-func (my page) count(rows []any, metrics []countMetric) []any {
+func (my *page) count(rows []any, metrics []countMetric) []any {
 	if len(my.tests) == 0 && len(metrics) == 1 && metrics[0].name == "countRows" {
 		return []any{map[string]any{"countRows": len(rows)}}
 	}
@@ -208,8 +214,9 @@ func (my page) count(rows []any, metrics []countMetric) []any {
 		if my.reject(row) {
 			continue
 		}
-		for i, metric := range metrics {
-			if metric.col.typ == nil || metric.col.value(row) != nil {
+		for i := range metrics {
+			col := metrics[i].col
+			if col.typ == nil || col.value(row) != nil {
 				metrics[i].total++
 			}
 		}
@@ -221,8 +228,8 @@ func (my page) count(rows []any, metrics []countMetric) []any {
 	return []any{result}
 }
 
-func (my page) apply(rows []any, shared bool) []any {
-	if my.offset >= len(rows) || my.limit == 0 {
+func (my *page) apply(rows []any, shared bool) []any {
+	if my.limit == 0 || my.offset >= len(rows) {
 		return rows[:0]
 	}
 	// A cached response or a joined value can be read by other aliases.
@@ -232,19 +239,13 @@ func (my page) apply(rows []any, shared bool) []any {
 	if len(my.tests) > 0 {
 		rows = slices.DeleteFunc(rows, my.reject)
 	}
-	if my.offset >= len(rows) {
-		return rows[:0]
-	}
-	if len(my.order) > 0 {
+	if len(my.order) > 0 && my.offset < len(rows) {
 		slices.SortStableFunc(rows, my.compare)
 	}
 	if my.boundary != nil {
 		i, found := slices.BinarySearchFunc(rows, any(my.boundary), my.compare)
 		if my.backward {
-			rows = rows[:i]
-			if my.limit >= 0 && len(rows) > my.limit {
-				rows = rows[len(rows)-my.limit:]
-			}
+			rows = rows[max(0, i-my.limit):i]
 		} else {
 			if found {
 				i++
@@ -252,22 +253,20 @@ func (my page) apply(rows []any, shared bool) []any {
 			rows = rows[i:]
 		}
 	}
-	rows = rows[my.offset:]
-	if my.limit >= 0 {
-		rows = rows[:min(len(rows), my.limit)]
-	}
+	rows = rows[min(my.offset, len(rows)):]
+	rows = rows[:min(len(rows), my.limit)]
 	if my.cursor != nil {
 		// The mandatory key sort already gave this page a private slice.
 		items := make([]cursorRow, len(rows))
 		for i, row := range rows {
-			items[i] = cursorRow{row.(map[string]any), &my}
+			items[i] = cursorRow{row.(map[string]any), my}
 			rows[i] = &items[i]
 		}
 	}
 	return rows
 }
 
-func (my page) compare(a, b any) int {
+func (my *page) compare(a, b any) int {
 	for _, by := range my.order {
 		x, y := by.col.value(a), by.col.value(b)
 		if n := compare(x, y); n != 0 {

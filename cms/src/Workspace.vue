@@ -3,7 +3,6 @@ import { minCardWidth, maxCardWidth, templateLimit, cardIcons, useCards } from '
 import ColumnResize from './ColumnResize.vue'
 import { heights, useColumns } from './useColumns'
 import StockWatch from './StockWatch.vue'
-import AiDraft from './AiDraft.vue'
 import NotificationPreference from './NotificationPreference.vue'
 import { useMentions } from './mentions'
 import { useToast } from '@nuxt/ui/composables'
@@ -22,9 +21,7 @@ import Papa from 'papaparse'
 import {
   invitations,
   notificationPreference,
-  chatEnabled,
   stockWatchEnabled,
-  generationEnabled,
   registration,
   request,
   change,
@@ -110,7 +107,7 @@ const ManualFlows = defineAsyncComponent(() => import('./ManualFlows.vue'))
 const FlowTrace = defineAsyncComponent(() => import('./FlowTrace.vue'))
 const ActivityChanges = defineAsyncComponent(() => import('./ActivityChanges.vue'))
 const HistoryPanel = defineAsyncComponent(() => import('./HistoryPanel.vue'))
-const emit = defineEmits<{ saved: [resource: string]; review: [run: string] }>()
+const emit = defineEmits<{ saved: [resource: string] }>()
 const { c, all } = defineProps<{ c: Collection; all: Collection[] }>()
 const createRules = c.actions.includes('createAccessRules')
 const editRules = c.actions.includes('updateAccessRules')
@@ -442,8 +439,6 @@ function show(row: Row, f: Field, child?: Field) {
   }
   const dest = target(f)
   const v = dest ? row[f.relation]?.[dest.display] : row[f.name]
-  if (f.control === 'notificationSubject' && row.reviewRun)
-    return tr('AI 操作待确认', 'AI approval requested')
   if (f.control === 'notificationSubject' && row.articleId != null && v != null)
     return display(v, f.control)
   return fieldText(v, f)
@@ -648,7 +643,7 @@ const listSelection = computed(() =>
               f === version ||
               f === folder ||
               f === parentLink ||
-              (inbox && ['reviewRun', 'state'].includes(f.name)) ||
+              (inbox && f.name === 'state') ||
               (role &&
                 invitations.value &&
                 layout.value === 'list' &&
@@ -2030,14 +2025,6 @@ const menus = computed(() => [
                 class="thumb"
                 alt="" />
               <UIcon v-else-if="['file', 'thumbnail'].includes(f.control)" name="i-lucide-file" />
-              <UButton
-                v-else-if="chatEnabled && f.control === 'notificationSubject' && row.reviewRun && row.state === 'unread'"
-                variant="link"
-                color="warning"
-                icon="i-lucide-clock"
-                @click.stop="emit('review', row.reviewRun)">
-                {{ show(row, f) }}
-              </UButton>
               <RouterLink
                 v-else-if="itemLink(row, f)"
                 :to="itemLink(row, f)!.to"
@@ -2319,12 +2306,6 @@ const menus = computed(() => [
               )
             }}
           </p>
-          <AiDraft
-            v-if="generationEnabled && editable && !revision && !stale && !saving"
-            :key="snapshot[c.key]"
-            :fields="formFields"
-            :creating="creating"
-            @apply="Object.assign(edit, $event)" />
           <div class="contents" :inert="!!revision">
             <template v-for="f in formFields" :key="f.name">
               <FolderPath

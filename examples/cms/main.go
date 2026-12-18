@@ -21,9 +21,9 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite/extended"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
+	"gitee.com/ichaly/gql2sql/examples/textfilter"
 	"gitee.com/ichaly/gql2sql/examples/tree"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
-	"gitee.com/ichaly/gql2sql/extensions/textfilter"
 	"github.com/ettle/strcase"
 	mysqldriver "github.com/go-sql-driver/mysql"
 	gql "github.com/gql-go/graphql"
@@ -178,17 +178,6 @@ func main() {
 		log.Fatal(err)
 	}
 	cfg := config(dialect, sec, store)
-	var provider generation
-	if endpoint := os.Getenv("CMS_AI_ENDPOINT"); endpoint != "" {
-		model := os.Getenv("CMS_AI_MODEL")
-		if os.Getenv("CMS_ADMIN_TOKEN") == "" || model == "" {
-			log.Fatal("启用生成任务需配置管理员令牌和模型")
-		}
-		provider = generation{endpoint: endpoint, key: os.Getenv("CMS_AI_KEY"), model: model}
-		if err := provider.register(context.Background(), &cfg, db, dialect); err != nil {
-			log.Fatal(err)
-		}
-	}
 	stock, err := registerStockWatch(&cfg, db, dialect, sec.notices)
 	if err != nil {
 		log.Fatal(err)
@@ -217,7 +206,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	provider.api = e
 	tokens := map[string]string{}
 	for _, id := range []string{"admin", "editor", "reader", "other", "publisher"} {
 		if token := os.Getenv("CMS_" + strings.ToUpper(id) + "_TOKEN"); token != "" {
@@ -333,8 +321,8 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			otherSources = append(otherSources, name)
 		}
 	}
-	title := func(zh, en string) cms.Label { return cms.Label{Zh: zh, En: en} }
-	steps := []cms.Transition{
+	title := func(zh, en string) cmsmeta.Label { return cmsmeta.Label{Zh: zh, En: en} }
+	steps := []cmsmeta.Transition{
 		{Name: "submitReview", From: "draft", To: "review", Zh: "提交审核", En: "Submit for review"},
 		{Name: "rejectReview", From: "review", To: "draft", Zh: "驳回", En: "Reject"},
 		{Name: "publish", From: "review", To: "published", Zh: "发布", En: "Publish"},
@@ -614,21 +602,21 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 
 		Actions: map[string]engine.Action{},
 	}
-	collections := map[string]cms.Collection{
+	collections := map[string]cmsmeta.Collection{
 		"app_restrictions": restrictionCollection(),
-		"app_roles": {Zh: "角色管理", En: "Roles", Display: "name", Fields: map[string]cms.Label{
+		"app_roles": {Zh: "角色管理", En: "Roles", Display: "name", Fields: map[string]cmsmeta.Label{
 			"name": {Zh: "角色名称", En: "Role name", Control: "roleName"}, "description": {Zh: "说明", En: "Description", Control: "textarea"}, "icon": title("图标", "Icon"), "parent_id": {Zh: "上级角色", En: "Parent role", Control: "roleParent"}, "builtin": title("内置角色", "Built-in"),
 		}},
-		"app_versions":          {Zh: "内容版本", En: "Content versions", Display: "name", Fields: map[string]cms.Label{"name": title("版本名称", "Version name"), "title": title("版本标题", "Version title"), "body": {Zh: "版本正文", En: "Version body", Control: "textarea"}, "article_id": {Zh: "原文", En: "Source", Control: "versions"}, "base_title": title("初始标题", "Base title"), "base_body": {Zh: "初始正文", En: "Base body", Control: "textarea"}}},
-		"app_role_choices":      {Zh: "指定角色", En: "Selected roles", Display: "name", Fields: map[string]cms.Label{"name": {Zh: "角色名称", En: "Role name", Control: "dashboardRole"}}},
-		"app_dashboard_readers": {Zh: "指定读者", En: "Selected readers", Display: "name", Fields: map[string]cms.Label{"name": {Zh: "显示名称", En: "Display name", Control: "dashboardReader"}}},
-		"app_dashboards":        {Zh: "仪表盘", En: "Dashboards", Display: "name", Fields: map[string]cms.Label{"name": title("仪表盘名称", "Dashboard name"), "audience": {Zh: "共享范围", En: "Share with", Control: "dashboardAudience", Options: []string{"team", "editors", "selected"}}}},
-		"app_panels":            {Zh: "面板", En: "Panels", Display: "title", Fields: map[string]cms.Label{"dashboard_id": {Zh: "仪表盘", En: "Dashboard", Control: "dashboard"}, "title": title("面板标题", "Panel title"), "source": title("数据源", "Source"), "metric": title("指标", "Metric"), "dimension": title("分组", "Group by"), "criteria": title("筛选", "Filter"), "position_x": title("横坐标", "Position X"), "position_y": title("纵坐标", "Position Y"), "width": title("宽度", "Width"), "height": title("高度", "Height")}},
-		"app_comments":          {Zh: "评论", En: "Comments", Display: "body", Fields: map[string]cms.Label{"body": {Zh: "评论内容", En: "Comment", Control: "textarea"}, "article_id": {Zh: "文章", En: "Article", Control: "thread"}, "author": {Zh: "评论人", En: "Author", Control: "owner"}, "created_at": title("时间", "Time")}},
-		"app_notifications":     {Zh: "通知", En: "Notifications", Actions: []string{"sendNotification"}, Display: "subject", Fields: map[string]cms.Label{"article_id": title("文章", "Article"), "review_run": {Zh: "审批任务", En: "Approval run", Control: "reviewAnchor"}, "comment_id": {Zh: "来源评论", En: "Source comment", Control: "commentAnchor"}, "subject": {Zh: "主题", En: "Subject", Control: "notificationSubject"}, "sender": title("发送人", "Sender"), "message": {Zh: "正文", En: "Message", Control: "textarea"}, "status": {Zh: "通知位置", En: "Location", Control: "inboxStatus", Options: []string{"inbox", "archived"}}, "state": {Zh: "阅读状态", En: "Read status", Options: []string{"unread", "read"}}, "created_at": title("时间", "Time"), "recipient": title("接收人", "Recipient")}},
-		"app_accounts":          {Zh: "账号管理", En: "Accounts", Display: "name", Fields: map[string]cms.Label{"name": title("显示名称", "Display name"), "last_name": title("姓", "Last name"), "first_name": title("名", "First name"), "email": {Zh: "邮箱", En: "Email", Control: "accountEmail"}, "avatar_id": {Zh: "头像", En: "Avatar", Control: "imageCover"}, "title": title("职务", "Job title"), "location": title("所在地", "Location"), "description": {Zh: "个人简介", En: "Biography", Control: "textarea"}, "role": {Zh: "角色", En: "Role", Control: "roleChoice"}, "status": {Zh: "账号状态", En: "Account status", Options: []string{"draft", "invited", "unverified", "active", "suspended", "archived"}}}},
-		"app_tags":              {Zh: "标签", En: "Tags", Display: "name", Fields: map[string]cms.Label{"name": title("标签名", "Name")}},
-		"app_site_settings": {Zh: "站点设置", En: "Site settings", Display: "name", Singleton: true, Fields: map[string]cms.Label{"name": title("站点名称", "Site name"), "tagline": title("站点简介", "Tagline"),
+		"app_versions":          {Zh: "内容版本", En: "Content versions", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("版本名称", "Version name"), "title": title("版本标题", "Version title"), "body": {Zh: "版本正文", En: "Version body", Control: "textarea"}, "article_id": {Zh: "原文", En: "Source", Control: "versions"}, "base_title": title("初始标题", "Base title"), "base_body": {Zh: "初始正文", En: "Base body", Control: "textarea"}}},
+		"app_role_choices":      {Zh: "指定角色", En: "Selected roles", Display: "name", Fields: map[string]cmsmeta.Label{"name": {Zh: "角色名称", En: "Role name", Control: "dashboardRole"}}},
+		"app_dashboard_readers": {Zh: "指定读者", En: "Selected readers", Display: "name", Fields: map[string]cmsmeta.Label{"name": {Zh: "显示名称", En: "Display name", Control: "dashboardReader"}}},
+		"app_dashboards":        {Zh: "仪表盘", En: "Dashboards", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("仪表盘名称", "Dashboard name"), "audience": {Zh: "共享范围", En: "Share with", Control: "dashboardAudience", Options: []string{"team", "editors", "selected"}}}},
+		"app_panels":            {Zh: "面板", En: "Panels", Display: "title", Fields: map[string]cmsmeta.Label{"dashboard_id": {Zh: "仪表盘", En: "Dashboard", Control: "dashboard"}, "title": title("面板标题", "Panel title"), "source": title("数据源", "Source"), "metric": title("指标", "Metric"), "dimension": title("分组", "Group by"), "criteria": title("筛选", "Filter"), "position_x": title("横坐标", "Position X"), "position_y": title("纵坐标", "Position Y"), "width": title("宽度", "Width"), "height": title("高度", "Height")}},
+		"app_comments":          {Zh: "评论", En: "Comments", Display: "body", Fields: map[string]cmsmeta.Label{"body": {Zh: "评论内容", En: "Comment", Control: "textarea"}, "article_id": {Zh: "文章", En: "Article", Control: "thread"}, "author": {Zh: "评论人", En: "Author", Control: "owner"}, "created_at": title("时间", "Time")}},
+		"app_notifications":     {Zh: "通知", En: "Notifications", Actions: []string{"sendNotification"}, Display: "subject", Fields: map[string]cmsmeta.Label{"article_id": title("文章", "Article"), "review_run": {Zh: "审批任务", En: "Approval run", Control: "reviewAnchor"}, "comment_id": {Zh: "来源评论", En: "Source comment", Control: "commentAnchor"}, "subject": {Zh: "主题", En: "Subject", Control: "notificationSubject"}, "sender": title("发送人", "Sender"), "message": {Zh: "正文", En: "Message", Control: "textarea"}, "status": {Zh: "通知位置", En: "Location", Control: "inboxStatus", Options: []string{"inbox", "archived"}}, "state": {Zh: "阅读状态", En: "Read status", Options: []string{"unread", "read"}}, "created_at": title("时间", "Time"), "recipient": title("接收人", "Recipient")}},
+		"app_accounts":          {Zh: "账号管理", En: "Accounts", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("显示名称", "Display name"), "last_name": title("姓", "Last name"), "first_name": title("名", "First name"), "email": {Zh: "邮箱", En: "Email", Control: "accountEmail"}, "avatar_id": {Zh: "头像", En: "Avatar", Control: "imageCover"}, "title": title("职务", "Job title"), "location": title("所在地", "Location"), "description": {Zh: "个人简介", En: "Biography", Control: "textarea"}, "role": {Zh: "角色", En: "Role", Control: "roleChoice"}, "status": {Zh: "账号状态", En: "Account status", Options: []string{"draft", "invited", "unverified", "active", "suspended", "archived"}}}},
+		"app_tags":              {Zh: "标签", En: "Tags", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("标签名", "Name")}},
+		"app_site_settings": {Zh: "站点设置", En: "Site settings", Display: "name", Singleton: true, Fields: map[string]cmsmeta.Label{"name": title("站点名称", "Site name"), "tagline": title("站点简介", "Tagline"),
 			"theme_overrides.light_primary":    title("浅色主题主色", "Light primary"),
 			"theme_overrides.dark_primary":     title("深色主题主色", "Dark primary"),
 			"theme_overrides.light_background": title("浅色页面背景", "Light page background"),
@@ -641,7 +629,7 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			"background_id":                    {Zh: "登录背景图", En: "Login background", Control: "imageCover"},
 			"favicon_id":                       {Zh: "浏览器图标", En: "Favicon", Control: "imageCover"},
 			"project_color":                    title("标志颜色（#RRGGBB）", "Logo color (#RRGGBB)")}},
-		"app_translation_settings": {Zh: "翻译设置", En: "Translation settings", Display: "field_name", Fields: map[string]cms.Label{
+		"app_translation_settings": {Zh: "翻译设置", En: "Translation settings", Display: "field_name", Fields: map[string]cmsmeta.Label{
 			"field_name":               title("翻译字段", "Translation field"),
 			"locale":                   {Zh: "默认语言", En: "Default language", Control: "defaultLanguage"},
 			"language_field":           {Zh: "语言名称字段", En: "Language label field", Control: "languageField", Options: translationSources["languageRevision"].Fields},
@@ -649,45 +637,45 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 			"language_priority":        {Zh: "语言优先级", En: "Language priority", Control: "languagePriority", Options: []string{"field", "user"}},
 			"initial_layout":           {Zh: "初始布局", En: "Initial layout", Control: "translationLayout", Options: []string{"single", "split"}},
 		}},
-		"app_languages": {Zh: "内容语言", En: "Content languages", Display: "code", Fields: map[string]cms.Label{
+		"app_languages": {Zh: "内容语言", En: "Content languages", Display: "code", Fields: map[string]cmsmeta.Label{
 			"position":  title("排序值", "Sort order"),
 			"code":      title("语言标识", "Language tag"),
 			"name":      title("语言名称", "Language name"),
 			"direction": {Zh: "书写方向", En: "Text direction", Control: "textDirection", Options: []string{"auto", "ltr", "rtl"}},
 		}},
-		"app_translation_strings": {Zh: "系统翻译", En: "Translation strings", Display: "translation_key", Fields: map[string]cms.Label{
+		"app_translation_strings": {Zh: "系统翻译", En: "Translation strings", Display: "translation_key", Fields: map[string]cmsmeta.Label{
 			"translation_key": {Zh: "翻译键", En: "Translation key", Control: "translationKey"}, "locale": {Zh: "语言代码", En: "Language code", Control: "translationLocale"}, "text_value": title("译文", "Translated text"),
 		}},
-		"app_translations": {Zh: "内容翻译", En: "Translations", Display: "title", Transitions: translated, StateField: "status", EditableState: "draft", PublishedValue: "published", History: "app_translation_history", HistoryFields: translationFields, HistoryKey: "translation_id", Fields: map[string]cms.Label{
+		"app_translations": {Zh: "内容翻译", En: "Translations", Display: "title", Transitions: translated, StateField: "status", EditableState: "draft", PublishedValue: "published", History: "app_translation_history", HistoryFields: translationFields, HistoryKey: "translation_id", Fields: map[string]cmsmeta.Label{
 			"title": title("译文标题", "Translated title"), "body": {Zh: "译文正文", En: "Translated body", Control: "textarea"}, "article_id": {Zh: "原文", En: "Source", Control: "translations"}, "locale": {Zh: "译文语言", En: "Translation language", Control: "locale"}, "status": {Zh: "状态", En: "Status", Options: []string{"draft", "review", "published"}},
 		}},
-		"app_translation_history": {Zh: "翻译历史", En: "Translation history", Display: "title", Fields: map[string]cms.Label{"title": title("译文标题", "Translated title"), "body": {Zh: "译文正文", En: "Translated body", Control: "textarea"}, "translation_id": title("译文编号", "Translation ID"), "event": title("操作", "Operation"), "created_at": title("时间", "Time"), "status": title("状态", "Status")}},
-		"app_articles": {Zh: "文章", En: "Articles", Display: "title", Transitions: steps, AfterTransition: func(ctx context.Context, r engine.Runner, g engine.Grant, step cms.Transition, id any) error {
+		"app_translation_history": {Zh: "翻译历史", En: "Translation history", Display: "title", Fields: map[string]cmsmeta.Label{"title": title("译文标题", "Translated title"), "body": {Zh: "译文正文", En: "Translated body", Control: "textarea"}, "translation_id": title("译文编号", "Translation ID"), "event": title("操作", "Operation"), "created_at": title("时间", "Time"), "status": title("状态", "Status")}},
+		"app_articles": {Zh: "文章", En: "Articles", Display: "title", Transitions: steps, AfterTransition: func(ctx context.Context, r engine.Runner, g engine.Grant, step cmsmeta.Transition, id any) error {
 			return runFlows(ctx, r, d, g.Tenant, step, id, sec.notices)
-		}, StateField: "status", EditableState: "draft", PublishedValue: "published", History: "app_activity", HistoryFields: articleFields, HistoryKey: "article_id", Fields: map[string]cms.Label{
+		}, StateField: "status", EditableState: "draft", PublishedValue: "published", History: "app_activity", HistoryFields: articleFields, HistoryKey: "article_id", Fields: map[string]cmsmeta.Label{
 			"title": title("文章标题", "Title"), "body": {Zh: "正文", En: "Body", Control: "textarea"}, "category_id": title("分类", "Category"), "author_id": title("作者", "Author"), "date": {Zh: "发布日期", En: "Date", Control: "date"}, "status": {Zh: "状态", En: "Status", Options: []string{"draft", "review", "published"}},
 		}},
-		"app_recommendations": {Zh: "推荐关系", En: "Recommendations", Display: "note", Fields: map[string]cms.Label{
+		"app_recommendations": {Zh: "推荐关系", En: "Recommendations", Display: "note", Fields: map[string]cmsmeta.Label{
 			"sender_id": title("推荐人", "Referrer"), "recipient_id": title("被推荐人", "Recipient"), "note": title("推荐理由", "Reason"),
 		}},
-		"app_authors":    {Zh: "作者", En: "Authors", Display: "name", Fields: map[string]cms.Label{"name": title("姓名", "Name"), "bio": {Zh: "介绍", En: "Biography", Control: "textarea"}}},
-		"app_categories": {Zh: "分类", En: "Categories", Display: "name", Fields: map[string]cms.Label{"name": title("分类名称", "Category")}},
-		"app_low_stock":  {Zh: "补货清单", En: "Low stock", Display: "name", Fields: map[string]cms.Label{"name": title("商品名", "Name"), "stock": title("库存", "Stock")}},
-		"app_products":   {Zh: "商品", En: "Products", Display: "name", Fields: map[string]cms.Label{"sort_order": title("排序值", "Sort order"), "coverDescription": title("封面描述", "Cover description"), "specs.weight_grams": title("重量（克）", "Weight (g)"), "specs.material": title("材质", "Material"), "specs.recyclable": title("可回收", "Recyclable"), "name": title("商品名", "Name"), "category_id": title("分类", "Category"), "price": title("价格", "Price"), "stock": title("库存", "Stock"), "asset_id": {Zh: "商品封面", En: "Cover image", Control: "imageCover"}}},
-		"app_folders":    {Zh: "文件夹", En: "Folders", Display: "name", Fields: map[string]cms.Label{"name": title("文件夹名称", "Folder name"), "parent_id": {Zh: "上级文件夹", En: "Parent folder", Control: "folderParent"}}},
-		"app_asset_presets": {Zh: "变体预设", En: "Image presets", Display: "name", Fields: map[string]cms.Label{
+		"app_authors":    {Zh: "作者", En: "Authors", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("姓名", "Name"), "bio": {Zh: "介绍", En: "Biography", Control: "textarea"}}},
+		"app_categories": {Zh: "分类", En: "Categories", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("分类名称", "Category")}},
+		"app_low_stock":  {Zh: "补货清单", En: "Low stock", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("商品名", "Name"), "stock": title("库存", "Stock")}},
+		"app_products":   {Zh: "商品", En: "Products", Display: "name", Fields: map[string]cmsmeta.Label{"sort_order": title("排序值", "Sort order"), "coverDescription": title("封面描述", "Cover description"), "specs.weight_grams": title("重量（克）", "Weight (g)"), "specs.material": title("材质", "Material"), "specs.recyclable": title("可回收", "Recyclable"), "name": title("商品名", "Name"), "category_id": title("分类", "Category"), "price": title("价格", "Price"), "stock": title("库存", "Stock"), "asset_id": {Zh: "商品封面", En: "Cover image", Control: "imageCover"}}},
+		"app_folders":    {Zh: "文件夹", En: "Folders", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("文件夹名称", "Folder name"), "parent_id": {Zh: "上级文件夹", En: "Parent folder", Control: "folderParent"}}},
+		"app_asset_presets": {Zh: "变体预设", En: "Image presets", Display: "name", Fields: map[string]cmsmeta.Label{
 			"name": {Zh: "预设名称", En: "Preset name", Control: "presetName"}, "width": title("输出宽度", "Output width"), "height": title("输出高度", "Output height"),
 			"fit":    {Zh: "缩放方式", En: "Fit", Options: []string{"cover", "contain", "inside", "fill"}},
 			"format": {Zh: "输出格式", En: "Output format", Options: []string{"png", "jpeg"}}, "quality": title("JPEG 质量", "JPEG quality"),
 		}},
-		"app_assets": {Zh: "媒体库", En: "Media", Display: "name", Fields: map[string]cms.Label{"name": title("名称", "Name"), "folder_id": title("文件夹", "Folder"),
+		"app_assets": {Zh: "媒体库", En: "Media", Display: "name", Fields: map[string]cmsmeta.Label{"name": title("名称", "Name"), "folder_id": title("文件夹", "Folder"),
 			"filename_download": {Zh: "下载文件名", En: "Download filename", Control: "downloadName"}, "description": {Zh: "描述", En: "Description", Control: "textarea"}, "tags": title("标签", "Tags"), "location": title("地点", "Location"), "uploaded_by": title("上传者", "Uploaded by"), "uploaded_at": title("上传时间", "Uploaded at"),
 			"focal_x": {Zh: "焦点横坐标", En: "Focal X", Control: "focalX"}, "focal_y": {Zh: "焦点纵坐标", En: "Focal Y", Control: "focalY"},
 			"upload_id":    {Zh: "上传请求标识", En: "Upload request ID", Control: "uploadId"},
 			"file_version": {Zh: "文件版本摘要", En: "File version", Control: "fileVersion"}, "mime_type": title("媒体类型", "Media type"), "file_size": {Zh: "文件大小（字节）", En: "File size (bytes)", Control: "fileSize"}, "width": title("宽度（像素）", "Width (px)"), "height": title("高度（像素）", "Height (px)"),
 			"preview": {Zh: "缩略图", En: "Thumbnail", Control: "thumbnail"}, "file_data": {Zh: "文件", En: "File", Control: "file"}}},
-		"app_events":   {Zh: "活动记录", En: "Activity", Display: "label", Fields: map[string]cms.Label{"label": title("当时名称", "Recorded name"), "actor": title("操作者", "Actor"), "ip": title("来源地址", "IP address"), "user_agent": title("客户端", "User agent"), "operation_id": title("操作编号", "Operation ID"), "origin": title("请求来源", "Origin"), "event": title("操作", "Operation"), "collection": {Zh: "集合", En: "Collection", Control: "collection"}, "item_id": title("当前记录", "Current item"), "created_at": title("时间", "Time")}},
-		"app_activity": {Zh: "文章历史", En: "Article history", Display: "title", Fields: map[string]cms.Label{"article_id": title("文章编号", "Article ID"), "title": title("标题", "Title"), "body": {Zh: "正文", En: "Body", Control: "textarea"}, "author_id": title("作者编号", "Author ID"), "category_id": title("分类编号", "Category ID"), "date": title("发布日期", "Date"), "status": {Zh: "原状态", En: "Source state", Options: []string{"draft", "review", "published"}}, "event": title("操作", "Operation"), "created_at": title("时间", "Time")}},
+		"app_events":   {Zh: "活动记录", En: "Activity", Display: "label", Fields: map[string]cmsmeta.Label{"label": title("当时名称", "Recorded name"), "actor": title("操作者", "Actor"), "ip": title("来源地址", "IP address"), "user_agent": title("客户端", "User agent"), "operation_id": title("操作编号", "Operation ID"), "origin": title("请求来源", "Origin"), "event": title("操作", "Operation"), "collection": {Zh: "集合", En: "Collection", Control: "collection"}, "item_id": title("当前记录", "Current item"), "created_at": title("时间", "Time")}},
+		"app_activity": {Zh: "文章历史", En: "Article history", Display: "title", Fields: map[string]cmsmeta.Label{"article_id": title("文章编号", "Article ID"), "title": title("标题", "Title"), "body": {Zh: "正文", En: "Body", Control: "textarea"}, "author_id": title("作者编号", "Author ID"), "category_id": title("分类编号", "Category ID"), "date": title("发布日期", "Date"), "status": {Zh: "原状态", En: "Source state", Options: []string{"draft", "review", "published"}}, "event": title("操作", "Operation"), "created_at": title("时间", "Time")}},
 	}
 	for key := range themeKeys["theme_overrides"] {
 		path := "theme_overrides." + key
@@ -701,7 +689,7 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 	registerAccounts(&cfg, d, sec)
 	cfg.Actions["sendNotification"] = sendNotification(d, sec.notices)
 	registerShares(&cfg, collections, d)
-	cfg.Extensions = append(cfg.Extensions, validateRoles, validateLanguages, validateSite, validateContent, commentMentions(d, sec.notices), panelLayout(d), cms.Register(collections, defaults), store.chunks(), serviceHealth(store, sec.publicURL))
+	cfg.Extensions = append(cfg.Extensions, validateRoles, validateLanguages, validateSite, validateContent, commentMentions(d, sec.notices), panelLayout(d), cmsmeta.Register(collections, defaults), store.chunks(), serviceHealth(store, sec.publicURL))
 	registerFolders(&cfg, d)
 	cfg.Actions["moveRoles"] = tree.Move(d, "AppRole", engine.Tree{Table: "app_roles", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
 	registerUploads(&cfg, d)
@@ -838,7 +826,7 @@ func seed(db *sql.DB, driver string) error {
 		return err
 	}
 	defer tx.Rollback()
-	ddl := aiDDL + uploadDDL + roleDDL + extensionDDL + flowDDL + `
+	ddl := uploadDDL + roleDDL + extensionDDL + flowDDL + `
 CREATE TABLE app_folders(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(255) NOT NULL CHECK(trim(name)<>''),parent_id INTEGER,UNIQUE(id,tenant_id),FOREIGN KEY(parent_id) REFERENCES app_folders(id),FOREIGN KEY(parent_id,tenant_id) REFERENCES app_folders(id,tenant_id));
 CREATE INDEX folder_parent ON app_folders(tenant_id,parent_id,id);
 CREATE TABLE app_asset_presets(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL CHECK(trim(name)<>''),width SMALLINT NOT NULL CHECK(width BETWEEN 1 AND 1024),height SMALLINT NOT NULL CHECK(height BETWEEN 1 AND 1024),fit VARCHAR(12) NOT NULL DEFAULT 'cover' CHECK(fit IN ('cover','contain','inside','fill')),format VARCHAR(8) NOT NULL DEFAULT 'png' CHECK(format IN ('png','jpeg')),quality SMALLINT NOT NULL DEFAULT 85 CHECK(quality BETWEEN 1 AND 100),UNIQUE(tenant_id,name));
@@ -1024,9 +1012,6 @@ INSERT INTO app_tags_search(app_tags_search) VALUES('rebuild');`); err != nil {
 		}
 	}
 	revoke := "DELETE FROM app_sessions WHERE account_id=NEW.id AND (NEW.status<>'active' OR kind IN ('invite','register')); DELETE FROM app_shares WHERE owner_id=NEW.id AND (NEW.status<>'active' OR COALESCE(NEW.role,'')<>'publisher')"
-	if err := installTrigger(tx, driver, "settle_review", "__gql2sql_ai_runs", "AFTER", "UPDATE", "OLD.state IN ('asking','held') AND NEW.state<>OLD.state", "UPDATE app_notifications SET state='read' WHERE review_run=OLD.id AND state='unread'"); err != nil {
-		return err
-	}
 	if err := installTrigger(tx, driver, "queue_notification", "app_notifications", "AFTER", "INSERT", "", queueNotification); err != nil {
 		return err
 	}

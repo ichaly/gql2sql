@@ -7,7 +7,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/textfilter"
+	"gitee.com/ichaly/gql2sql/examples/textfilter"
 	gql "github.com/gql-go/graphql"
 )
 

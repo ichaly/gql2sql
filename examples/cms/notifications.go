@@ -14,7 +14,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/outbox"
+	"gitee.com/ichaly/gql2sql/examples/outbox"
 	gql "github.com/gql-go/graphql"
 )
 

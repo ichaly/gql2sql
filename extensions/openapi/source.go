@@ -3,6 +3,7 @@ package openapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -82,10 +83,10 @@ func (my Source) Register(schema *engine.Schema) error {
 	if err = doc.Validate(context.Background()); err != nil {
 		return err
 	}
-	if my.Timeout == 0 {
-		my.Timeout = 10 * time.Second
+	client := &http.Client{
+		Timeout: cmp.Or(my.Timeout, 10*time.Second), Transport: my.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	client := &http.Client{Timeout: my.Timeout, Transport: my.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var cache *lru.Cache[[sha256.Size]byte, any]
 	if my.Revision != nil && len(my.Queries) > 0 {
 		cache, err = lru.New[[sha256.Size]byte, any](128)
@@ -102,7 +103,7 @@ func (my Source) Register(schema *engine.Schema) error {
 			if op.OperationID == "" {
 				continue
 			}
-			call := operation{id: op.OperationID, endpoint: prefix + path, client: client, authorize: my.Authorize}
+			call := operation{id: op.OperationID, endpoint: prefix + path, method: method, client: client, authorize: my.Authorize}
 			switch method {
 			case http.MethodGet:
 				q, ok := pending[op.OperationID]
@@ -112,6 +113,7 @@ func (my Source) Register(schema *engine.Schema) error {
 				if op.RequestBody != nil {
 					return fmt.Errorf("%s: expected a GET without body", op.OperationID)
 				}
+				call.status = http.StatusOK
 				call.query, call.revision, call.cache = q, my.Revision, cache
 				if q.Bind != nil {
 					if q.Join != nil || my.Revision != nil {
@@ -126,7 +128,7 @@ func (my Source) Register(schema *engine.Schema) error {
 					continue
 				}
 				call.query.Name = name
-				call.write = &mutation{method: method, complete: my.OnComplete}
+				call.write = &mutation{complete: my.OnComplete}
 				delete(writes, op.OperationID)
 			default:
 				continue
@@ -161,19 +163,20 @@ func (my *operation) lookup(ctx context.Context, args map[string]any) (any, erro
 }
 
 type operation struct {
-	id, endpoint, media string
-	write               *mutation
-	client              *http.Client
-	authorize           func(context.Context, string, map[string]any) (http.Header, error)
-	revision            func(context.Context, string, map[string]any) (string, string)
-	cache               *lru.Cache[[sha256.Size]byte, any]
-	query               Query
-	params              map[string]*openapi3.Parameter
-	response            *openapi3.Schema
-	columns             map[string]column
-	counts              map[string]column
-	details             []string
-	cursors             engine.CursorFactory
+	id, endpoint, method, media string
+	status                      int
+	write                       *mutation
+	client                      *http.Client
+	authorize                   func(context.Context, string, map[string]any) (http.Header, error)
+	revision                    func(context.Context, string, map[string]any) (string, string)
+	cache                       *lru.Cache[[sha256.Size]byte, any]
+	query                       Query
+	params                      map[string]*openapi3.Parameter
+	response                    *openapi3.Schema
+	columns                     map[string]column
+	counts                      map[string]column
+	details                     []string
+	cursors                     engine.CursorFactory
 }
 
 func scalar(s *openapi3.Schema) *gql.Scalar {
@@ -190,78 +193,85 @@ func scalar(s *openapi3.Schema) *gql.Scalar {
 	return nil
 }
 
-func responseType(output gql.Output, shape *openapi3.Schema) gql.Output {
-	if shape.Nullable {
-		return output
+func required(typ gql.Type, nonNull bool) gql.Type {
+	if nonNull {
+		return gql.NewNonNull(typ)
 	}
-	return gql.NewNonNull(output)
+	return typ
 }
 
-// Build nested selections once. Only direct scalar properties can be used
-// for local comparisons, sorting and cursor values.
-func responseFields(shape *openapi3.Schema, prefix string, columns map[string]column, ancestors []*openapi3.Schema) (gql.Fields, error) {
-	fields := gql.Fields{}
-	if typ := scalar(shape); typ != nil {
-		columns["value"] = column{"", typ}
-		fields["value"] = &gql.Field{Type: responseType(typ, shape), Resolve: func(p gql.ResolveParams) (any, error) { return p.Source, nil }}
-		return fields, nil
+// The root always exposes a selection, including { value } for scalar responses.
+// Only direct scalar properties participate in filters, ordering and cursors.
+func responseType(s *openapi3.Schema, name, key string, fields gql.Fields, columns map[string]column, parents []*openapi3.Schema) (gql.Output, error) {
+	list := s.Type.Is("array")
+	if list {
+		if s.Items == nil {
+			return nil, fmt.Errorf("missing items for %s", name)
+		}
+		s = s.Items.Value
 	}
-	if !shape.Type.Is("object") || slices.Contains(ancestors, shape) {
-		return nil, fmt.Errorf("unsupported or recursive response object %s", prefix)
-	}
-	ancestors = append(ancestors, shape)
-	for key, ref := range shape.Properties {
-		s := ref.Value
-		if s.WriteOnly {
-			continue
-		}
-		name := strcase.ToCamel(key)
-		if fields[name] != nil {
-			return nil, fmt.Errorf("ambiguous response field %s", key)
-		}
-		list := s.Type.Is("array")
-		if list {
-			if s.Items == nil {
-				return nil, fmt.Errorf("missing items for %s", key)
+	var out gql.Output
+	if typ := scalar(s); typ != nil {
+		out = typ
+		if fields != nil {
+			fields["value"] = &gql.Field{Type: required(typ, !s.Nullable), Resolve: func(p gql.ResolveParams) (any, error) { return p.Source, nil }}
+			if columns != nil {
+				columns["value"] = column{"", typ}
 			}
-			s = s.Items.Value
 		}
-		var output gql.Output
-		if typ := scalar(s); typ != nil {
-			output = typ
-			if !list && columns != nil {
-				columns[name] = column{key, typ}
+	} else {
+		if key != "" {
+			name += strcase.ToPascal(key)
+		}
+		if !s.Type.Is("object") || slices.Contains(parents, s) {
+			return nil, fmt.Errorf("unsupported or recursive response object %s", name)
+		}
+		parents = append(parents, s)
+		if fields == nil {
+			fields = gql.Fields{}
+		}
+		for key, ref := range s.Properties {
+			child := ref.Value
+			if child.WriteOnly {
+				continue
 			}
-		} else {
-			child := prefix + strcase.ToPascal(key)
-			nested, err := responseFields(s, child, nil, ancestors)
+			field := strcase.ToCamel(key)
+			if fields[field] != nil {
+				return nil, fmt.Errorf("ambiguous response field %s", key)
+			}
+			typ, err := responseType(child, name, key, nil, nil, parents)
 			if err != nil {
 				return nil, err
 			}
-			output = gql.NewObject(gql.ObjectConfig{Name: child, Fields: nested})
-		}
-		if list {
-			output = gql.NewList(responseType(output, s))
-		}
-		if slices.Contains(shape.Required, key) {
-			output = responseType(output, ref.Value)
-		}
-		fields[name] = &gql.Field{Type: output, Description: ref.Value.Description, Resolve: func(p gql.ResolveParams) (any, error) {
-			if row, ok := p.Source.(*cursorRow); ok {
-				return row.data[key], nil
+			if scalar, ok := typ.(*gql.Scalar); ok && columns != nil {
+				columns[field] = column{key, scalar}
 			}
-			return p.Source.(map[string]any)[key], nil
-		}}
+			fields[field] = &gql.Field{Type: required(typ, !child.Nullable && slices.Contains(s.Required, key)), Description: child.Description, Resolve: func(p gql.ResolveParams) (any, error) {
+				if row, ok := p.Source.(*cursorRow); ok {
+					return row.data[key], nil
+				}
+				return p.Source.(map[string]any)[key], nil
+			}}
+		}
+		if len(fields) == 0 {
+			return nil, fmt.Errorf("no readable properties on %s", name)
+		}
 	}
-	if len(fields) == 0 {
-		return nil, fmt.Errorf("no readable properties on %s", prefix)
+	if fields != nil {
+		out = gql.NewObject(gql.ObjectConfig{Name: name, Fields: fields})
 	}
-	return fields, nil
+	if list {
+		out = gql.NewList(required(out, !s.Nullable))
+	}
+	return out, nil
 }
 
 // Match the declared representation and the response header the same way.
 // GraphQL strings are UTF-8. No transcoding is performed.
 func responseMedia(raw string) string {
+	if raw == "application/json" {
+		return raw
+	}
 	media, params, err := mime.ParseMediaType(raw)
 	if err != nil {
 		return ""
@@ -295,11 +305,7 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 				return fmt.Errorf("unsupported parameter %s", p.Name)
 			}
 			my.params[name] = p
-			var typ gql.Input = scalar(p.Schema.Value)
-			if p.Required {
-				typ = gql.NewNonNull(typ)
-			}
-			field.Args[name] = &gql.ArgumentConfig{Description: p.Description, Type: typ}
+			field.Args[name] = &gql.ArgumentConfig{Description: p.Description, Type: required(scalar(p.Schema.Value), p.Required)}
 		}
 	}
 	if my.write != nil {
@@ -311,6 +317,7 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 		if p == nil || p.In != "query" || my.query.Join != nil || value == nil || p.Schema.Value.VisitJSON(value) != nil {
 			return fmt.Errorf("invalid fixed query parameter %q", name)
 		}
+		delete(field.Args, name)
 	}
 	response := op.Responses.Status(http.StatusOK)
 	if response == nil {
@@ -349,23 +356,19 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 		shape = prop.Value
 	}
 	list := shape.Type.Is("array")
-	if list {
-		if shape.Items == nil {
-			return errors.New("missing array item schema")
-		}
-		shape = shape.Items.Value
-	}
-	name := "Api" + strcase.ToPascal(my.query.Name)
+	name := "Api"
 	var parent *engine.Table
 	if join := my.query.Join; join != nil {
 		parent = schema.Table(join.Table)
 		if parent == nil {
 			return fmt.Errorf("unknown parent table %q", join.Table)
 		}
-		name = "Api" + parent.TypeName() + strcase.ToPascal(my.query.Name)
+		name += parent.TypeName()
 	}
+	name += strcase.ToPascal(my.query.Name)
 	my.columns = map[string]column{}
-	fields, err := responseFields(shape, name, my.columns, nil)
+	fields := gql.Fields{}
+	out, err := responseType(shape, name, "", fields, my.columns, nil)
 	if err != nil {
 		return err
 	}
@@ -407,33 +410,27 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 			fields[key] = &gql.Field{Type: gql.NewNonNull(gql.String), Description: "统计当前远端响应中过滤后的行数或非空值数量。"}
 		}
 	}
-	field.Type = gql.NewObject(gql.ObjectConfig{Name: name, Fields: fields})
-	if list {
-		field.Type = gql.NewList(responseType(field.Type, shape))
-	}
+	field.Type = out
 	if parent != nil {
 		return my.join(parent, name, field, list)
 	}
 	if list {
 		my.listArgs(name, field.Args, true)
 	}
-	for name := range my.query.Fixed {
-		delete(field.Args, name)
+	if my.cursors == nil {
+		return schema.Query(my.query.Name, field, my.resolve)
 	}
-	if my.cursors != nil {
-		return schema.CursorQuery(my.query.Name, field, func(p gql.ResolveParams, r engine.Runner) (engine.CursorPage, error) {
-			value, err := my.resolve(p, r)
-			if err != nil {
-				return engine.CursorPage{}, err
-			}
-			page := engine.CursorPage{Rows: value.([]any)}
-			if p.Args["follow"] == true && len(page.Rows) > 0 {
-				page.Cursor, err = page.Rows[len(page.Rows)-1].(*cursorRow).token()
-			}
-			return page, err
-		})
-	}
-	return schema.Query(my.query.Name, field, my.resolve)
+	return schema.CursorQuery(my.query.Name, field, func(p gql.ResolveParams, r engine.Runner) (engine.CursorPage, error) {
+		value, err := my.resolve(p, r)
+		if err != nil {
+			return engine.CursorPage{}, err
+		}
+		page := engine.CursorPage{Rows: value.([]any)}
+		if p.Args["follow"] == true && len(page.Rows) > 0 {
+			page.Cursor, err = page.Rows[len(page.Rows)-1].(*cursorRow).token()
+		}
+		return page, err
+	})
 }
 
 func (my *operation) resolve(p gql.ResolveParams, _ engine.Runner) (any, error) {
@@ -502,25 +499,19 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 			query.Set(param.Name, s)
 		}
 	}
-	method := http.MethodGet
-	var payload []byte
+	payload, err := my.write.payload(args)
+	if err != nil {
+		return nil, err
+	}
 	var body io.Reader
-	var err error
-	if w := my.write; w != nil {
-		method = w.method
-		payload, err = w.payload(args)
-		if err != nil {
-			return nil, err
-		}
-		if payload != nil {
-			body = bytes.NewReader(payload)
-		}
+	if payload != nil {
+		body = bytes.NewReader(payload)
 	}
 	headers, err := my.authorize(ctx, my.id, args)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	req, err := http.NewRequestWithContext(ctx, my.method, endpoint, body)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +527,7 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 		if payload != nil {
 			req.Header.Set("Content-Type", w.media)
 		}
-		event = Completion{OperationID: my.id, RequestID: rand.Text(), Method: method, RequestBytes: len(payload)}
+		event = Completion{OperationID: my.id, RequestID: rand.Text(), Method: my.method, RequestBytes: len(payload)}
 		req.Header.Set("X-Request-ID", event.RequestID)
 		if w.complete != nil {
 			event.RequestSHA256 = sha256.Sum256(payload)
@@ -558,19 +549,12 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 		return nil, err
 	}
 	defer resp.Body.Close()
-	status := http.StatusOK
-	if my.write != nil {
-		status = my.write.status
-		event.StatusCode = resp.StatusCode
-	}
-	if resp.StatusCode != status {
+	event.StatusCode = resp.StatusCode
+	if resp.StatusCode != my.status || my.status != http.StatusNoContent && responseMedia(resp.Header.Get("Content-Type")) != my.media {
 		return nil, fmt.Errorf("unexpected upstream response %d", resp.StatusCode)
 	}
-	if status == http.StatusNoContent {
+	if my.status == http.StatusNoContent {
 		return event.result(nil), nil
-	}
-	if responseMedia(resp.Header.Get("Content-Type")) != my.media {
-		return nil, fmt.Errorf("unexpected upstream response %d", resp.StatusCode)
 	}
 	const limit = 4 << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))

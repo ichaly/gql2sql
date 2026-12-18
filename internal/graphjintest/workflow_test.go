@@ -20,7 +20,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/watch"
+	"gitee.com/ichaly/gql2sql/examples/watch"
 	js "github.com/buke/quickjs-go"
 	gql "github.com/gql-go/graphql"
 )

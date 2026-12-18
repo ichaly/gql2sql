@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"gitee.com/ichaly/gql2sql/extensions/watch"
+	"gitee.com/ichaly/gql2sql/examples/watch"
 )
 
 func TestSupervise(t *testing.T) {

@@ -2,59 +2,61 @@
 
 ## 可选扩展
 
+`extensions/` 只包含两个独立 Go 模块。[结构迁移](#结构迁移)通过 `Config.Management` 接入已审核的 Atlas 版本，[OpenAPI](#openapi-查询)通过 `Config.Extensions` 接入指定的 HTTP 操作。两者均可单独使用。
+
+## 在宿主中注册示例
+
+下文的集合、文件、健康检查、任务、通知和观察示例都在 `examples/`。它们使用引擎公开接口，表结构、身份和业务规则由宿主提供。
+
 默认 schema 只包含宿主配置的表和操作。扩展按 `Config.Extensions` 顺序在建模完成后注册，构建失败会返回错误。每个引擎实例有独立的注册结果。下面的示例只注册集合元数据。
 
 ```go
 import (
     engine "gitee.com/ichaly/gql2sql"
-    "gitee.com/ichaly/gql2sql/extensions/cms"
+    "gitee.com/ichaly/gql2sql/examples/cmsmeta"
 )
 
 func enableCollections(cfg *engine.Config) {
-    collections := map[string]cms.Collection{
+    collections := map[string]cmsmeta.Collection{
         "products": {Display: "name", Zh: "商品", En: "Products"},
     }
-    cfg.Extensions = append(cfg.Extensions, cms.Register(collections, nil))
+    cfg.Extensions = append(cfg.Extensions, cmsmeta.Register(collections, nil))
 }
 ```
 
-- `extensions/cms` 根据编译后的字段、关系和权限生成展示元数据。宿主提供标签、控件、状态和默认视图。文章发布、审核角色及后续流程在[示例宿主](../examples/cms/main.go)中定义。
-- `cms.fields.searchKind` 是可空枚举，按字段类型和当前调用者的读取、筛选权限生成。扩展从 `FieldInfo.StorageType` 读取目录类型，区分同为 ID 或 String 的不同存储类型。文件内容、缩略图、文件版本、密码控件、外部存储和数组不参与快速搜索。`cms.Label{NoSearch: true}` 仅关闭快速搜索提示，显式筛选仍由引擎授权。见[独立测试](../cms_test.go)。
-- `cms.Collection{Singleton: true}` 用于租户单例。表需要独立可读主键，配置租户列并为租户列单独建立唯一约束。资源需要 `list`，按需开放 `get`、`create` 和 `update`。允许首次保存时，主键须能自动生成。构建时 `Schema.RequireTenantKeys` 批量核对唯一键，普通复合唯一键不足以保证单例。禁止标准删除和自定义删除动作。无法读取主键的身份看不到单例入口。空列表且有新增权限时才打开空白表单。单例提示随 `cms { name singleton }` 提供，读写仍执行当前身份策略。见[单例验证](spec/21-cms.md#租户单例)。
-- `cms.Collection.Actions` 显式列出该集合的业务突变。选取 `cms.actions` 时使用各动作声明的参数名检查当前身份，只返回允许的名称。执行时会按实际输入再次授权。
-- 未开放标准删除的集合可以用 `cms.Collection.DeleteAction` 指定宿主批量动作。构建时 `Schema.ActionSignature` 核对资源归属和签名 `(ids: [ID!]!): Boolean!`。只有允许读取且通过动作授权时，`cms` 才返回动作名和 `canDelete: true`。只读实例忽略该配置。执行时仍要授权并在宿主事务内验证每个主键。见[独立测试](../cms_test.go)与[示例](../examples/cms/policies.go)。
-- `extensions/files` 处理[按版本读取](operations.md#按版本分段读取文件)的分段协议与编码。对象存储由宿主接入，可单独使用这个扩展。
+- `examples/cmsmeta` 根据编译后的字段、关系和权限生成展示元数据。宿主提供标签、控件、状态和默认视图。文章发布、审核角色及后续流程在[示例宿主](../examples/cms/main.go)中定义。
+- `cms.fields.searchKind` 是可空枚举，按字段类型和当前调用者的读取、筛选权限生成。扩展从 `FieldInfo.StorageType` 读取目录类型，区分同为 ID 或 String 的不同存储类型。文件内容、缩略图、文件版本、密码控件、外部存储和数组不参与快速搜索。`cmsmeta.Label{NoSearch: true}` 仅关闭快速搜索提示，显式筛选仍由引擎授权。见[独立测试](../cms_test.go)。
+- `cmsmeta.Collection{Singleton: true}` 用于租户单例。表需要独立可读主键，配置租户列并为租户列单独建立唯一约束。资源需要 `list`，按需开放 `get`、`create` 和 `update`。允许首次保存时，主键须能自动生成。构建时 `Schema.RequireTenantKeys` 批量核对唯一键，普通复合唯一键不足以保证单例。禁止标准删除和自定义删除动作。无法读取主键的身份看不到单例入口。空列表且有新增权限时才打开空白表单。单例提示随 `cms { name singleton }` 提供，读写仍执行当前身份策略。见[单例验证](spec/21-cms.md#租户单例)。
+- `cmsmeta.Collection.Actions` 显式列出该集合的业务突变。选取 `cms.actions` 时使用各动作声明的参数名检查当前身份，只返回允许的名称。执行时会按实际输入再次授权。
+- 未开放标准删除的集合可以用 `cmsmeta.Collection.DeleteAction` 指定宿主批量动作。构建时 `Schema.ActionSignature` 核对资源归属和签名 `(ids: [ID!]!): Boolean!`。只有允许读取且通过动作授权时，`cms` 才返回动作名和 `canDelete: true`。只读实例忽略该配置。执行时仍要授权并在宿主事务内验证每个主键。见[独立测试](../cms_test.go)与[示例](../examples/cms/policies.go)。
+- `examples/files` 处理[按版本读取](operations.md#按版本分段读取文件)的分段协议与编码。对象存储由宿主接入，可单独使用这个示例包。
 - 自定义扩展通过 `Schema.Table` 取得已编译表。静态字段信息不能证明当前用户有权读取。通过 `Readable` 检查依赖，通过 `Allowed` 检查具体操作。注册 `Schema.Query` 的宿主负责各数据源授权，使用回调传入的 Runner。调用 `Table.Lookup` 时投影必须是宿主提供的可信 SQL，声明所有读取列，用户值一律绑定参数。引擎检查字段、分区和行范围。
 - `Schema.CompareAndSwap` 在一次更新中匹配主键、旧值、主键与状态列的读取范围和动作授权条件。目标文本列不得开放通用写入。成功更新一行才运行事务回调。见[独立任务领取用例](../extension_test.go)。
 
 ## 有限任务与事件回放
 
-[extensions/runs](../extensions/runs/store.go) 用数据库唯一约束保证同一账号、同一任务组只保留一个活跃任务。适用于需要顺序回放的有限任务。普通追加表仍用表订阅。宿主负责账号与租户校验，任务表和事件表不向业务用户开放 CRUD。表定义见[示例](../examples/cms/ai.go)。账号和任务组使用规范化的稳定标识，不能用客户端提交的账号替代当前身份。
+[examples/runs](../examples/runs/store.go) 用数据库唯一约束保证同一账号、同一任务组只保留一个活跃任务。适用于需要顺序回放的有限任务。普通追加表仍用表订阅。宿主负责账号与租户校验，任务表和事件表不向业务用户开放 CRUD。表定义见[审批测试](../examples/cms/approval_test.go)。账号和任务组使用规范化的稳定标识，不能用客户端提交的账号替代当前身份。
 
 1. 构建时调用 `store := runs.New(db, dialect, runsTable, eventsTable)`，追加 `store.Events("taskEvents", owner)` 到 Config.Extensions。owner 在每轮读取时重新鉴权。跨实例续读需配置相同的专用 CursorKey。
 2. 在已授权的独立操作中调用 `store.Start(ctx, ownerID, group, publicLabel, ttl)`。任务编号由服务器生成，首个 run 事件只保存公开标签。宿主在租约到期前调用 `store.Work(ctx, id, ttl, work)`，执行上下文应有截止时间。工作函数响应取消，用 emit 依次提交 action 事件，结束前停止发送。
 3. `store.Cancel(ctx, ownerID, id)` 直接取消排队任务，执行中的任务进入停止中。工作实例每隔租期的三分之一续约，间隔最长一秒。工作函数退出后提交终态并释放任务组。回收器定期调用 `store.Sweep(ctx)`，每次最多处理 200 个到期任务。普通失联任务记为失败，已请求停止的记为取消。仅[审批后的无副作用生成](#批准后的对话)允许一次失联恢复。外部系统自己的写入仍需独立保证幂等。
 4. 查询和订阅的事件行均不可空，默认示例的返回类型为 `[TaskEventsItem!]`。根字段可空，便于单独报告读取错误。事件按修订号递增。result 携带最终结果，failed 和 cancelled 不保存错误正文。action 可含部分输出，宿主需决定哪些内容允许保留。单页一次查询同时获得任务状态与事件。已结束的末页交付后自动关闭，末尾重连先返回空列表再关闭。
 
-[Store.Threads](../extensions/runs/threads.go) 给任务增加按所有者隔离的有序轮次。注册服务时构建一次并复用，避免每次生成都重建查询。宿主指定表和每人上限。对话表在 (owner_ref, slot) 上建立名为 `<表名>_slot` 的唯一约束。任务表为 (thread_id, turn_no) 建立唯一约束，删除从对话级联到任务和事件。Start 在同一事务占位或递增轮次、预约任务、写首条事件。Delete 先锁定同一行，忙碌时回滚。Messages 先取最近的若干轮，再按任务和版本读取首尾事件。limit 为 1 至 200，before 为 0 时从最新开始，正数为排他上界。completed 为真时只取成功问答。
+[Store.Threads](../examples/runs/threads.go) 给任务增加按所有者隔离的有序轮次。注册服务时构建一次并复用，避免每次生成都重建查询。宿主指定表和每人上限。对话表在 (owner_ref, slot) 上建立名为 `<表名>_slot` 的唯一约束。任务表为 (thread_id, turn_no) 建立唯一约束，删除从对话级联到任务和事件。Start 在同一事务占位或递增轮次、预约任务、写首条事件。Delete 先锁定同一行，忙碌时回滚。Messages 先取最近的若干轮，再按任务和版本读取首尾事件。limit 为 1 至 200，before 为 0 时从最新开始，正数为排他上界。completed 为真时只取成功问答。
 
-[extensions/ai](../extensions/ai/object.go) 是可选的独立 Go 模块。设置 OutputSchema 时，`Request.Prepare(nil)` 在预约任务之前编译 Draft 7 对象结构，禁止从文件或网络加载外部引用。根对象与 properties、items、组合分支和定义中的对象统一设置 `additionalProperties: false`，覆盖显式 true。模型请求和最终校验使用相同结构。Run 通过 OpenAI 兼容的 Chat Completions 读取 SSE，用 go-sse 解析，首个非空增量立即提交，后续按 1 KiB 或收到新片段时已过 100 ms 合并。单个提示、结构和输出各限 60 KiB，响应流最多读取 8 MiB。结构化输出仅在正常结束且通过 jsonschema 校验后才成为 result。普通对话不设 OutputSchema，调用 `Request.Prepare(history)` 传入服务端已完成的问答对，两种任务共用流解析与终态检查。配置和调用见[工作台生成示例](cms.md#ai-填写)。
+### 记录引用
 
-### 单轮上下文
-
-[ai.Request.Context](../extensions/ai/object.go) 在每次调用提供商之前执行，包括工具返回后的续问。返回值和 prompt 一起编码为当前用户消息，合计最多 60 KiB。回调失败则停止生成。宿主负责重验权限并决定历史中保留哪些内容。
-
-[叠加记录引用](../extensions/cms/references.go)时，用 `cms.Sources{"products": {"name", "stock"}}` 指定可共享的集合与标量字段。集合需有名为 id 的 ID 主键，保留 prompt 作为提示附件名。用同一份 sources 的 `Input("Ai")` 生成参数类型，`Bind(api, runner, input)` 将已校验参数编译为读取回调。把当前授权上下文传给回调，复用 ExecuteOn 的行和字段策略。按集合与字段组合批量查询，重复引用保留原顺序。任一记录不可读则整体失败。详见[示例](cms.md#附上上下文)。
+[叠加记录引用](../examples/cmsmeta/references.go)时，用 `cmsmeta.Sources{"products": {"name", "stock"}}` 指定可共享的集合与标量字段。集合需有名为 id 的 ID 主键，保留 prompt 作为提示附件名。用同一份 sources 的 `Input("Task")` 生成参数类型，`Bind(api, runner, input)` 将已校验参数编译为读取回调。把当前授权上下文传给回调，复用 ExecuteOn 的行和字段策略。按集合与字段组合批量查询，重复引用保留原顺序。任一记录不可读则整体失败。详见[引用测试](../references_test.go)。
 
 ### 批量核对主键和版本
 
 [Table.Lookup](../extension.go) 在扩展注册时绑定表、需要授权的列、匹配列和可信 SQL 投影。投影中的参数排在最前。运行时传入当前上下文、Runner 和 1 至 200 个非空 `LookupKey{ID, Value}`。每个主键只匹配自己对应的值。与普通筛选器共用组合键谓词，同一版本合并为一次等值过滤和主键集合。单个键沿用两个等值条件。
 
-每次调用重新核对 get、分区、字段、租户及行条件，只返回当前可见行。结果不保证顺序，重复键不会产生重复行。要求全部可见的宿主应先拒绝重复键，再按主键核对版本和结果数量，最后使用原顺序。示例见[文件版本复核](../examples/cms/ai_file.go)和[分段读取](../extensions/files/chunks.go)。
+每次调用重新核对 get、分区、字段、租户及行条件，只返回当前可见行。结果不保证顺序，重复键不会产生重复行。要求全部可见的宿主应先拒绝重复键，再按主键核对版本和结果数量，最后使用原顺序。示例见[键值对照](../extension_test.go)和[分段读取](../examples/files/chunks.go)。
 
 ### 有序任务审批
 
-[Store.Ask](../extensions/runs/approval.go) 在 Work 回调中使用工作上下文。它提交一条 asking 事件并等待决定。期间继续续租，等待时不持有数据库连接。首次等待 100 ms，之后逐次翻倍，最长间隔 1 秒。宿主通过 `store.Review("reviewAiTool", "aiPendingTools", "aiEvents", owner)` 将决定绑定到同一事件源和授权函数。第二个参数注册待办查询。按 runId 升序列出本人尚未过期的当前问题，用上一页最后一个 runId 作为 after。每页重新读取，空页为 []。提交决定只接受该账号和任务当前待审事件的游标。批准或拒绝各提交一条 approved 或 denied 事件，订阅继续至 result、failed 或 cancelled。
+[Store.Ask](../examples/runs/approval.go) 在 Work 回调中使用工作上下文。它提交一条 asking 事件并等待决定。期间继续续租，等待时不持有数据库连接。首次等待 100 ms，之后逐次翻倍，最长间隔 1 秒。宿主通过 `store.Review("reviewTask", "pendingTasks", "taskEvents", owner)` 将决定绑定到同一事件源和授权函数。第二个参数注册待办查询。按 runId 升序列出本人尚未过期的当前问题，用上一页最后一个 runId 作为 after。每页重新读取，空页为 []。提交决定只接受该账号和任务当前待审事件的游标。批准或拒绝各提交一条 approved 或 denied 事件，订阅继续至 result、failed 或 cancelled。
 
 工作实例确认租约有效且决定没有被取消后恢复运行。授权和外部操作的幂等性仍由宿主保证。失联后不会重试已批准的外部动作。决定和参数会进入事件表，请先限定允许持久化的内容。
 
@@ -68,7 +70,7 @@ func enableCollections(cfg *engine.Config) {
 
 ### 可恢复的事务审批
 
-一次批准只执行一个预先指定的本库事务时，使用 [Store.Propose](../extensions/runs/approval.go)。任务与两条事件同时提交，等待期间不占用连接，无需存活的工作进程。普通模型对话中途的 Ask 仍由当前工作进程继续处理。
+一次批准只执行一个预先指定的本库事务时，使用 [Store.Propose](../examples/runs/approval.go)。任务与两条事件同时提交，等待期间不占用连接，无需存活的工作进程。执行中的 Ask 仍由当前工作进程继续处理。
 
 1. 宿主调用 `store.Propose(ctx, owner, slot, label, preview, ttl, bind)`。label 和 preview 对任务所有者可见，不能包含凭证。使用稳定的操作版本和参数，明确校验批准后要执行的内容。ttl 从提交申请时开始，需覆盖等待和执行。
 2. 继续通过同一个 Review 注册的查询、决定突变和 Events 查看结果。拒绝后仍需由后台收尾，事件为 denied 和空正文的 result，不会调用业务回调。
@@ -80,21 +82,21 @@ func enableCollections(cfg *engine.Config) {
 
 ### 按变更行数送审
 
-[Store.Submit](../extensions/runs/rule.go) 供宿主绑定单个可回滚的固定操作。Rule 由服务端指定资源、操作、行数上限、Write 和可选 Notify。禁止把模型或客户端传来的文档、行数或表名直接交给规则。Write 通过 ExecuteOn 在给定事务重新授权，返回每个受影响目标的一条公开记录，应包含主键和校验变更所需的值。只适用于能完整返回全部目标的单表操作。隐藏行、嵌套写入、外部副作用和截断结果不能用返回列表长度计量。
+[Store.Submit](../examples/runs/rule.go) 供宿主绑定单个可回滚的固定操作。Rule 由服务端指定资源、操作、行数上限、Write 和可选 Notify。禁止把客户端传来的文档、行数或表名直接交给规则。Write 通过 ExecuteOn 在给定事务重新授权，返回每个受影响目标的一条公开记录，应包含主键和校验变更所需的值。只适用于能完整返回全部目标的单表操作。隐藏行、嵌套写入、外部副作用和截断结果不能用返回列表长度计量。
 
 - 正上限内提交写入、任务和两条审计事件。Notify 只在此路径调用，使用同一事务写站内通知或发件箱。Change 包含 Action、Resource、Rows 和 DecidedBy，展示层据此生成文案。通知失败时全部回滚。
 - 超限或上限为零时回滚试写，以同一份预览调用 Propose。零行、负上限和执行错误都不送审。后续批准时由宿主核对所有者、操作版本和完整预览，结果漂移必须返回错误并回滚。参考[三库测试](../rule_test.go)与[库存示例](../examples/cms/stock_rule_test.go)。
 
 ### 批准后的对话
 
-需要回到原对话的操作用 [threads.Propose(ctx, owner, threadID, label, preview, ttl, bind)](../extensions/runs/follow.go) 送审。送审时检查所有者并占用空闲对话。待审列表可选取 `threadId`，独立任务该字段为空。审批期间不能删除或开始另一轮对话。审批本身不计入聊天轮次。
+需要回到原对话的操作用 [threads.Propose(ctx, owner, threadID, label, preview, ttl, bind)](../examples/runs/follow.go) 送审。送审时检查所有者并占用空闲对话。待审列表可选取 `threadId`，独立任务该字段为空。审批期间不能删除或开始另一轮对话。审批本身不计入聊天轮次。
 
 执行时调用 `threads.Continue(ctx, runID, ttl, check, apply)`，只传决定的任务编号，无需另存对话映射。来源检查和业务回调与 Apply 相同。批准后在同一事务提交业务写入、释放审批占用，并把非空摘要作为原对话下一轮的首条消息。任一步失败都可回滚。处理拒绝、取消或回收到期申请时释放占用，不生成新回合。独立审批仍由 Store.Apply 处理。两类任务混用执行入口会在业务回调前失败。
 
 1. 后台用 Followups 按任务编号分页领取前的候选项，页长 1 到 200。每轮扫描结束后从空边界重查。恢复时从数据库读取，不依赖上个进程内存。任务编号是原编号加 `follow-` 前缀，表字段须至少容纳 33 个字符。
-2. 用 Follow 竞争领取。生成回调收到原申请、所有者、对话编号、已执行摘要和可选观察来源。每次调用重新授权。生成期间不持有事务，不提供直接写工具。模型请求失败沿用任务失败和过期清理语义。
-3. 回答与站内通知在同一事务提交。取消不会投递。提交失败时仍在租约内且处于运行状态的任务可重新排队，生成回调可能重复执行。业务写入不会重做。外部邮件应由事务发件箱处理。模型请求可能重复，生成回调不能执行写入、发邮件或调用有副作用的工具。
-4. 首次领取后进程失联，Sweep 在租约到期后把同一回合重新排队，追加正文为空的 `retry` 事件。宿主在一分钟内通过 Followups 扫描并用 Follow 领取，领取后按传入的 ttl 续租。工作实例每次都要重新授权。旧实例不能再续租、发布结果或重置新实例的任务。无人接手或再次失联时回收为 failed。已请求停止的任务只会取消。普通模型错误沿用原来的失败处理。
+2. 用 Follow 竞争领取。生成回调收到原申请、所有者、对话编号、已执行摘要和可选观察来源。每次调用重新授权。生成期间不持有事务，不提供直接写工具。回调失败沿用任务失败和过期清理语义。
+3. 回答与站内通知在同一事务提交。取消不会投递。提交失败时仍在租约内且处于运行状态的任务可重新排队，生成回调可能重复执行。业务写入不会重做。外部邮件应由事务发件箱处理。生成回调不能执行写入、发邮件或调用有副作用的工具。
+4. 首次领取后进程失联，Sweep 在租约到期后把同一回合重新排队，追加正文为空的 `retry` 事件。宿主在一分钟内通过 Followups 扫描并用 Follow 领取，领取后按传入的 ttl 续租。工作实例每次都要重新授权。旧实例不能再续租、发布结果或重置新实例的任务。无人接手或再次失联时回收为 failed。已请求停止的任务只会取消。普通回调错误沿用原来的失败处理。
 
 ### 审批来源
 
@@ -106,30 +108,13 @@ id, err := store.Propose(ctx, item.Owner, slot, label, preview, ttl, item.BindOr
 err = store.Apply(ctx, id, box.CheckOrigin(resolve), apply)
 ```
 
-[BindOrigin](../extensions/watch/origin.go) 使用传入事务，一起记录申请、来源和事件投递回执。delivered 表示事件已移交给审批队列。业务是否写入由任务终态表示。回执只保存任务编号和观察版本摘要。待办可选取 `origin { kind id eventId revision }`。普通申请此字段为空，观察任务的 kind 为 watch，id 是规则编号，revision 是事件修订号。
+[BindOrigin](../examples/watch/origin.go) 使用传入事务，一起记录申请、来源和事件投递回执。delivered 表示事件已移交给审批队列。业务是否写入由任务终态表示。回执只保存任务编号和观察版本摘要。待办可选取 `origin { kind id eventId revision }`。普通申请此字段为空，观察任务的 kind 为 watch，id 是规则编号，revision 是事件修订号。
 
 批准后必须在同一事务中复核来源。CheckOrigin 锁定规则及事件，核对任务编号、所有者、动作和流程批准、版本、有效期及最新动作摘要。来源丢失、已暂停或版本变化时阻止写入。清理历史前请考虑审批期限。永久失效的申请可由宿主取消。业务回调还要检查当前写权限和预计影响范围。
 
-### 模型附件
-
-[ai.Files](../extensions/ai/files.go) 对已获准传出的字节执行上传。宿主在调用前核实类型、文件读取权限和外发范围。提供商为 openai、anthropic 或 google，密钥由服务端配置。原件限 50 MiB，上传含初始化共用两分钟期限，取消随调用上下文传播。前两者使用 multipart，Google 使用同源分步上传。禁止重定向。返回的 FileRef 只在提供商账号内有效，宿主应隔离账号、资源与模型，避免直接接纳客户端提供的远端 ID。
-
-```go
-files := ai.Files{Provider: "openai", Key: key}
-ref, err := files.Upload(ctx, "attachment.pdf", "application/pdf", pdf)
-```
-
-原生 OpenAI Chat Completions 对话可设置 Request.FileIDs。每次模型请求前调用，包括工具返回后。回调核对整组当前权限和版本，按用户选择顺序返回 1 至 10 个互不重复的 ref.ID。任一无效都会阻止这次请求。正文与文件引用只附在本轮用户消息，历史沿用纯文本。结构化生成和其他地址不接受这个参数。完整的授权与自省示例见[媒体库 PDF](cms.md#媒体库-pdf)。
-
-### 模型工具
-
-[ai.Tool](../extensions/ai/tools.go) 由宿主提供名称、说明、Draft 7 输入对象和 Execute 回调。把允许使用的工具传给 Request.Tools。Approval 省略或为 ask 时必须提供 Request.Approve，always 跳过确认，disabled 不下发声明。审批和执行收到同一份不可变的 Call，包含 ID、Name 和原始 Arguments。按需将审批交给 Store.Ask。用户拒绝时返回固定拒绝消息，回调报错或上下文取消则停止本次生成。
-
-仅普通对话接受工具。每次请求最多声明 128 个，每个步骤最多接收 32 个调用。流正常结束后，先检查整批编号、名称和参数，再按声明的调用序号逐一处理。单个参数或返回文本最多 60 KiB。已执行的操作不会因为后续调用失败而回滚。每轮最多 10 次模型请求，最后一步必须给出最终文本。示例见[库存查询审批](cms.md#库存查询审批)。
-
 ## 事件订阅依赖
 
-宿主在启用订阅或载入持久化配置前，可通过 [watch.Validate](../extensions/watch/watch.go) 检查同一作用域内完整的启用列表。下例约定 `watchEvents.watchId` 表示事件的来源，来源编号按字符串精确比较。
+宿主在启用订阅或载入持久化配置前，可通过 [watch.Validate](../examples/watch/watch.go) 检查同一作用域内完整的启用列表。下例约定 `watchEvents.watchId` 表示事件的来源，来源编号按字符串精确比较。
 
 ```go
 const doc = `subscription Listen($source: String!) {
@@ -165,7 +150,7 @@ subscription Watch($watch: String!, $pos: ID) {
 }
 ```
 
-可选包 `extensions/watch` 的 `NewInbox(db, dialect, rules, events, limit)` 使用宿主管理的两张物理表。按[三库建表样例](../watch_inbox_test.go)迁移。标识符按字节精确比较，MySQL 使用区分大小写的二进制排序规则。投递排期 retry_at 使用 Unix 秒，其余时间使用 Unix 毫秒。规则 ID 不复用，变更定义、重新启用或转移执行权时必须换用全新的 `fence`，更新 `updated_at`。事件内容不可变，投递状态和已读状态另行更新。建议为规则建立 `(owner_ref,state,id)` 和事件建立 `(owner_ref,id)` 索引，保留事件的 `(owner_ref,watch_id,revision,is_digest)` 唯一约束。
+示例包 `examples/watch` 的 `NewInbox(db, dialect, rules, events, limit)` 使用宿主管理的两张物理表。按[三库建表样例](../watch_inbox_test.go)迁移。标识符按字节精确比较，MySQL 使用区分大小写的二进制排序规则。投递排期 retry_at 使用 Unix 秒，其余时间使用 Unix 毫秒。规则 ID 不复用，变更定义、重新启用或转移执行权时必须换用全新的 `fence`，更新 `updated_at`。事件内容不可变，投递状态和已读状态另行更新。建议为规则建立 `(owner_ref,state,id)` 和事件建立 `(owner_ref,id)` 索引，保留事件的 `(owner_ref,watch_id,revision,is_digest)` 唯一约束。
 
 宿主先校验身份和当前租约。用 `box.Load(ctx, owner, id, fence)` 取得位置，把 `pos.Cursor()` 用于恢复。收到成功帧后调用 `next, inserted, err := pos.Record(ctx, frame, watch.Frame{Cursor: cursor})`。追加订阅传末行游标，普通快照传空字符串。只在成功后替换位置。连续相同的摘要和游标不访问数据库，也不证明租约仍然有效。新帧用一次条件更新和一次插入提交，遇到 `ErrStale` 停止旧任务。存储上限为 64 至 65535 字节，超出后保存带有 `truncated` 和 UTF-8 文本 `prefix` 的 JSON，摘要始终覆盖完整数据。
 
@@ -249,29 +234,7 @@ preview 只更新预览。approve 未指定样本或数量时优先复用同版�
 
 ### 结构化流程判定
 
-[可选判定器](../extensions/watch/triage.go)使用兼容聊天补全的 HTTPS 接口。提供商地址、指令、模型和服务等级只能来自可信配置。认证交给宿主传输层，同一提供商的预览和实际执行复用同一个限流器。默认 CMS 补货规则不调用模型。
-
-```go
-// providerLimit 是宿主共享的 *rate.Limiter。transport 为已配置的 http.RoundTripper。
-flow, err := watch.NewTriage(watch.TriageConfig{
-    Endpoint: endpoint, Model: model, Instruction: instruction, Window: time.Hour,
-}, transport, providerLimit.Wait)
-if err != nil {
-    return err
-}
-```
-
-保存 flow.Hash() 并将它纳入动作审核摘要。流程重建后重新核对版本。预览与观察都用已审核配置对应的摘要执行，不能在执行前用新摘要替换旧值。预览时由 Resolve 验证当前版本和数据权限。下面的 sample 只能包含允许交给该提供商的字段。
-
-```go
-call, cancel := context.WithTimeout(ctx, 5*time.Second)
-defer cancel()
-frame, err := flow.Run(call, expectedHash, sample)
-```
-
-预览回调返回 frame.Verdict() 和 err。实际订阅成功判定后把 frame 交给 Position.Record，追加订阅要先填入 Cursor。失败返回 FlowFailed，不产生可投递帧。取消或版本失效时停止旧任务。限流等待与请求共用截止时间，审核期间避免长时间占用事务。
-
-每次判定最多发起一次请求，禁止跟随重定向。响应上限 64 KiB，只接受单一完整结果，正文是恰好包含 verdict、severity 和 summary 的 JSON 对象。级别与摘要按[投递约定](#投递租约与回执)校验。notify 即时通知，digest 使用审核过的窗口，discard 不投递。见[三库宿主测试](../examples/cms/stock_triage_test.go)。
+由宿主提供 `FlowPreview.Run`。审批预览和实际观察应共享相同的规则版本。检查权限和规则摘要后再判定通知、摘要或丢弃。参见[库存测试](../examples/cms/stock_triage_test.go)。该测试在本地模拟外部服务，示例运行时不含模型客户端。
 
 ### 暂缓未读提醒
 
@@ -344,7 +307,7 @@ Handle 必须按所有者身份重新授权。成功或永久失败时调用 Com
 
 ### 事务内按接收人去重
 
-[后台示例](../examples/cms/notifications.go)先在当前事务核对所有接收人，再调用 [outbox.Claim](../extensions/outbox/receipts.go)。传入可信表名、包含权限范围的事件标识、内容摘要和 1 到 200 个不重复的规范接收人编号。表需有非空文本列 event_id、target_id、payload_hash、batch_id，最后一列至少 26 个字符。只设一个联合主键 (event_id, target_id)。列的长度和比较规则必须匹配调用方的标识。
+[后台示例](../examples/cms/notifications.go)先在当前事务核对所有接收人，再调用 [outbox.Claim](../examples/outbox/receipts.go)。传入可信表名、包含权限范围的事件标识、内容摘要和 1 到 200 个不重复的规范接收人编号。表需有非空文本列 event_id、target_id、payload_hash、batch_id，最后一列至少 26 个字符。只设一个联合主键 (event_id, target_id)。列的长度和比较规则必须匹配调用方的标识。
 
 调用方只给返回的接收人写入业务记录或发件箱，使用同一事务并在出错时整体回滚。相同事件和接收人的摘要冲突会报错。保留回执期间重复调用返回空列表，不保证外部服务只执行一次。PostgreSQL 和 SQLite 全部新增时只写一批回执。存在冲突或使用 MySQL 时再批量读取一次，通过批次标识区分本次写入与历史记录。MySQL 的受影响行数可能包含未变化的记录。
 
@@ -354,7 +317,7 @@ Handle 必须按所有者身份重新授权。成功或永久失败时调用 Com
 
 领取后的 Delivery.Verdict 为 notify 或 digest。即时通知的 Severity、Summary 独立于可能截断的 Data，租约到期后再次领取保留原值。合并摘要的 Severity 为组内最高级别，成员摘要在 Data 中。
 
-[投递队列](../extensions/outbox/outbox.go)供可信后台任务领取工作。数据库使用不复用的单列主键和 `(retry_at, 主键)` 索引。未到期和空队列只读一次。到期后按主键和原时间条件更新，竞争失败重新读取。主键与领取时返回的截止秒组成此次凭据。不要将已发放的截止时间改回早期值或重复使用旧主键。
+[投递队列](../examples/outbox/outbox.go)供可信后台任务领取工作。数据库使用不复用的单列主键和 `(retry_at, 主键)` 索引。未到期和空队列只读一次。到期后按主键和原时间条件更新，竞争失败重新读取。主键与领取时返回的截止秒组成此次凭据。不要将已发放的截止时间改回早期值或重复使用旧主键。
 
 `item, retry, err := box.Take(ctx, 30*time.Second, resolve)` 在所有归属范围中领取一条。遇到 `sql.ErrNoRows` 等待新事件，retry 非零时等到该秒或由新事件唤醒。成功领取后用 `item.Owner` 复核当前权限，用 `item.ID` 标识同一事件，外部操作应在 `item.Deadline()` 前结束。快照被截断时不能把它当作完整请求重放。
 
@@ -364,7 +327,7 @@ Handle 必须按所有者身份重新授权。成功或永久失败时调用 Com
 
 ## 服务状态
 
-在宿主中导入 `gitee.com/ichaly/gql2sql/extensions/health`，将检查注册到查询根。未提供 Details 时只公开总体状态。每个检查接收请求执行器，须响应上下文取消，不返回底层错误文本给客户端。
+在宿主中导入 `gitee.com/ichaly/gql2sql/examples/health`，将检查注册到查询根。未提供 Details 时只公开总体状态。每个检查接收请求执行器，须响应上下文取消，不返回底层错误文本给客户端。
 
 ```go
 source := health.Source{
@@ -396,7 +359,7 @@ ping 和 serverInfo 都不触发依赖检查。Info 按请求控制实例信息�
 
 - `Resource.Computed` 在数据查询内投影受控标量，支持带参数的计算和单值关联列。见[只读计算字段](operations.md#只读计算字段)。
 - `Resource.Loaders` 将计算字段关联到父记录的键。一次调用接收当前 Runner 和一批去重后的键；返回值按键分配，缺项为 null。默认输出 String，可声明 GraphQL 对象类型。加载器应在数据库查询或外部请求中执行相同的身份约束。键可指向未公开的物理列，禁止使用租户列。引擎只在选择加载字段时读取键，策略的 `Access.Reads` 同时包含加载字段和键。私有键不会成为可直接选择、过滤或写入的 GraphQL 字段。宿主回调能读取原值，必须按当前身份筛选返回内容。见[独立测试](../loader_test.go)和[活动详情](cms.md#跨集合活动记录)。
-- `cms.Register` 的第二个参数 `cms.Defaults` 接收有权浏览的集合公开名，批量返回当前身份的默认视图配置。仅在选取 `cms.defaultView` 时调用，使用同一 Runner。宿主负责检查租户和角色，客户端仍需校验保存的字段及操作符。
+- `cmsmeta.Register` 的第二个参数 `cmsmeta.Defaults` 接收有权浏览的集合公开名，批量返回当前身份的默认视图配置。仅在选取 `cms.defaultView` 时调用，使用同一 Runner。宿主负责检查租户和角色，客户端仍需校验保存的字段及操作符。
 - `Config.Authenticate` 在每次操作和每轮订阅前调用一次。使用传入的 Runner 查询身份，写入时复用当前事务。返回派生的 context。返回空 context 且无错误表示会话失效，返回错误表示身份服务失败。授权仍由 Policy 逐操作执行。
 - `Resource.Presets` 声明创建时必须由 `Grant.Match` 提供的列。预设列不能被客户端赋值。宿主必须同时约束更新和删除时的行范围。
 - `Resource.TextInputs` 为可写的非关联字符串列声明输入说明和解析函数。说明出现在新增和更新的输入自省中。先检查操作授权，再使用当前事务的 Runner 解析非空输入，随后计算派生列。解析函数只接收调用上下文、事务和该列的值，必须校验引用归属。解析失败中止事务，错误详情不回传。例如[分片上传](cms.md#用-graphql-续传)将当前账号的摘要解析为原图。
@@ -470,7 +433,7 @@ ping 和 serverInfo 都不触发依赖检查。Info 按请求控制实例信息�
 
 扩展解析器用 `projects := gql2sql.Projection(p.Info)` 一次展开片段和指令，再按 `projects("transitions")` 等字段名决定是否计算对应权限。
 
-状态流转登记在 `cms.Collection.Transitions`。CMS 扩展通过条件更新注册以 `id: ID!` 为参数、返回 `Boolean!` 的突变，不能在 `Config.Actions` 重复登记。策略须按动作名授权。仅一行符合主键、原状态和行权限时才执行 `AfterTransition`。回调使用传入的 Runner 写入，失败返回错误。使用 `ExecuteOn` 时事务和回滚由调用方负责。
+状态流转登记在 `cmsmeta.Collection.Transitions`。CMS 示例包通过条件更新注册以 `id: ID!` 为参数、返回 `Boolean!` 的突变，不能在 `Config.Actions` 重复登记。策略须按动作名授权。仅一行符合主键、原状态和行权限时才执行 `AfterTransition`。回调使用传入的 Runner 写入，失败返回错误。使用 `ExecuteOn` 时事务和回滚由调用方负责。
 
 [加载器代码示例](../engine_test.go) · [业务动作代码示例](../transport_test.go)
 
@@ -478,7 +441,7 @@ ping 和 serverInfo 都不触发依赖检查。Info 按请求控制实例信息�
 
 ## 文本组合条件
 
-`extensions/textfilter` 适合校验尚未入库的字符串。每个 schema 创建一次 `textfilter.Input()` 作为 `TextInput.Type`。保存时用 `textfilter.Compile(raw)` 检查全部分支。匹配函数可并发复用，宿主可按规则原文缓存。参见[注册设置](cms.md#自助注册)。
+`examples/textfilter` 适合校验尚未入库的字符串。每个 schema 创建一次 `textfilter.Input()` 作为 `TextInput.Type`。保存时用 `textfilter.Compile(raw)` 检查全部分支。匹配函数可并发复用，宿主可按规则原文缓存。参见[注册设置](cms.md#自助注册)。
 
 ```go
 match, err := textfilter.Compile(`{"and":[{"startsWith":"article/"},{"not":{"contains":"draft"}}]}`)
@@ -660,7 +623,7 @@ mutation DeleteWidget {
 
 ## 按键读取文件
 
-`extensions/files.Source` 为小文件注册独立的只读查询。根字段说明提供带 `$key: String!` 的读取示例。配置索引后才提供按前缀列出元数据的示例，页长取 10 和配置上限的较小值。宿主传入唯一公开名、正的字节上限和打开函数，在打开前按请求身份及文件键授权。示例中的 `root` 是宿主持有的 `*os.Root`，存放专门对外提供的文档。宿主负责关闭根目录，扩展负责关闭每次查询打开的文件。
+`examples/files.Source` 为小文件注册独立的只读查询。根字段说明提供带 `$key: String!` 的读取示例。配置索引后才提供按前缀列出元数据的示例，页长取 10 和配置上限的较小值。宿主传入唯一公开名、正的字节上限和打开函数，在打开前按请求身份及文件键授权。示例中的 `root` 是宿主持有的 `*os.Root`，存放专门对外提供的文档。宿主负责关闭根目录，扩展负责关闭每次查询打开的文件。
 
 ```go
 source := files.Source{
@@ -713,7 +676,7 @@ query PolicyPage($prefix: String!, $after: String) {
 
 ## 租户单例转换
 
-通过[结构迁移](#结构迁移)增删单列唯一索引，CMS 扩展只负责检查和展示。转换期间暂停该集合写入，避免旧配置接收新请求。先为目标版本生成预览，核对语句和授权再应用。应用后重建宿主的集合配置和 schema，核对自省、租户隔离和行数后恢复写入。
+通过[结构迁移](#结构迁移)增删单列唯一索引，CMS 示例包只负责检查和展示。转换期间暂停该集合写入，避免旧配置接收新请求。先为目标版本生成预览，核对语句和授权再应用。应用后重建宿主的集合配置和 schema，核对自省、租户隔离和行数后恢复写入。
 
 - 普通集合转单例前，用 `SELECT tenant_id, COUNT(*) FROM preferences GROUP BY tenant_id HAVING COUNT(*) > 1` 检查重复。出现结果时由数据所有者裁定如何合并，迁移不挑选或删除记录。成功建立租户唯一索引后启用 Singleton，移除删除动作。
 - 单例转普通集合前，先检查行策略、默认视图和调用方是否依赖每租户最多一行。移除专用唯一索引后关闭 Singleton。不要移除外键依赖的约束。

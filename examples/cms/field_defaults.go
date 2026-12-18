@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 )
 
 // Keep workflow state and required inputs outside this editor.
@@ -18,13 +18,13 @@ func defaultColumn(field string) string {
 	return field
 }
 
-func defaultCollection() cms.Collection {
+func defaultCollection() cmsmeta.Collection {
 	var fields []string
 	for _, names := range defaultTargets {
 		fields = append(fields, names...)
 	}
 	slices.Sort(fields)
-	return cms.Collection{Zh: "新增默认值", En: "Create defaults", Display: "collection", Fields: map[string]cms.Label{
+	return cmsmeta.Collection{Zh: "新增默认值", En: "Create defaults", Display: "collection", Fields: map[string]cmsmeta.Label{
 		"policy_id":     {Zh: "所属策略", En: "Policy"},
 		"collection":    {Zh: "默认值集合", En: "Collection", Control: "collection", Options: slices.Sorted(maps.Keys(defaultTargets))},
 		"field_name":    {Zh: "默认值字段", En: "Field", Control: "defaultField", Options: slices.Compact(fields)},

@@ -10,7 +10,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -32,7 +32,7 @@ func TestComputedContract(t *testing.T) {
 		},
 		Revision:   func(context.Context, engine.Runner, string, string) (string, error) { revisions++; return "1", nil },
 		Discovery:  &engine.Discovery{Overrides: []engine.Resource{{Table: "books", Computed: fields}}},
-		Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"books": {Display: "title", Fields: map[string]cms.Label{"byline": {Zh: "署名", En: "Byline"}}}}, nil)},
+		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"books": {Display: "title", Fields: map[string]cmsmeta.Label{"byline": {Zh: "署名", En: "Byline"}}}}, nil)},
 	}
 	ctx := context.WithValue(t.Context(), identity{}, "A")
 	byline := engine.Computed{Column: "name", Relation: "author", Description: "可见作者的名称。"}

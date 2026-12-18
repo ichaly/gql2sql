@@ -10,11 +10,11 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 )
 
-func registerBookmarks(cfg *engine.Config, d catalog.Dialect) cms.Defaults {
+func registerBookmarks(cfg *engine.Config, d catalog.Dialect) cmsmeta.Defaults {
 	arg := func(t gql.Input) *gql.ArgumentConfig { return &gql.ArgumentConfig{Type: gql.NewNonNull(t)} }
 	text := func() *gql.Field { return &gql.Field{Type: gql.NewNonNull(gql.String)} }
 	item := gql.NewObject(gql.ObjectConfig{Name: "Bookmark", Fields: gql.Fields{

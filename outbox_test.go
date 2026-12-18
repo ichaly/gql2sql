@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/outbox"
+	"gitee.com/ichaly/gql2sql/examples/outbox"
 )
 
 func TestDeliveryReceipts(t *testing.T) {

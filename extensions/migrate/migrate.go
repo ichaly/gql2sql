@@ -19,7 +19,10 @@ import (
 	"ariga.io/atlas/sql/schema"
 	"ariga.io/atlas/sql/sqlite"
 
+	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/internal/gqlname"
+	gql "github.com/gql-go/graphql"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -52,22 +55,6 @@ type Config struct {
 	Report          func(context.Context, error)
 }
 
-func (my Config) bind(name string) (*manager, error) {
-	c, ok := codecs[my.Dialect]
-	if !ok || my.DB == nil || my.Schema == "" || len(my.Tables) == 0 || my.Authorize == nil {
-		return nil, errors.New("invalid migration scope")
-	}
-	my.Tables = slices.Clone(my.Tables)
-	slices.Sort(my.Tables)
-	for i, t := range my.Tables {
-		if t == "" || catalog.Internal(t) || i > 0 && t == my.Tables[i-1] {
-			return nil, fmt.Errorf("invalid managed table %q", t)
-		}
-	}
-	my.Versions = maps.Clone(my.Versions)
-	return &manager{Config: my, codec: c, name: name}, nil
-}
-
 type manager struct {
 	name string
 	Config
@@ -75,14 +62,89 @@ type manager struct {
 	mu sync.Mutex
 }
 
+// Sources exposes only registered database names through introspection.
+// Each source has independent authorization, versions and locking.
+type Sources map[string]Config
+
+func (my Sources) Management() (*engine.Management, error) {
+	values := gql.EnumValueConfigMap{}
+	for name, cfg := range my {
+		if gqlname.ReservedEnum(name) {
+			return nil, errors.New("invalid schema source")
+		}
+		c, ok := codecs[cfg.Dialect]
+		if !ok || cfg.DB == nil || cfg.Schema == "" || len(cfg.Tables) == 0 || cfg.Authorize == nil {
+			return nil, errors.New("invalid migration scope")
+		}
+		cfg.Tables = slices.Clone(cfg.Tables)
+		slices.Sort(cfg.Tables)
+		for i, t := range cfg.Tables {
+			if t == "" || catalog.Internal(t) || i > 0 && t == cfg.Tables[i-1] {
+				return nil, fmt.Errorf("invalid managed table %q", t)
+			}
+		}
+		cfg.Versions = maps.Clone(cfg.Versions)
+		values[name] = &gql.EnumValueConfig{Value: &manager{name: name, Config: cfg, codec: c}}
+	}
+	source := gql.NewEnum(gql.EnumConfig{Name: "SchemaSource", Values: values})
+	if err := source.Error(); err != nil {
+		return nil, err
+	}
+	text := gql.NewNonNull(gql.String)
+	snapshot := gql.NewObject(gql.ObjectConfig{Name: "SchemaSnapshot", Fields: gql.Fields{
+		"source": {Type: text}, "vendor": {Type: text},
+		"hash": {Type: text}, "document": {Type: text, Description: "当前管理范围内的 Atlas HCL。"},
+	}})
+	plan := gql.NewObject(gql.ObjectConfig{Name: "SchemaPlan", Fields: gql.Fields{
+		"hash":          {Type: text, Description: "当前结构、目标版本及有序语句的摘要。"},
+		"statements":    {Type: gql.NewNonNull(gql.NewList(text))},
+		"dropsData":     {Type: gql.NewNonNull(gql.Boolean), Description: "目标结构是否删除已有表或列。类型转换等其他变更仍需单独检查。"},
+		"transactional": {Type: gql.NewNonNull(gql.Boolean), Description: "是否在一个事务中执行全部语句。"},
+	}})
+	src := &gql.ArgumentConfig{Type: gql.NewNonNull(source), Description: "宿主登记的数据源。"}
+	version := &gql.ArgumentConfig{Type: text, Description: "宿主已审核的目标版本。"}
+	hash := &gql.ArgumentConfig{Type: text, Description: "最近一次 schemaDiff 返回的摘要。"}
+	return &engine.Management{
+		Queries: gql.Fields{
+			"schemaSnapshot": {Type: snapshot, Args: gql.FieldConfigArgument{"source": src}, Resolve: resolve},
+			"schemaDiff":     {Type: plan, Args: gql.FieldConfigArgument{"source": src, "version": version}, Resolve: resolve},
+		},
+		Mutations: gql.Fields{
+			"schemaApply": {Type: plan, Args: gql.FieldConfigArgument{"source": src, "version": version, "hash": hash}, Resolve: resolve},
+		},
+	}, nil
+}
+
+var errDrop = errors.New("version does not permit dropping tables or columns")
+var errStale = errors.New("schema preview changed")
+
+func resolve(p gql.ResolveParams) (any, error) {
+	version, _ := p.Args["version"].(string)
+	hash, _ := p.Args["hash"].(string)
+	m := p.Args["source"].(*manager)
+	v, err := m.run(p.Context, p.Info.FieldName, version, hash)
+	if err == nil || errors.Is(err, errStale) || errors.Is(err, errDrop) {
+		return v, err
+	}
+	if m.Report != nil {
+		m.Report(p.Context, err)
+	}
+	return nil, errors.New("schema operation failed")
+}
+
 func (my *manager) run(ctx context.Context, op, version, expected string) (any, error) {
 	if err := my.Authorize(ctx, op, version); err != nil {
 		return nil, err
 	}
-	if op != "schemaSnapshot" && (version == "" || my.Versions[version].Document == "") {
+	target := my.Versions[version]
+	opts := &schema.InspectOptions{Mode: schema.InspectTables}
+	if op == "schemaSnapshot" {
+		opts.Tables = my.Tables
+	} else if version == "" || target.Document == "" {
 		return nil, errors.New("unknown schema version")
 	}
-	if op == "schemaApply" {
+	applying := op == "schemaApply"
+	if applying {
 		my.mu.Lock()
 		defer my.mu.Unlock()
 	}
@@ -95,7 +157,7 @@ func (my *manager) run(ctx context.Context, op, version, expected string) (any, 
 	if err != nil {
 		return nil, err
 	}
-	if op == "schemaApply" && my.Dialect != "sqlite" {
+	if applying && my.Dialect != "sqlite" {
 		unlock, err := d.Lock(ctx, "gql2sql-schema", 5*time.Second)
 		if err != nil {
 			return nil, err
@@ -104,10 +166,6 @@ func (my *manager) run(ctx context.Context, op, version, expected string) (any, 
 	}
 	// A scoped plan still expires when another table changes. Inspect once,
 	// hash the complete table catalog, then restrict the diff in memory.
-	opts := &schema.InspectOptions{Mode: schema.InspectTables}
-	if op == "schemaSnapshot" {
-		opts.Tables = my.Tables
-	}
 	from, err := d.InspectSchema(ctx, my.Schema, opts)
 	if err != nil {
 		return nil, err
@@ -122,8 +180,7 @@ func (my *manager) run(ctx context.Context, op, version, expected string) (any, 
 	outside := func(t *schema.Table) bool { _, ok := slices.BinarySearch(my.Tables, t.Name); return !ok }
 	from.Tables = slices.DeleteFunc(from.Tables, outside)
 	var to schema.Schema
-	target := my.Versions[version].Document
-	if err := my.eval([]byte(target), &to, nil); err != nil {
+	if err := my.eval([]byte(target.Document), &to, nil); err != nil {
 		return nil, err
 	}
 	if to.Name != my.Schema || len(to.Objects) > 0 || len(to.Views) > 0 {
@@ -139,7 +196,6 @@ func (my *manager) run(ctx context.Context, op, version, expected string) (any, 
 	if err != nil {
 		return nil, err
 	}
-	drops := slices.ContainsFunc(changes, dropsData)
 	if my.Dialect == "sqlite" {
 		// Atlas 1.4 SQLite FormatType emits only T during CREATE TABLE,
 		// including rebuilds. Preserve declared widths in the generated DDL.
@@ -163,8 +219,9 @@ func (my *manager) run(ctx context.Context, op, version, expected string) (any, 
 		return nil, err
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00", my.name)
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s", my.Dialect, my.Schema, version, raw, target)
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00", my.name, my.Dialect, my.Schema, version)
+	h.Write(raw)
+	fmt.Fprintf(h, "\x00%s", target.Document)
 	for _, table := range my.Tables {
 		fmt.Fprintf(h, "\x00%s", table)
 	}
@@ -177,18 +234,18 @@ func (my *manager) run(ctx context.Context, op, version, expected string) (any, 
 		fmt.Fprintf(h, "\x00%s", change.Cmd)
 	}
 	hash := fmt.Sprintf("%x", h.Sum(nil))
-	if op == "schemaApply" && hash != expected {
+	if applying && hash != expected {
 		return nil, errStale
 	}
-	if drops && !my.Versions[version].AllowDrop {
+	drops := slices.ContainsFunc(changes, dropsData)
+	if drops && !target.AllowDrop {
 		return nil, errDrop
 	}
-	if op == "schemaApply" && len(steps) > 0 {
-		if err := apply(ctx, conn, steps, plan.Transactional); err != nil {
-			return nil, err
-		}
+	result := map[string]any{"hash": hash, "statements": steps, "dropsData": drops, "transactional": plan.Transactional}
+	if applying && len(steps) > 0 {
+		return result, apply(ctx, conn, steps, plan.Transactional)
 	}
-	return map[string]any{"hash": hash, "statements": steps, "dropsData": drops, "transactional": plan.Transactional}, nil
+	return result, nil
 }
 
 func dropsData(change schema.Change) bool {
@@ -200,9 +257,6 @@ func dropsData(change schema.Change) bool {
 	}
 	return false
 }
-
-var errDrop = errors.New("version does not permit dropping tables or columns")
-var errStale = errors.New("schema preview changed")
 
 func apply(ctx context.Context, conn *sql.Conn, steps []string, atomic bool) (err error) {
 	// Atlas brackets SQLite rebuilds with PRAGMAs. They have no effect

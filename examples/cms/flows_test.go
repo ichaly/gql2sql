@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 )
 
 func TestFlowPath(t *testing.T) {
@@ -37,7 +37,7 @@ func TestFlowPath(t *testing.T) {
 	}
 	exec("INSERT INTO app_operations(id,tenant_id,flow_id,step,kind,resolve_step) VALUES " + strings.Join(values, ","))
 	counter := &queryCounter{Runner: tx, match: []string{""}}
-	if err := runFlows(ctx, counter, d, "A", cms.Transition{Name: "publish", From: "review", To: "published"}, 981001, nil); err != nil || counter.queries != 1 || counter.writes != 1 {
+	if err := runFlows(ctx, counter, d, "A", cmsmeta.Transition{Name: "publish", From: "review", To: "published"}, 981001, nil); err != nil || counter.queries != 1 || counter.writes != 1 {
 		t.Fatal(err, counter.queries, counter.writes)
 	}
 	var raw []byte
@@ -54,7 +54,7 @@ func TestFlowPath(t *testing.T) {
 		}
 	}
 	exec("UPDATE app_operations SET resolve_step=201 WHERE flow_id=981002 AND step=1")
-	if err := runFlows(ctx, counter, d, "A", cms.Transition{Name: "publish", From: "review", To: "published"}, 981001, nil); err == nil || err.Error() != "invalid flow path" || counter.queries != 2 || counter.writes != 1 {
+	if err := runFlows(ctx, counter, d, "A", cmsmeta.Transition{Name: "publish", From: "review", To: "published"}, 981001, nil); err == nil || err.Error() != "invalid flow path" || counter.queries != 2 || counter.writes != 1 {
 		t.Fatal(err, counter.queries, counter.writes)
 	}
 }

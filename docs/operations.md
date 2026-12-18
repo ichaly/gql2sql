@@ -276,7 +276,7 @@ result := api.Execute(ctx, `{ list: products(limit: 3) { id } }`, "", nil)
 
 ### 名称提示
 
-查询返回编号时，Go 宿主可通过同一个 `QueryObserver` 的 `MissingName` 回调取得补选建议。引擎只使用显式登记的显示列。使用 CMS 扩展时，集合的 `Display` 已经登记该列。独立宿主可在构建前添加扩展。
+查询返回编号时，Go 宿主可通过同一个 `QueryObserver` 的 `MissingName` 回调取得补选建议。引擎只使用显式登记的显示列。使用 CMS 示例包时，集合的 `Display` 已经登记该列。独立宿主可在构建前添加扩展。
 
 ```go
 cfg.Extensions = append(cfg.Extensions, func(s *gql2sql.Schema) error {
@@ -349,7 +349,7 @@ Computed: map[string]engine.Computed{
 
 `SQL` 仅由可信宿主编写，必须只引用传入的列。每次使用参数时按 SQL 出现顺序调用一次 `bind`，不要复用问号占位符。客户端只能提供自省声明的必填标量参数。字段用于读取行，不能写入、筛选、排序或用于分组。宿主策略检查计算字段和来源列，关联还检查关联名、连接键及目标读取权限。目标行不可见时保留主记录并返回 null。
 
-无参数计算字段可通过 `cms.Collection.Fields` 按公开名登记中英文标签。工作台只在相关字段有读取权限时列出。见[商品规格](cms.md#商品规格)。
+无参数计算字段可通过 `cmsmeta.Collection.Fields` 按公开名登记中英文标签。工作台只在相关字段有读取权限时列出。见[商品规格](cms.md#商品规格)。
 
 ### 窗口计算字段
 
@@ -1028,7 +1028,7 @@ mutation MoveAndReturnNodes($rows: NodesWhere!) {
 
 ## 按版本分段读取文件
 
-通过可选包 `gitee.com/ichaly/gql2sql/extensions/files` 声明公开查询名与物理列。示例使用报告表，完整测试见 [TestFileChunks](../file_chunks_test.go)。
+通过示例包 `gitee.com/ichaly/gql2sql/examples/files` 声明公开查询名与物理列。示例使用报告表，完整测试见 [TestFileChunks](../file_chunks_test.go)。
 
 ```go
 parts := files.Chunks{

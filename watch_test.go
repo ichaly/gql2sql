@@ -10,7 +10,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/watch"
+	"gitee.com/ichaly/gql2sql/examples/watch"
 )
 
 // GraphJin serv/watches_test.go:343,2713-2731,2784. Read the complete graph

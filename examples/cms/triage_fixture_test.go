@@ -1,4 +1,4 @@
-package watch
+package main
 
 import (
 	"bytes"
@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"gitee.com/ichaly/gql2sql/examples/watch"
 )
 
 // TriageConfig is the reviewed portion of a JSON chat completion.
@@ -36,8 +38,8 @@ func NewTriage(cfg TriageConfig, transport http.RoundTripper, wait func(context.
 	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return nil, errors.New("invalid triage endpoint")
 	}
-	window := Frame{Window: cfg.Window}
-	if strings.TrimSpace(cfg.Model) == "" || strings.TrimSpace(cfg.Instruction) == "" || cfg.Window == 0 || window.validate() != nil || wait == nil || transport == nil {
+	window := watch.Frame{Window: cfg.Window}
+	if strings.TrimSpace(cfg.Model) == "" || strings.TrimSpace(cfg.Instruction) == "" || cfg.Window == 0 || window.Normalize() != nil || wait == nil || transport == nil {
 		return nil, errors.New("invalid triage configuration")
 	}
 	cfg.Instruction += "\n" + contract
@@ -45,17 +47,17 @@ func NewTriage(cfg TriageConfig, transport http.RoundTripper, wait func(context.
 	if err != nil {
 		return nil, err
 	}
-	return &Triage{config: cfg, hash: digestHex(data), wait: wait, client: http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Triage{config: cfg, hash: digest(data), wait: wait, client: http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func (my *Triage) Hash() string { return my.hash }
 
 // Run sends only the host-authorized sample. Set a deadline covering both
 // capacity and dispatch. A failure never returns a deliverable frame.
-func (my *Triage) Run(ctx context.Context, expected string, sample map[string]any) (Frame, error) {
-	failed := Frame{Outcome: FlowFailed}
+func (my *Triage) Run(ctx context.Context, expected string, sample map[string]any) (watch.Frame, error) {
+	failed := watch.Frame{Outcome: watch.FlowFailed}
 	if expected == "" || expected != my.hash {
-		return failed, ErrStale
+		return failed, watch.ErrStale
 	}
 	if err := ctx.Err(); err != nil {
 		return failed, err
@@ -104,13 +106,12 @@ func (my *Triage) Run(ctx context.Context, expected string, sample map[string]an
 	return frame, err
 }
 
-// Verdict supplies the result expected by FlowPreview.Run after a successful Run.
-func (my Frame) Verdict() string {
-	switch my.Outcome {
-	case Suppressed:
+func verdict(frame watch.Frame) string {
+	switch frame.Outcome {
+	case watch.Suppressed:
 		return "discard"
-	case Deliver:
-		if my.Window != 0 {
+	case watch.Deliver:
+		if frame.Window != 0 {
 			return "digest"
 		}
 		return "notify"
@@ -118,8 +119,8 @@ func (my Frame) Verdict() string {
 	return ""
 }
 
-func (my *Triage) decode(body io.Reader) (Frame, error) {
-	failed := Frame{Outcome: FlowFailed}
+func (my *Triage) decode(body io.Reader) (watch.Frame, error) {
+	failed := watch.Frame{Outcome: watch.FlowFailed}
 	var response struct {
 		Choices []struct {
 			Finish  string `json:"finish_reason"`
@@ -144,8 +145,8 @@ func (my *Triage) decode(body io.Reader) (Frame, error) {
 	if choice.Finish != "stop" || choice.Message.Refusal != "" || json.Unmarshal([]byte(choice.Message.Content), &result, json.RejectUnknownMembers(true)) != nil {
 		return failed, invalid
 	}
-	frame := Frame{Severity: result.Severity, Summary: result.Summary}
-	if frame.Severity == "" || frame.validate() != nil {
+	frame := watch.Frame{Severity: result.Severity, Summary: result.Summary}
+	if frame.Severity == "" || frame.Normalize() != nil {
 		return failed, invalid
 	}
 	switch result.Verdict {
@@ -153,7 +154,7 @@ func (my *Triage) decode(body io.Reader) (Frame, error) {
 	case "digest":
 		frame.Window = my.config.Window
 	case "discard":
-		frame = Frame{Outcome: Suppressed}
+		frame = watch.Frame{Outcome: watch.Suppressed}
 	default:
 		return failed, invalid
 	}

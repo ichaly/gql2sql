@@ -19,7 +19,7 @@ import (
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -426,16 +426,16 @@ func TestSpecification(t *testing.T) {
 				}
 				return g, err
 			}
-			config.Extensions = []engine.Extension{cms.Register(map[string]cms.Collection{"products": {
+			config.Extensions = []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"products": {
 				Display: "name", StateField: "status", EditableState: "draft", PublishedValue: "published",
-				Fields: map[string]cms.Label{"status": {Options: []string{"draft", "review", "published"}}},
-				Transitions: []cms.Transition{
+				Fields: map[string]cmsmeta.Label{"status": {Options: []string{"draft", "review", "published"}}},
+				Transitions: []cmsmeta.Transition{
 					{Name: "submitReview", From: "draft", To: "review", Zh: "送审", En: "Submit"},
 					{Name: "publish", From: "review", To: "published", Zh: "发布", En: "Publish"},
 					{Name: "rejectReview", From: "review", To: "draft", Zh: "驳回", En: "Reject"},
 					{Name: "unpublish", From: "published", To: "draft", Zh: "撤回", En: "Withdraw"},
 				},
-				AfterTransition: func(ctx context.Context, r engine.Runner, g engine.Grant, step cms.Transition, id any) error {
+				AfterTransition: func(ctx context.Context, r engine.Runner, g engine.Grant, step cmsmeta.Transition, id any) error {
 					if ctx.Value(failHook{}) == nil {
 						return nil
 					}

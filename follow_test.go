@@ -11,7 +11,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/runs"
+	"gitee.com/ichaly/gql2sql/examples/runs"
 )
 
 // GraphJin serv/approvals_test.go:224,360. Commit the approved change and

@@ -9,7 +9,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/time/rate"
@@ -40,15 +40,15 @@ var shareTargets = map[string]struct{ table, column, resource, zh, en string }{
 	"assets":   {"app_assets", "asset_id", "AppAsset", "文件", "File"},
 }
 
-func registerShares(cfg *engine.Config, collections map[string]cms.Collection, d catalog.Dialect) {
+func registerShares(cfg *engine.Config, collections map[string]cmsmeta.Collection, d catalog.Dialect) {
 	b := d.Bind
 	cfg.Discovery.Exclude = append(cfg.Discovery.Exclude, "app_share_sessions", "app_shares.password_hash")
 	cfg.Discovery.Overrides = append(cfg.Discovery.Overrides, engine.Resource{Table: "app_shares", Operations: []string{"list", "get", "count", "delete"}})
-	fields := map[string]cms.Label{"name": {Zh: "分享名称", En: "Share name"}, "starts": {Zh: "开始时间", En: "Starts"}, "ends": {Zh: "截止时间", En: "Expires"}, "uses": {Zh: "访问次数", En: "Visits"}, "use_limit": {Zh: "次数上限", En: "Visit limit"}, "owner_id": {Zh: "创建人", En: "Owner"}, "created_at": {Zh: "创建时间", En: "Created"}}
+	fields := map[string]cmsmeta.Label{"name": {Zh: "分享名称", En: "Share name"}, "starts": {Zh: "开始时间", En: "Starts"}, "ends": {Zh: "截止时间", En: "Expires"}, "uses": {Zh: "访问次数", En: "Visits"}, "use_limit": {Zh: "次数上限", En: "Visit limit"}, "owner_id": {Zh: "创建人", En: "Owner"}, "created_at": {Zh: "创建时间", En: "Created"}}
 	for _, target := range shareTargets {
-		fields[target.column] = cms.Label{Zh: target.zh, En: target.en, Control: "share"}
+		fields[target.column] = cmsmeta.Label{Zh: target.zh, En: target.en, Control: "share"}
 	}
-	collections["app_shares"] = cms.Collection{Zh: "分享链接", En: "Shares", Display: "name", Fields: fields}
+	collections["app_shares"] = cmsmeta.Collection{Zh: "分享链接", En: "Shares", Display: "name", Fields: fields}
 	id := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)}
 	text := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)}
 	number := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.Int)}

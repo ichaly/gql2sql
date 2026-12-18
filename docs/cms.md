@@ -6,112 +6,6 @@
 
 页面划分、模型设计与媒体直传方案见[无头 CMS 设计参考](headless-cms-references.md)。
 
-## AI 填写
-
-默认关闭。示例宿主仅在设置 `CMS_AI_ENDPOINT` 时注册对话、生成、取消和只读事件。启用时配置 `CMS_ADMIN_TOKEN` 和 `CMS_AI_MODEL`，按服务需要设置 `CMS_AI_KEY`。地址是完整的 HTTPS Chat Completions 地址，本地无凭证模型可使用 HTTP 的 127.0.0.1 地址。密钥仅由宿主持有。新库随示例初始化。已有库按 [aiDDL](../examples/cms/ai.go) 迁移三张内部表和到期索引。已有任务和事件的库先建对话表，再给任务表增加可空的 thread_id 和 turn_no、二者的联合唯一约束和指向对话的级联外键。原任务的两列保留 NULL。确认事件到任务的级联删除也已启用。
-
-具有应用读取权限的登录账号可以生成结构化对象。表单中点击「AI 填写」，输入提示，检查预览后点击「应用到表单」。只发送提示、可编辑文本字段的名称与标签和输出结构，不自动发送当前表单值。应用只改草稿，保存仍走原集合的权限与校验。生成过程中可停止，停止不撤回已发送到模型的请求内容。事件表保留生成片段和最终结果，当前示例没有自动删除策略。
-
-```graphql
-mutation Generate($prompt: String!, $schema: JSON!) {
-  aiObject(prompt: $prompt, outputSchema: $schema) { runId }
-}
-subscription Generation($id: ID!, $pos: String) {
-  aiEvents(runId: $id, after: $pos, follow: true) { kind body cursor }
-}
-query Replay($id: ID!) {
-  aiEvents(runId: $id) { kind body cursor }
-}
-mutation Chat($prompt: String!, $thread: ID, $stock: AiToolApproval! = disabled, $context: AiContext) {
-  aiChat(prompt: $prompt, threadId: $thread, stockTool: $stock, context: $context) { threadId runId }
-}
-query Pending($after: ID) {
-  aiPendingTools(after: $after, limit: 3) { runId threadId body cursor origin { kind id eventId revision } }
-}
-mutation Review($id: ID!, $question: String!, $allow: Boolean!) {
-  reviewAiTool(runId: $id, cursor: $question, allow: $allow) { runId }
-}
-query Conversations {
-  aiThreads { id title turns activeRunId }
-}
-query Messages($thread: ID!, $before: Int) {
-  aiMessages(threadId: $thread, before: $before, limit: 20) {
-    runId turn role body status
-  }
-}
-mutation RemoveConversation($thread: ID!) {
-  deleteAiThread(threadId: $thread) { threadId }
-}
-mutation Cancel($id: ID!) {
-  cancelAiRun(runId: $id) { runId }
-}
-```
-
-例如传入 `{"prompt":"给春游活动取一个标题","schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}}`。取回 runId 后传给 Generation 的 id。使用 Generate 时，只有 result 是通过校验的 JSON 文本。输出仅允许结构中声明的属性，嵌套对象同样受限。可选 maxOutputTokens 默认 2048，示例限制为 256 至 8192。一个账号同时只能执行一个表单生成任务，宿主最长运行两分钟。刷新或订阅不会重新发起任务。
-
-## AI 助手
-
-在工作台顶部打开「AI 助手」。首次调用 Chat 省略 thread，之后传回同一 threadId。每轮将 runId 传给 Generation 订阅，result 为回复全文。关窗只断开订阅，重新打开可继续接收。停止需调用 Cancel。使用与 [AI 填写](#ai-填写) 相同的宿主配置。
-
-同一租户内每人最多保留三个对话，每个对话只能同时处理一个问题。首条问题去掉首尾空白后取前 100 个字符用作标题。发送时宿主会把本次问题和该对话最近 20 轮成功问答交给已配置的模型。请勿输入不应外发的信息。失败或取消的轮次保留在记录中，不会发送给模型。
-
-Messages 每次按轮读取，按时间正序返回。将最早的 turn 作为 before 获取上一页，边界不重复。查询他人对话返回空列表。只有本人能确认删除空闲对话，同时清除本地任务和事件。删除不会撤回提供商已收到的信息。
-
-### 媒体库 PDF
-
-仅当宿主将 `CMS_AI_ENDPOINT` 设为 `https://api.openai.com/v1/chat/completions` 且配置了密钥时，才公开以下能力。模型须支持 PDF 输入。沿用媒体库的 50 MiB 文件上限。
-
-在 AI 助手中点击「附上媒体库 PDF」，选择有权查看的原件。点击「发送」时才会把文件上传至 OpenAI。文件将离开当前工作区，使用前请确认允许外发。一次勾选一至十个不同的 PDF，按勾选顺序逐个上传。取消勾选可移除。上传中关闭窗口会取消当前请求并停止后续上传。中途失败可以在当前窗口重试，已收到的引用会复用。后续提问不自动附带原件，取消或失败也不能撤销已经到达提供商的文件。每个文件仍受宿主大小限制，提供商还可能限制总大小。
-
-```graphql
-mutation AttachPDF($asset: ID!, $version: String!) {
-  aiFileUpload(asset: $asset, version: $version) { id size }
-}
-
-mutation AskPDF($prompt: String!, $files: [ID!]!) {
-  aiChat(prompt: $prompt, files: $files) { threadId runId }
-}
-```
-
-先从 assets 读取 id 和 fileVersion，依次作为 asset 和 version。每个文件调用一次 AttachPDF。将上传返回的 id 按顺序组成 files 列表，单文件也使用列表。无文件时省略 files，不传空列表。通过 aiEvents 订阅本轮结果。引用绑定工作区、账号、模型、资源和版本。每次调用模型前重新认证并用一条查询复核整组文件的可见性和版本。任意文件撤权或原件替换会终止生成。引用可由本人再次显式提交，不写入消息历史。
-
-### 附上上下文
-
-点击「添加上下文」，可附上当前集合页面或已保存记录的编号。可再添加最多十项提示或记录，勾选要提供的字段，也可以为记录填写可视元素标识。发送前点击附件可移除。调用 Chat 时的变量示例如下。
-
-```json
-{"prompt":"看一下","context":{"page":{"collection":"products","item":"1"},"attachments":[{"prompt":"简洁回答"},{"products":{"id":"1","fields":["stock"],"element":"card"}}]}}
-```
-
-附件仅供本轮使用。每次向模型发送请求前，宿主重新读取授权字段。记录不存在或权限不足时停止本轮。对话历史不保存附件快照，模型的回复仍可能引用这些内容。
-
-### 审批通知
-
-本人需要决定的操作进入通知收件箱。在「AI 操作待确认」上点击可打开仍在运行的对应对话，核对参数后再决定。标记已读不会代为批准，仍可从助手的待办查看。没有关联对话的固定任务通过 Pending 和 Review 处理。决定、取消或过期回收时，数据库同时将该任务的未读通知标记为已读。通知不含模型参数或回答，不投递到邮箱。
-
-```graphql
-query ReviewNotice($run: String!) {
-  notifications(where: {reviewRun: {eq: $run}}, orderBy: {id: asc}) {
-    id reviewRun subject state
-  }
-}
-```
-
-已有示例库升级前先停止所有写入，处理完旧待办。旧通知保留，升级不补发历史审批。执行以下变更后，按[示例初始化](../examples/cms/main.go)和[三库触发器生成](../examples/cms/activity.go)安装 settle_review，并按[邮件队列](../examples/cms/notification_mail.go)重建 queue_notification。PostgreSQL 同步替换对应触发函数。缺少 settle_review 会导致决定后通知仍为未读，沿用原邮件触发器会错误地发送审批邮件。
-
-```sql
-ALTER TABLE app_notifications ADD COLUMN review_run VARCHAR(40);
-CREATE INDEX notification_review ON app_notifications(review_run);
-```
-
-### 库存查询审批
-
-提问前可在「本次向模型提供库存」选择「每次询问」或「本轮自动允许」。默认禁用，每轮结束后恢复禁用。允许时会向模型提供该账号可读的商品编号和库存量，后续问答也可能引用回复里的库存信息。模型只能指定一个商品编号，不能提供查询文档。
-
-重新打开助手，点击「待确认」进入对应对话。Pending 返回本人仍有效的待办，使用 runId 翻页，使用 cursor 提交决定。普通库存工具的 origin 为空。调用 Chat 时可将 stock 设为 `ask`。订阅 Generation 收到 asking 后展示 body 中的商品编号。将该事件的 cursor 传给 Review 的 question，id 仍用本次 runId。拒绝时只向模型返回拒绝消息。允许后以当前权限执行 `products(id: $id) { id stock }`，结果始终为列表。等待期间可关闭面板再打开，或用 Cancel 停止。审批时间计入两分钟任务上限，过期后请重新提问。
-
-`always` 允许本轮内的多次库存查询。`disabled` 不向模型声明这个工具。启用多实例时各实例要共享任务表和引擎游标密钥，才能在另一实例直接复用已收到的游标。
-
 ## 仅新增表单
 
 只给账号授予文章的新增权限和标题字段时，工作台只展示新增入口。提交后提示成功，不请求主键、列表、详情、计数或记录订阅。没有权限填写必填字段时，集合不显示。账号获得读取权限后，刷新权限即可按可读字段浏览记录。
@@ -353,7 +247,7 @@ mutation TrackPage($page: String!) {
 
 ## 接入自己的服务
 
-在 [Go 宿主](../examples/cms/main.go) 通过 `Config.Extensions` 注册 `cms.Register(collections, defaults)`，用 `map[string]cms.Collection` 指定可管理表，键和字段提示使用物理名。配置 `StripTablePrefixes: []string{"app_"}` 后，`app_products` 对应 `products`。展示名称、默认显示列和输入控件由宿主提供。集合的 `Display` 同时为引擎登记[名称提示](operations.md#名称提示)的显示列，不要对同一表重复登记。工作台仍通过授权后的 `cms.display` 选择显示字段。CMS 选表只决定工作台范围，数据库访问范围由资源白名单和 Policy 控制，必须独立配置。
+在 [Go 宿主](../examples/cms/main.go) 中导入 `gitee.com/ichaly/gql2sql/examples/cmsmeta`，通过 `Config.Extensions` 注册 `cmsmeta.Register(collections, defaults)`，用 `map[string]cmsmeta.Collection` 指定可管理表，键和字段提示使用物理名。配置 `StripTablePrefixes: []string{"app_"}` 后，`app_products` 对应 `products`。展示名称、默认显示列和输入控件由宿主提供。集合的 `Display` 同时为引擎登记[名称提示](operations.md#名称提示)的显示列，不要对同一表重复登记。工作台仍通过授权后的 `cms.display` 选择显示字段。CMS 选表只决定工作台范围，数据库访问范围由资源白名单和 Policy 控制，必须独立配置。
 
 ```graphql
 query Studio {
@@ -665,6 +559,18 @@ subscription Stock { lowStock { countRows } }
 ```
 
 首次创建只返回新规则编号。读取本人规则后分别使用 flowHash 和 actionHash。预览传入 preview 及 `[{"count":2}]`，批准传 approve 并省略样本，撤回传 reject。宿主每三秒核对有效规则。当前可见库存低于 20 的商品数量首次为正或变化为正时提醒，重复快照去重。投递前在同一事务内以收件人身份重查补货清单，失去权限或清单已空时不创建通知。通过审核的提醒沿用现有站内通知、邮件队列和账号语言。投递成功后撤回审核不会删除已产生的通知。连续五次订阅失败后提醒停止。恢复补货权限后，重新打开提醒窗口并选择「重新启动」。重启保留原审批与已处理位置。
+
+### 审批通知
+
+有审批流程的宿主可按任务编号查询本人收到的通知。标记已读与审批决定相互独立。示例的[审批测试](../examples/cms/approval_test.go)演示如何在任务决定、取消或过期时同步标记已读，通知不含审批参数，也不进入邮件队列。
+
+```graphql
+query ReviewNotice($run: String!) {
+  notifications(where: {reviewRun: {eq: $run}}, orderBy: {id: asc}) {
+    id reviewRun subject state
+  }
+}
+```
 
 ### 邮件通知
 
@@ -1806,7 +1712,7 @@ sh scripts/test-s3.sh
 
 在草稿详情打开「历史版本」，按编号倒序查看差异。每次最多显示 20 条，可用「加载更早版本」继续。点击「载入此版本」进入只读预览，取消不修改数据库。点击「保存」后，服务端重新读取指定版本。文章恢复标题、正文、作者、分类和日期，译文仅恢复标题和正文。审核状态、所属原文和语言保持不变。已删除的目标不会重新创建。
 
-`cms.Collection` 的 `History`、`HistoryKey`、`HistoryFields` 分别指定只读历史表、归属列和允许恢复的同名物理列。CMS 扩展按配置登记[快照恢复](operations.md#从只读快照恢复)。客户端从自省读取 `restore` 参数类型，从集合元数据读取公开列名。缺少任意一列的读取、比较或写入能力时不提供整版恢复。
+`cmsmeta.Collection` 的 `History`、`HistoryKey`、`HistoryFields` 分别指定只读历史表、归属列和允许恢复的同名物理列。CMS 示例包按配置登记[快照恢复](operations.md#从只读快照恢复)。客户端从自省读取 `restore` 参数类型，从集合元数据读取公开列名。缺少任意一列的读取、比较或写入能力时不提供整版恢复。
 
 ```graphql
 mutation Restore($input: ArticlesRestore!) {

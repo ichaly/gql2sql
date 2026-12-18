@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/outbox"
+	"gitee.com/ichaly/gql2sql/examples/outbox"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -99,7 +99,7 @@ func (my *Inbox) Load(ctx context.Context, owner, id, fence string) (Position, e
 // deliveries are skipped, but returning to a prior value is a new event.
 func (my Position) Record(ctx context.Context, result *gql.Result, frame Frame) (Position, bool, error) {
 	cursor := frame.Cursor
-	if err := frame.validate(); err != nil {
+	if err := frame.Normalize(); err != nil {
 		return my, false, err
 	}
 	if my.inbox == nil {

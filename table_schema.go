@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/internal/quicksearch"
+	"gitee.com/ichaly/gql2sql/catalog/quicksearch"
 	"github.com/ettle/strcase"
 	"maps"
 	"slices"

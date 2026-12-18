@@ -1,4 +1,4 @@
-package watch_test
+package main
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"gitee.com/ichaly/gql2sql/extensions/watch"
+	"gitee.com/ichaly/gql2sql/examples/watch"
 )
 
 // GraphJin serv/watch_flow_test.go:36-174.
@@ -35,11 +35,11 @@ func TestTriageContract(t *testing.T) {
 	}))
 	defer server.Close()
 	transport := server.Client().Transport
-	cfg := watch.TriageConfig{Endpoint: server.URL, Model: "sample", Instruction: "Check changes", Window: time.Minute}
+	cfg := TriageConfig{Endpoint: server.URL, Model: "sample", Instruction: "Check changes", Window: time.Minute}
 	allow := func(ctx context.Context) error { return ctx.Err() }
-	newFlow := func(c watch.TriageConfig) *watch.Triage {
+	newFlow := func(c TriageConfig) *Triage {
 		t.Helper()
-		f, err := watch.NewTriage(c, transport, allow)
+		f, err := NewTriage(c, transport, allow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,7 +48,7 @@ func TestTriageContract(t *testing.T) {
 	for _, bad := range []string{"", "http://example.invalid", "https://example.invalid?from=host", "https://example.invalid/#section"} {
 		c := cfg
 		c.Endpoint = bad
-		if _, err := watch.NewTriage(c, transport, allow); err == nil {
+		if _, err := NewTriage(c, transport, allow); err == nil {
 			t.Fatal(bad)
 		}
 	}
@@ -56,12 +56,12 @@ func TestTriageContract(t *testing.T) {
 	if len(f.Hash()) != 64 || f.Hash() != newFlow(cfg).Hash() {
 		t.Fatal("unstable review")
 	}
-	for _, change := range []func(*watch.TriageConfig){
-		func(c *watch.TriageConfig) { c.Instruction += "!" },
-		func(c *watch.TriageConfig) { c.Window *= 2 },
-		func(c *watch.TriageConfig) { c.Model += "2" },
-		func(c *watch.TriageConfig) { c.ServiceTier = "standard" },
-		func(c *watch.TriageConfig) { c.Endpoint += "/v2" },
+	for _, change := range []func(*TriageConfig){
+		func(c *TriageConfig) { c.Instruction += "!" },
+		func(c *TriageConfig) { c.Window *= 2 },
+		func(c *TriageConfig) { c.Model += "2" },
+		func(c *TriageConfig) { c.ServiceTier = "standard" },
+		func(c *TriageConfig) { c.Endpoint += "/v2" },
 	} {
 		c := cfg
 		change(&c)
@@ -72,10 +72,10 @@ func TestTriageContract(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	sample := map[string]any{"count": 1}
-	check := func(f *watch.Triage, hash string) {
+	check := func(f *Triage, hash string) {
 		t.Helper()
 		frame, err := f.Run(ctx, hash, sample)
-		if err == nil || frame != (watch.Frame{Outcome: watch.FlowFailed}) || frame.Verdict() != "" {
+		if err == nil || frame != (watch.Frame{Outcome: watch.FlowFailed}) || verdict(frame) != "" {
 			t.Fatal(frame, err)
 		}
 	}
@@ -109,7 +109,7 @@ func TestTriageContract(t *testing.T) {
 	for _, v := range []string{"notify", "digest", "discard"} {
 		reply <- fmt.Sprintf(format, strings.Replace(valid, "notify", v, 1))
 		frame, err := f.Run(ctx, f.Hash(), sample)
-		if err != nil || frame.Verdict() != v || v == "digest" && frame.Window != time.Minute || v == "discard" && frame != (watch.Frame{Outcome: watch.Suppressed}) {
+		if err != nil || verdict(frame) != v || v == "digest" && frame.Window != time.Minute || v == "discard" && frame != (watch.Frame{Outcome: watch.Suppressed}) {
 			t.Fatal(frame, err)
 		}
 	}
@@ -125,7 +125,7 @@ func (my *blockedTransport) RoundTrip(*http.Request) (*http.Response, error) {
 func TestTriageCancel(t *testing.T) {
 	transport := new(blockedTransport)
 	wait := make(chan struct{})
-	flow, err := watch.NewTriage(watch.TriageConfig{Endpoint: "https://example.invalid", Model: "test", Window: time.Minute, Instruction: "review"}, transport, func(ctx context.Context) error {
+	flow, err := NewTriage(TriageConfig{Endpoint: "https://example.invalid", Model: "test", Window: time.Minute, Instruction: "review"}, transport, func(ctx context.Context) error {
 		close(wait)
 		<-ctx.Done()
 		return ctx.Err()

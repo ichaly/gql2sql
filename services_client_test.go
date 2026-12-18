@@ -12,8 +12,8 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/health"
-	"gitee.com/ichaly/gql2sql/extensions/runs"
+	"gitee.com/ichaly/gql2sql/examples/health"
+	"gitee.com/ichaly/gql2sql/examples/runs"
 )
 
 func TestServicesClient(t *testing.T) {

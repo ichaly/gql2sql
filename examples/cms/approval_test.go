@@ -1,21 +1,86 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/extensions/runs"
+	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/examples/runs"
 )
 
-// Exercise a host-selected operation, never a model-supplied document.
+const taskDDL = `
+CREATE TABLE __gql2sql_task_threads(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(64) NOT NULL,slot INTEGER NOT NULL,title VARCHAR(100) NOT NULL,turn_no INT NOT NULL,CONSTRAINT __gql2sql_task_threads_slot UNIQUE(owner_ref,slot));
+CREATE TABLE __gql2sql_task_runs(id VARCHAR(40) PRIMARY KEY,owner_ref VARCHAR(64) NOT NULL,active_key VARCHAR(40),lease_until BIGINT,state VARCHAR(16) NOT NULL,revision BIGINT NOT NULL,thread_id VARCHAR(40),turn_no INT,UNIQUE(owner_ref,active_key),UNIQUE(thread_id,turn_no),FOREIGN KEY(thread_id) REFERENCES __gql2sql_task_threads(id) ON DELETE CASCADE);
+CREATE INDEX task_expiry ON __gql2sql_task_runs(lease_until,id);
+CREATE TABLE __gql2sql_task_events(run_id VARCHAR(40) NOT NULL,revision BIGINT NOT NULL,kind VARCHAR(16) NOT NULL,body TEXT NOT NULL,PRIMARY KEY(run_id,revision),FOREIGN KEY(run_id) REFERENCES __gql2sql_task_runs(id) ON DELETE CASCADE);
+`
+
+// Only the approval and stock tests need a durable task store.
+func setupTasks(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for stmt := range strings.SplitSeq(strings.TrimSpace(taskDDL), ";\n") {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, table := range []string{"__gql2sql_task_events", "__gql2sql_task_runs", "__gql2sql_task_threads"} {
+			if _, err := db.Exec("DROP TABLE " + table); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+}
+
+func taskOwner(ctx context.Context) (string, error) {
+	who, _ := ctx.Value(identity{}).(session)
+	if who.id == "" || who.share != "" || !who.read {
+		return "", unavailable
+	}
+	return digest(who.tenant + "\x00" + who.id), nil
+}
+
+type proposalOwner struct{}
+
+func reviewStore(db *sql.DB, d catalog.Dialect) *runs.Store {
+	store := runs.New(db, d, "__gql2sql_task_runs", "__gql2sql_task_events")
+	b := d.Bind
+	// Keep the private proposal out of the inbox.
+	insert := `INSERT INTO app_notifications(tenant_id,recipient,review_run,subject)
+ SELECT a.tenant_id,a.id,r.id,CASE WHEN a.ui_language='en-US' THEN 'Approval requested' ELSE '操作待确认' END
+ FROM app_accounts a JOIN __gql2sql_task_runs r ON r.owner_ref=` + b(1) + `
+ WHERE r.id=` + b(2) + " AND a.id=" + b(3) + " AND a.tenant_id=" + b(4) + " AND a.status='active'"
+	store.OnReview = func(ctx context.Context, tx *sql.Tx, id string) error {
+		owner, err := taskOwner(ctx)
+		if err != nil {
+			return err
+		}
+		who := ctx.Value(identity{}).(session)
+		result, err := tx.ExecContext(ctx, insert, owner, id, who.id, who.tenant)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return unavailable
+		}
+		return nil
+	}
+	return store
+}
+
+// Exercise a fixed host operation across a restart.
 func TestHeldFlow(t *testing.T) {
 	db, d := storageDB(t)
+	setupTasks(t, db)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	if _, err := db.ExecContext(ctx, "INSERT INTO app_articles(id,tenant_id,title,status) VALUES(981009,'A','held','draft')"); err != nil {
@@ -30,10 +95,21 @@ func TestHeldFlow(t *testing.T) {
 		t.Helper()
 		cfg := config(d, security{}, nil)
 		cfg.CursorKey = key
-		var g generation
-		if err := g.register(lifetime, &cfg, db, d); err != nil {
-			t.Fatal(err)
+		// A queued proposal must still belong to the same active user and tenant.
+		authenticate := cfg.Authenticate
+		cfg.Authenticate = func(ctx context.Context, r engine.Runner) (context.Context, error) {
+			expected, _ := ctx.Value(proposalOwner{}).(string)
+			fresh, err := authenticate(ctx, r)
+			if err != nil || fresh == nil || expected == "" {
+				return fresh, err
+			}
+			if got, err := taskOwner(fresh); err != nil || got != expected {
+				return nil, unavailable
+			}
+			return fresh, nil
 		}
+		tasks := reviewStore(db, d)
+		cfg.Extensions = append(cfg.Extensions, tasks.Events("taskEvents", taskOwner), tasks.Review("reviewTask", "pendingTasks", "taskEvents", taskOwner))
 		api, err := engine.New(lifetime, db, d, cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -44,7 +120,7 @@ func TestHeldFlow(t *testing.T) {
 	actor := session{id: "editor"}
 	user := actor.context(ctx)
 	issuer := session{id: "editor", tenant: "A", read: true}.context(ctx)
-	owner, err := aiOwner(issuer)
+	owner, err := taskOwner(issuer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +130,7 @@ func TestHeldFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Exec("DELETE FROM app_notifications WHERE review_run="+d.Bind(1), id)
 	check := func(status string, count int) {
 		t.Helper()
 		var got string
@@ -73,16 +150,16 @@ func TestHeldFlow(t *testing.T) {
 	}
 	check("draft", 0)
 	type row = map[string]any
-	res := api.Execute(user, `{aiPendingTools{runId body cursor}}`, "", nil)
+	res := api.Execute(user, `{pendingTasks{runId body cursor}}`, "", nil)
 	if len(res.Errors) > 0 {
 		t.Fatal(res.Errors)
 	}
-	items := res.Data.(row)["aiPendingTools"].([]any)
+	items := res.Data.(row)["pendingTasks"].([]any)
 	if len(items) != 1 || items[0].(row)["runId"] != id || items[0].(row)["body"] != preview {
 		t.Fatal(items)
 	}
-	res = api.Execute(user, `mutation($id:ID!,$cursor:String!){reviewAiTool(runId:$id,cursor:$cursor,allow:true){runId}}`, "", row{"id": id, "cursor": items[0].(row)["cursor"]})
-	if len(res.Errors) > 0 || res.Data.(row)["reviewAiTool"].(row)["runId"] != id {
+	res = api.Execute(user, `mutation($id:ID!,$cursor:String!){reviewTask(runId:$id,cursor:$cursor,allow:true){runId}}`, "", row{"id": id, "cursor": items[0].(row)["cursor"]})
+	if len(res.Errors) > 0 || res.Data.(row)["reviewTask"].(row)["runId"] != id {
 		t.Fatal(res)
 	}
 	stop()
@@ -98,7 +175,7 @@ func TestHeldFlow(t *testing.T) {
 		if p.Owner != owner || p.Label != label || p.Preview != preview {
 			return "", unavailable
 		}
-		work := context.WithValue(actor.context(ctx), toolOwner{}, p.Owner)
+		work := context.WithValue(actor.context(ctx), proposalOwner{}, p.Owner)
 		result := api.ExecuteOn(work, tx, submit, "", nil)
 		if len(result.Errors) > 0 {
 			return "", result.Errors[0]
@@ -137,12 +214,32 @@ func TestHeldFlow(t *testing.T) {
 func TestReviewInbox(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := t.Context()
+	driver := cmp.Or(os.Getenv("CMS_QUOTA_TEST_DRIVER"), "sqlite3")
+	if driver == "pgx" {
+		t.Cleanup(func() {
+			if _, err := db.Exec("DROP FUNCTION log_settle_review()"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	setupTasks(t, db)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := installTrigger(tx, driver, "settle_review", "__gql2sql_task_runs", "AFTER", "UPDATE", "OLD.state IN ('asking','held') AND NEW.state<>OLD.state", "UPDATE app_notifications SET state='read' WHERE review_run=OLD.id AND state='unread'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO app_accounts(id,tenant_id,name,role,email,password_hash,email_notifications,ui_language) VALUES('reviewer','A','Reviewer','editor','reviewer@example.invalid','unused',TRUE,'en-US')`); err != nil {
 		t.Fatal(err)
 	}
 	defer db.Exec("DELETE FROM app_accounts WHERE id='reviewer'")
 	user := session{id: "reviewer", tenant: "A", read: true}.context(ctx)
-	owner, err := aiOwner(user)
+	owner, err := taskOwner(user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +267,7 @@ func TestReviewInbox(t *testing.T) {
 				t.Fatal(action, actor, result.Errors, result.Data)
 			}
 		}
-		note := row{"reviewRun": id, "subject": "AI approval requested", "state": "unread", "message": nil}
+		note := row{"reviewRun": id, "subject": "Approval requested", "state": "unread", "message": nil}
 		check("reviewer", []any{note})
 		check("publisher", []any{})
 		check("other", []any{})
@@ -184,7 +281,7 @@ func TestReviewInbox(t *testing.T) {
 		case "cancel":
 			err = peer.Cancel(ctx, owner, id)
 		case "expire":
-			if _, err = db.Exec("UPDATE __gql2sql_ai_runs SET lease_until=0 WHERE id="+d.Bind(1), id); err != nil {
+			if _, err = db.Exec("UPDATE __gql2sql_task_runs SET lease_until=0 WHERE id="+d.Bind(1), id); err != nil {
 				t.Fatal(err)
 			}
 			var n int
@@ -204,7 +301,7 @@ func TestReviewInbox(t *testing.T) {
 		if _, err := db.Exec("DELETE FROM app_notifications WHERE review_run="+d.Bind(1), id); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("DELETE FROM __gql2sql_ai_runs WHERE id="+d.Bind(1), id); err != nil {
+		if _, err := db.Exec("DELETE FROM __gql2sql_task_runs WHERE id="+d.Bind(1), id); err != nil {
 			t.Fatal(err)
 		}
 	}

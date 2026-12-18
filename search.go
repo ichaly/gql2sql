@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/internal/quicksearch"
+	"gitee.com/ichaly/gql2sql/catalog/quicksearch"
 	"github.com/gql-go/graphql/language/ast"
 )
 

@@ -15,7 +15,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -31,7 +31,7 @@ INSERT INTO app_operations(id,tenant_id,flow_id,step,kind,role) VALUES(1,'A',1,1
 
 var outputKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
-func registerFlows(cfg *engine.Config, collections map[string]cms.Collection, steps []cms.Transition, d catalog.Dialect, notices mailWake) map[string][]string {
+func registerFlows(cfg *engine.Config, collections map[string]cmsmeta.Collection, steps []cmsmeta.Transition, d catalog.Dialect, notices mailWake) map[string][]string {
 	access := make(map[string][]string, len(eventSources)*2)
 	locations := []string{"both", "collection", "item"}
 	values := gql.EnumValueConfigMap{}
@@ -97,7 +97,7 @@ func registerFlows(cfg *engine.Config, collections map[string]cms.Collection, st
 			if err != nil {
 				return nil, err
 			}
-			req := flowRequest{notices: notices, collection: collection, transition: cms.Transition{Name: "manual"}, ids: args["keys"].([]any), flowID: id}
+			req := flowRequest{notices: notices, collection: collection, transition: cmsmeta.Transition{Name: "manual"}, ids: args["keys"].([]any), flowID: id}
 			req.raw, _ = args["values"].(string)
 			err = req.run(ctx, r, d, g.Tenant)
 			return req.result, err
@@ -167,8 +167,8 @@ func registerFlows(cfg *engine.Config, collections map[string]cms.Collection, st
 	for i, s := range steps {
 		events[i] = s.Name
 	}
-	event := cms.Label{Zh: "触发事件", En: "Trigger", Options: append(events, "manual")}
-	collections["app_flows"] = cms.Collection{Zh: "自动化流程", En: "Flows", Display: "name", Fields: map[string]cms.Label{
+	event := cmsmeta.Label{Zh: "触发事件", En: "Trigger", Options: append(events, "manual")}
+	collections["app_flows"] = cmsmeta.Collection{Zh: "自动化流程", En: "Flows", Display: "name", Fields: map[string]cmsmeta.Label{
 		"tags":           {Zh: "流程标签", En: "Flow tags"},
 		"description":    {Zh: "流程说明", En: "Flow description", Control: "textarea"},
 		"location":       {Zh: "显示位置", En: "Location", Control: "flowLocation", Options: locations},
@@ -177,7 +177,7 @@ func registerFlows(cfg *engine.Config, collections map[string]cms.Collection, st
 		"confirmation":   {Zh: "确认表单", En: "Confirmation form", Control: "flowConfirmation"},
 		"entry_step":     {Zh: "入口步骤", En: "Entry step"}, "name": {Zh: "流程名称", En: "Flow name"}, "event": event, "state": {Zh: "运行状态", En: "Status", Options: []string{"paused", "active"}},
 	}}
-	collections["app_operations"] = cms.Collection{Zh: "流程操作", En: "Operations", Display: "kind", Fields: map[string]cms.Label{
+	collections["app_operations"] = cmsmeta.Collection{Zh: "流程操作", En: "Operations", Display: "kind", Fields: map[string]cmsmeta.Label{
 		"output_key":   {Zh: "输出键", En: "Output key", Control: "operationOutputKey"},
 		"options":      {Zh: "操作参数", En: "Operation options", Control: "operationOptions"},
 		"flow_id":      {Zh: "所属流程", En: "Flow"},
@@ -187,7 +187,7 @@ func registerFlows(cfg *engine.Config, collections map[string]cms.Collection, st
 		"kind":         {Zh: "操作类型", En: "Operation", Control: "operationType"},
 		"role":         {Zh: "通知角色", En: "Notify role", Control: "notificationRole"},
 	}}
-	collections["app_runs"] = cms.Collection{Zh: "执行记录", En: "Flow logs", Display: "flow_name", Fields: map[string]cms.Label{
+	collections["app_runs"] = cmsmeta.Collection{Zh: "执行记录", En: "Flow logs", Display: "flow_name", Fields: map[string]cmsmeta.Label{
 		"flow_name": {Zh: "流程名称", En: "Flow name"}, "event": event, "collection": {Zh: "集合", En: "Collection"}, "item_ids": {Zh: "批量记录编号", En: "Item IDs"}, "item_id": {Zh: "记录编号", En: "Item ID"}, "actor": {Zh: "触发人", En: "Initiator"}, "created_at": {Zh: "执行时间", En: "Executed at"},
 	}}
 	cfg.Discovery.Overrides = append(cfg.Discovery.Overrides, engine.Resource{Table: "app_flows", Search: engine.Search{CrossField: true, Columns: []string{"name", "description", "event", "state"}}, Arrays: map[string]engine.Array{"targets": {Type: gql.String}, "tags": {Type: gql.String}}}, engine.Resource{Table: "app_runs", JSONRows: map[string]engine.JSONRows{"trace": {Fields: map[string]engine.JSONKey{
@@ -235,7 +235,7 @@ func flowApplies(raw []byte, name string) bool {
 type flowRequest struct {
 	notices    mailWake
 	collection string
-	transition cms.Transition
+	transition cmsmeta.Transition
 	ids        []any
 	flowID     int64
 	raw        string
@@ -243,7 +243,7 @@ type flowRequest struct {
 	result     any
 }
 
-func runFlows(ctx context.Context, r engine.Runner, d catalog.Dialect, tenant string, transition cms.Transition, id any, notices mailWake) error {
+func runFlows(ctx context.Context, r engine.Runner, d catalog.Dialect, tenant string, transition cmsmeta.Transition, id any, notices mailWake) error {
 	req := flowRequest{notices: notices, collection: "articles", transition: transition, ids: []any{id}}
 	return req.run(ctx, r, d, tenant)
 }

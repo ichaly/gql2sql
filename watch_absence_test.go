@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/watch"
+	"gitee.com/ichaly/gql2sql/examples/watch"
 	gql "github.com/gql-go/graphql"
 )
 

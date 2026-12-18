@@ -25,12 +25,11 @@ type Completion struct {
 }
 
 type mutation struct {
-	method, media string
-	required      bool
-	status        int
-	body          *openapi3.Schema
-	encode        func(any) any
-	complete      func(context.Context, Completion)
+	media    string
+	required bool
+	body     *openapi3.Schema
+	encode   func(any) any
+	complete func(context.Context, Completion)
 }
 
 // Compile the inverse of the public field mapping once, including nested lists.
@@ -47,9 +46,7 @@ func requestType(s *openapi3.Schema, name string, parents []*openapi3.Schema) (g
 		if err != nil {
 			return nil, nil, err
 		}
-		if !s.Items.Value.Nullable {
-			typ = gql.NewNonNull(typ)
-		}
+		typ = required(typ, !s.Items.Value.Nullable)
 		if encode == nil {
 			return gql.NewList(typ), nil, nil
 		}
@@ -71,6 +68,7 @@ func requestType(s *openapi3.Schema, name string, parents []*openapi3.Schema) (g
 		encode func(any) any
 	}
 	members := map[string]member{}
+	remap := false
 	fields := gql.InputObjectConfigFieldMap{}
 	for key, ref := range s.Properties {
 		child := ref.Value
@@ -85,16 +83,19 @@ func requestType(s *openapi3.Schema, name string, parents []*openapi3.Schema) (g
 		if err != nil {
 			return nil, nil, err
 		}
-		if !child.Nullable && slices.Contains(s.Required, key) {
-			typ = gql.NewNonNull(typ)
-		}
+		typ = required(typ, !child.Nullable && slices.Contains(s.Required, key))
 		fields[field] = &gql.InputObjectFieldConfig{Type: typ, Description: child.Description}
 		members[field] = member{key, encode}
+		remap = remap || key != field || encode != nil
 	}
 	if len(fields) == 0 {
 		return nil, nil, fmt.Errorf("no writable properties on %s", name)
 	}
-	return gql.NewInputObject(gql.InputObjectConfig{Name: name, Fields: fields}), func(value any) any {
+	typ := gql.NewInputObject(gql.InputObjectConfig{Name: name, Fields: fields})
+	if !remap {
+		return typ, nil, nil
+	}
+	return typ, func(value any) any {
 		obj := value.(map[string]any)
 		result := make(map[string]any, len(obj))
 		for field, v := range obj {
@@ -130,9 +131,7 @@ func (my *operation) registerWrite(schema *engine.Schema, field gql.Field, op *o
 			return err
 		}
 		w.encode = encode
-		if ref.Value.Required && !w.body.Nullable {
-			typ = gql.NewNonNull(typ)
-		}
+		typ = required(typ, w.required && !w.body.Nullable)
 		field.Args["body"] = &gql.ArgumentConfig{Type: typ, Description: ref.Value.Description}
 	}
 	fields := gql.Fields{"statusCode": {Type: gql.NewNonNull(gql.Int)}, "operationId": {Type: gql.NewNonNull(gql.String)}, "requestId": {Type: gql.NewNonNull(gql.ID)}}
@@ -141,10 +140,10 @@ func (my *operation) registerWrite(schema *engine.Schema, field gql.Field, op *o
 		if err != nil || status < 200 || status >= 300 {
 			continue
 		}
-		if w.status != 0 {
+		if my.status != 0 {
 			return errors.New("expected one success status")
 		}
-		w.status = status
+		my.status = status
 		if status == http.StatusNoContent {
 			continue
 		}
@@ -153,22 +152,13 @@ func (my *operation) registerWrite(schema *engine.Schema, field gql.Field, op *o
 			return errors.New("expected JSON response schema")
 		}
 		my.media, my.response = "application/json", content.Schema.Value
-		shape := my.response
-		list := shape.Type.Is("array")
-		if list && shape.Items != nil {
-			shape = shape.Items.Value
-		}
-		props, err := responseFields(shape, prefix+"Data", map[string]column{}, nil)
+		out, err := responseType(my.response, prefix+"Data", "", gql.Fields{}, nil, nil)
 		if err != nil {
 			return err
 		}
-		var out gql.Output = gql.NewObject(gql.ObjectConfig{Name: prefix + "Data", Fields: props})
-		if list {
-			out = gql.NewList(responseType(out, shape))
-		}
-		fields["data"] = &gql.Field{Type: responseType(out, my.response)}
+		fields["data"] = &gql.Field{Type: required(out, !my.response.Nullable)}
 	}
-	if w.status == 0 {
+	if my.status == 0 {
 		return errors.New("missing success status")
 	}
 	return schema.ExternalMutation(my.query.Name, field.Description, field.Args, fields, func(p gql.ResolveParams) (any, error) {
@@ -177,7 +167,7 @@ func (my *operation) registerWrite(schema *engine.Schema, field gql.Field, op *o
 }
 
 func (my *mutation) payload(args map[string]any) ([]byte, error) {
-	if my.body == nil {
+	if my == nil || my.body == nil {
 		return nil, nil
 	}
 	v, ok := args["body"]

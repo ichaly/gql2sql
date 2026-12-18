@@ -22,7 +22,7 @@
 
 | 分组 | 操作数 | 当前范围及待验收项 |
 |---|---:|---|
-| AI | 3 | [结构化生成](#ai-操作与有限事件流)已验证一类本地协议，三项均待完整验收 |
+| AI | 3 | [历史对照](#ai-操作与有限事件流)，三项均未计入通过，现已移除 |
 | Access | 8 | [账号和角色多策略绑定](21-cms.md#账号和角色策略)、继承、并发替换和[账号与角色混选](21-cms.md#批量关联)，已支持[规则标识和排序](#访问规则的持久化差异)，支持跨主体分页、按 UUID 转移和撤销，已支持显式公开读写与无角色账号授权，已接入写后选集回读 |
 | Activity | 2 | 八类内容的增改删活动流、按历史分类筛选商品活动、按当前权限导航及文章和译本快照。记录操作者以及管理员可见的对端地址、客户端和请求来源。详情按当前权限显示前后值，含商品标签集合替换及[商品和标签双向删除快照](21-cms.md#删除标签的关联历史)。已核对[外部商品标签写入](21-cms.md#外部关联变更)。缺其余集合和其他关联 |
 | Assets | 3 | 按版本分段下载原件、缩略图、焦点裁剪、租户 PNG/JPEG 预设、混合文件与目录 ZIP 下载，缺变换链、格式协商和大文件流式下载 |
@@ -59,6 +59,8 @@
 
 ### AI 操作与有限事件流
 
+> 以下生成协议、附件、对话和审批交互是 `81d7c70` 及之前的历史记录。当前版本已移除 AI 模块和界面。库存判定协议仅在本地测试中模拟。
+
 11.17.4 操作清单要求启用 AI 且具有应用访问权限。三项均未计入通过。已有的订阅判定仅验证固定输出协议。
 
 | 上游操作 | 项目验收目标 |
@@ -71,10 +73,10 @@
 
 #### 模型附件
 
-2026-12-17，对照 11.17.4 的[上传入口](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/files/controllers/upload.ts)、[类型清单](https://github.com/directus/directus/blob/v11.17.4/packages/ai/src/files.ts)及[消息转换](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/lib/transform-file-parts.ts)。项目对外用[GraphQL 文件引用](../cms.md#媒体库-pdf)，不公开提供商凭证或远端文件 ID。
+2026-12-17，对照 11.17.4 的[上传入口](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/files/controllers/upload.ts)、[类型清单](https://github.com/directus/directus/blob/v11.17.4/packages/ai/src/files.ts)及[消息转换](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/lib/transform-file-parts.ts)。项目对外用[GraphQL 文件引用](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/docs/cms.md#媒体库-pdf)，不公开提供商凭证或远端文件 ID。
 
-- [可选模块测试](../../extensions/ai/files_test.go)以本地 TLS 服务核对三家上传协议、中文文件名、九种允许类型的规则、50 MiB 边界、取消和错误回执。工具返回后权限失效时仅一次模型请求。
-- [TestAIFile](../../examples/cms/ai_file_test.go) 三库竞态 3/3。单连接跑分片上传、媒体入库、生成引用、对话及订阅。严格验证跨租户、其他账号、原始远端编号、错误版本、撤权和替换原件。独立 SQL 核对持久事件只含提示、普通文本与空错误正文。模拟提供商各收到一次上传和对话。
+- [可选模块测试](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/extensions/ai/files_test.go)以本地 TLS 服务核对三家上传协议、中文文件名、九种允许类型的规则、50 MiB 边界、取消和错误回执。工具返回后权限失效时仅一次模型请求。
+- [TestAIFile](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/examples/cms/ai_file_test.go) 三库竞态 3/3。单连接跑分片上传、媒体入库、生成引用、对话及订阅。严格验证跨租户、其他账号、原始远端编号、错误版本、撤权和替换原件。独立 SQL 核对持久事件只含提示、普通文本与空错误正文。模拟提供商各收到一次上传和对话。
 - 隔离构建将测试宿主的文件与模型请求指向回环模拟服务。三库双存储浏览器专项 30/30，原生成、对话、工具、上下文 24/24，新增 PDF 交互 6/6。核对真实自省、中英文选择、选中时零上传、发送时一次上传、消息形状、下一轮无附件。模拟传输只在临时构建中使用，不进入生产配置。仓库保留 Go 正反例和兼容端点的自省及界面负例。
 - BenchmarkFileUpload 在 M1 Max 上每组 400 ms × 3，1 KiB、8 MiB 两组中位数分别为 40,386、39,058 B/op，均 82 次分配。用 Go overlay 将 multipart 改成预先缓冲，复验相同上传内容后测得 6,975、8,432,652 B/op 和 79、88 次分配。流式拼接减少大文件副本，小文件有固定开销。只测已在内存的字节组装并消费请求体，不含数据库读取、Base64 解码和网络传输。
 - [多份模型附件](#多份模型附件)已接入 PDF。仍缺其他提供商的消息转换、其他媒体交互、真实提供商联调和远端生命周期验证。aiFileUpload 完整操作新增 0。
@@ -83,17 +85,17 @@
 
 固定版[消息转换](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/lib/transform-file-parts.ts)按输入顺序转换文件编号，缺少编号的部分会被过滤。项目采用整组校验，防止模型漏看部分原件后继续作答。沿用工作台每轮十项的数量上限，PDF 引用与页面上下文分别计数。aiChat 只接受 files 列表参数，移除原 file 参数。每个引用来自一次独立的 aiFileUpload，远端已接收的上传不能由本地事务回滚。
 
-- [通用 AI 适配](../../extensions/ai/files_test.go)按顺序检查单文件和十文件，空组、十一项、重复及非法引用均不访问模型。工具返回后再次检查权限，撤权后不发第二次请求。
-- [宿主](../../examples/cms/ai_file_test.go)使用本地 TLS 服务和单连接。逐项核对上传字节、账号与租户隔离、原始远端编号、重复引用、旧参数、文件替换、撤权与订阅事件。独立 SQL 核对持久化事件正文。使用真实自省重建客户端验证上传和对话文档，旧参数被拒。
-- [浏览器](21-cms.md#模型多文件)专项在三库、内联和本地 S3 共 90/90，其中新增 6。核对逆序选择、失败重试、下一轮无附件、上传中关闭对话、真实自省和分段读取回归。使用回环模拟模型，不计在线提供商验收。
+- [通用 AI 适配](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/extensions/ai/files_test.go)按顺序检查单文件和十文件，空组、十一项、重复及非法引用均不访问模型。工具返回后再次检查权限，撤权后不发第二次请求。
+- [宿主](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/examples/cms/ai_file_test.go)使用本地 TLS 服务和单连接。逐项核对上传字节、账号与租户隔离、原始远端编号、重复引用、旧参数、文件替换、撤权与订阅事件。独立 SQL 核对持久化事件正文。使用真实自省重建客户端验证上传和对话文档，旧参数被拒。
+- [浏览器](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/docs/spec/21-cms.md#模型多文件)专项在三库、内联和本地 S3 共 90/90，其中新增 6。核对逆序选择、失败重试、下一轮无附件、上传中关闭对话、真实自省和分段读取回归。使用回环模拟模型，不计在线提供商验收。
 
 本批三库双存储先跑 15 项专项和其余 195 项，随后[主键续页](22-compatibility.md#原始主键与游标文本)修复后新增商品双向分页，复测保存视图和仪表盘跨页。按 Playwright 清单逐项去重，每个环境 211/211，合计 1,266/1,266。宿主附件专项在三库检查两个附件中仅一个仍可读时整组拒绝。
 
 #### 模型附件发送前复核
 
-2026-12-17，[示例宿主](../../examples/cms/ai_file.go) 在读取指定版本 PDF 后，发送给模型提供商之前，对完整 data URL 计算 SHA-256，检查类型与大小。复用消息发送时的校验，再认证原调用者，按当前 get 权限和主键、版本读取 id、fileVersion、mimeType，核对精确版本和 PDF 类型，不再读取原件。已有引用继续整组校验。该检查覆盖读取期间发生的变化，不能撤回提供商已经收到的数据。
+2026-12-17，[示例宿主](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/examples/cms/ai_file.go) 在读取指定版本 PDF 后，发送给模型提供商之前，对完整 data URL 计算 SHA-256，检查类型与大小。复用消息发送时的校验，再认证原调用者，按当前 get 权限和主键、版本读取 id、fileVersion、mimeType，核对精确版本和 PDF 类型，不再读取原件。已有引用继续整组校验。该检查覆盖读取期间发生的变化，不能撤回提供商已经收到的数据。
 
-[宿主专项](../../examples/cms/ai_file_test.go) 三库竞态 6/6。TestAIFile 确认撤权、版本替换和内联内容与版本不一致时没有上传请求，正常上传两次、可用对话两次。TestAIFileTransfer 用 MinIO 客户端访问回环 HTTP 测试对象服务，发出 PDF 头后分别截断、等长改写、取消和替换数据库版本，四次都返回错误且模型请求累计为零。完整读取后只上传一次。另用真实浏览器和本地 S3 核对多附件顺序及重试。没有调用在线模型。
+[宿主专项](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/examples/cms/ai_file_test.go) 三库竞态 6/6。TestAIFile 确认撤权、版本替换和内联内容与版本不一致时没有上传请求，正常上传两次、可用对话两次。TestAIFileTransfer 用 MinIO 客户端访问回环 HTTP 测试对象服务，发出 PDF 头后分别截断、等长改写、取消和替换数据库版本，四次都返回错误且模型请求累计为零。完整读取后只上传一次。另用真实浏览器和本地 S3 核对多附件顺序及重试。没有调用在线模型。
 
 同机 Apple M1 Max、SQLite 内联、单连接、Go 1.27.4。临时 overlay 对 6969a9f、直接计算摘要和最终实现各测三轮，每轮三次上传。回环适配核对 multipart 原件 SHA-256、大小和次数。下表为各指标中位数，累计分配不代表峰值。额外开销包含发送前重新认证、一次元数据查询和摘要校验。其他验证并行，耗时仅供参考。
 
@@ -127,17 +129,17 @@
 
 #### 结构化生成进度
 
-[Directus 表单工具](https://github.com/directus/directus/blob/v11.17.4/app/src/components/v-form/composables/use-ai-tools.ts)按当前表单可见字段和输入结构定义操作。项目[工作台](../../cms/src/AiDraft.vue)从自省发现可用的突变与订阅，提取当前表单的可编辑文本字段，显式预览、重新生成、停止和应用。未接入读取表单原值的工具、非文本字段和协作工具调用。
+[Directus 表单工具](https://github.com/directus/directus/blob/v11.17.4/app/src/components/v-form/composables/use-ai-tools.ts)按当前表单可见字段和输入结构定义操作。项目[工作台](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/cms/src/AiDraft.vue)从自省发现可用的突变与订阅，提取当前表单的可编辑文本字段，显式预览、重新生成、停止和应用。未接入读取表单原值的工具、非文本字段和协作工具调用。
 
-[协议专项](../../extensions/ai/object_test.go)八个流分支核对正常片段、超出浮点安全整数范围的精确约束、多余属性、结构不匹配、截断、缺少终止标记、无正常停止原因、重复属性。另一个独立用例对照[上游对象限定](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/utils/add-additional-properties-to-json-schema.ts)，验证数组、联合类型、definitions 和 $defs 中的对象同样拒绝额外属性，保留示例中的字面值。另验证无效结构、外部引用、过低令牌上限和回调失败。[CMS 宿主](../../examples/cms/ai_test.go)临时三库竞态 3/3，关闭时无公开字段，开启后只允许本人读取和取消。两次启动共两次模型请求，重复启动、读取、重连和拒绝不额外发起请求。使用本机 TLS 模拟 Chat Completions 服务，未连接在线提供商。
+[协议专项](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/extensions/ai/object_test.go)八个流分支核对正常片段、超出浮点安全整数范围的精确约束、多余属性、结构不匹配、截断、缺少终止标记、无正常停止原因、重复属性。另一个独立用例对照[上游对象限定](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/utils/add-additional-properties-to-json-schema.ts)，验证数组、联合类型、definitions 和 $defs 中的对象同样拒绝额外属性，保留示例中的字面值。另验证无效结构、外部引用、过低令牌上限和回调失败。[CMS 宿主](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/examples/cms/ai_test.go)临时三库竞态 3/3，关闭时无公开字段，开启后只允许本人读取和取消。两次启动共两次模型请求，重复启动、读取、重连和拒绝不额外发起请求。使用本机 TLS 模拟 Chat Completions 服务，未连接在线提供商。
 
-[工作台用例](../../cms/tests/content.spec.ts)由第二个实例连接同一临时库，用本地模型服务核对原有标题未外发，提示及字段准确。中文预览与应用后独立 SQL 校验文章没有自动保存，停止后校验取消终态和任务组释放，再切到英文检查入口与空提示。GraphQL.js 从示例宿主自省重建 schema，校验[四个示例操作](../cms.md#ai-填写)。仍需验证提供商差异、工具交互和附件等，官方完整操作新增 0。
+[工作台用例](../../cms/tests/content.spec.ts)由第二个实例连接同一临时库，用本地模型服务核对原有标题未外发，提示及字段准确。中文预览与应用后独立 SQL 校验文章没有自动保存，停止后校验取消终态和任务组释放，再切到英文检查入口与空提示。GraphQL.js 从示例宿主自省重建 schema，校验[四个示例操作](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/docs/cms.md#ai-填写)。仍需验证提供商差异、工具交互和附件等，官方完整操作新增 0。
 
 #### 多轮对话
 
-[工作台](../../cms/src/AiChat.vue)通过自省决定入口，复用表单的事件订阅与取消。中英文界面可以新建与选择对话、读取更早的轮次、停止、重连和确认删除。上游 chat 接受消息数组。项目仅接收本次非空提示，由宿主恢复本人历史，避免提交未经授权的历史消息。提示和最近 20 轮成功问答会发给模型。账号与租户隔离、三个对话的上限及按轮分页见[通用任务](22-compatibility.md#多轮历史与隔离)。
+[工作台](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/cms/src/AiChat.vue)通过自省决定入口，复用表单的事件订阅与取消。中英文界面可以新建与选择对话、读取更早的轮次、停止、重连和确认删除。上游 chat 接受消息数组。项目仅接收本次非空提示，由宿主恢复本人历史，避免提交未经授权的历史消息。提示和最近 20 轮成功问答会发给模型。账号与租户隔离、三个对话的上限及按轮分页见[通用任务](22-compatibility.md#多轮历史与隔离)。
 
-[宿主专项](../../examples/cms/ai_test.go)三库聊天和表单竞态 6/6。本机 TLS 模拟服务核对提交内容，跨实例查询与订阅逐条对照，未连接在线模型。GraphQL.js 从自省重建 schema 校验[八个示例操作](../cms.md#ai-填写)。[浏览器](../../cms/tests/content.spec.ts)在输出中途关闭后恢复，刷新后用英文继续第二轮，确认删除。两次提问恰好两次模型调用。
+[宿主专项](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/examples/cms/ai_test.go)三库聊天和表单竞态 6/6。本机 TLS 模拟服务核对提交内容，跨实例查询与订阅逐条对照，未连接在线模型。GraphQL.js 从自省重建 schema 校验[八个示例操作](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/docs/cms.md#ai-填写)。[浏览器](../../cms/tests/content.spec.ts)在输出中途关闭后恢复，刷新后用英文继续第二轮，确认删除。两次提问恰好两次模型调用。
 
 2026-12-17，SQLite、PostgreSQL 18、MySQL 8.4.2 各跑内联和本地 S3 两组 Chromium，六组各 206/206，合计 1,236/1,236。逐组核对上一批 205 项名称和顺序，原项回退 0，每组新增一个 AI 助手场景。根模块、gateway、独立 ai 模块与示例宿主的测试、竞态、vet、构建通过，工作台类型检查和构建通过。
 
@@ -145,19 +147,19 @@
 
 [审批续跑与自动写入](22-compatibility.md#审批续跑与自动写入)使用本地测试宿主复核事务，未增加公开模型写工具或 Directus 完整操作。
 
-[Directus 工具转换](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/utils/chat-request-tool-to-ai-sdk-tool.ts)按名称查内置工具，未指定时默认 ask，always 无需逐次确认。自定义定义仅提供结构，由客户端执行。[流式对话](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/lib/create-ui-stream.ts)限制 10 步。项目中 [ai.Tool](../../extensions/ai/tools.go) 绑定宿主回调，使用同一 Draft 7 校验路径。示例仅允许自省中声明的 stockTool，默认 disabled，不向模型发布工具。启用后可逐次询问或仅本轮允许。客户端不能提供任意执行地址或 GraphQL 文档。
+[Directus 工具转换](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/utils/chat-request-tool-to-ai-sdk-tool.ts)按名称查内置工具，未指定时默认 ask，always 无需逐次确认。自定义定义仅提供结构，由客户端执行。[流式对话](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/lib/create-ui-stream.ts)限制 10 步。项目中 [ai.Tool](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/extensions/ai/tools.go) 绑定宿主回调，使用同一 Draft 7 校验路径。示例仅允许自省中声明的 stockTool，默认 disabled，不向模型发布工具。启用后可逐次询问或仅本轮允许。客户端不能提供任意执行地址或 GraphQL 文档。
 
-[宿主](../../examples/cms/ai_test.go)三库竞态 9/9，覆盖结构化生成、多轮聊天和库存查询。两个引擎共享专用游标密钥，每页一行读回 run、asking、approved、action、result。真实 GraphQL 拒绝其他账号和重复决定，库存查询在执行时重验账号、所属租户、行与字段。已确认另一租户商品只返回空列表、归属不匹配拒绝。追加撤回库存字段权限的专项 3/3，未重复累计。自省重建后由 GraphQL.js 校验[九个示例操作](../cms.md#ai-填写)。
+[宿主](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/examples/cms/ai_test.go)三库竞态 9/9，覆盖结构化生成、多轮聊天和库存查询。两个引擎共享专用游标密钥，每页一行读回 run、asking、approved、action、result。真实 GraphQL 拒绝其他账号和重复决定，库存查询在执行时重验账号、所属租户、行与字段。已确认另一租户商品只返回空列表、归属不匹配拒绝。追加撤回库存字段权限的专项 3/3，未重复累计。自省重建后由 GraphQL.js 校验[九个示例操作](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/docs/cms.md#ai-填写)。
 
-[工作台](../../cms/src/AiChat.vue)刷新后从未决事件恢复确认，允许一次后复核发送给本地模型的商品编号和库存与独立 SQL 一致。下一轮默认关闭，再选择询问并拒绝时仅回传拒绝消息。浏览器在隔离模型服务上验证，未向在线提供商发送请求。
+[工作台](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/cms/src/AiChat.vue)刷新后从未决事件恢复确认，允许一次后复核发送给本地模型的商品编号和库存与独立 SQL 一致。下一轮默认关闭，再选择询问并拒绝时仅回传拒绝消息。浏览器在隔离模型服务上验证，未向在线提供商发送请求。
 
 2026-12-17，SQLite、PostgreSQL 18、MySQL 8.4.2 的内联与本地 S3 六组 Chromium 各 207/207，共 1,242/1,242。逐组核对上批 206 个名称与顺序，原用例回退 0，每组新增一个工具审批场景。完整矩阵使用扫描优化前的宿主。优化后对六组重跑表单、多轮和工具专项共 18/18，未重复累加。根模块、gateway、独立 ai 模块、CMS 宿主的测试、竞态、vet 和构建通过。工作台构建和类型检查通过。Directus 官方完整操作新增 0。
 
 #### 单轮上下文
 
-固定版 [ChatRequest](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/models/chat-request.ts) 接受页面及最多十项附件。[格式化逻辑](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/utils/format-context.ts)将记录、可视元素或提示上下文追加到系统消息。项目采用[可自省引用](../cms.md#附上上下文)。页面路径由集合和可选主键生成，记录由服务端按当次权限读取。用户输入与快照留在本轮用户消息中，避免将客户端内容提升为系统指令。下一轮仅回放问答，回复本身可能含引用数据。
+固定版 [ChatRequest](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/models/chat-request.ts) 接受页面及最多十项附件。[格式化逻辑](https://github.com/directus/directus/blob/v11.17.4/api/src/ai/chat/utils/format-context.ts)将记录、可视元素或提示上下文追加到系统消息。项目采用[可自省引用](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/docs/cms.md#附上上下文)。页面路径由集合和可选主键生成，记录由服务端按当次权限读取。用户输入与快照留在本轮用户消息中，避免将客户端内容提升为系统指令。下一轮仅回放问答，回复本身可能含引用数据。
 
-[工作台](../../cms/src/AiContext.vue)根据 AiAttachment 自省与可读字段交集展示选项，复用关联选择器。中英文用例核对页面、移除提示、元素标识、库存与独立 SQL、下一轮消息全文。新建页仅提供集合，不传 ~new。刷新后待办按任务编号定位到原对话。宿主生成、聊天、工具、上下文三库竞态 12/12，真实自省重建后检查示例文档及变量。本地模型仅用于验证请求与回复协议。
+[工作台](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/cms/src/AiContext.vue)根据 AiAttachment 自省与可读字段交集展示选项，复用关联选择器。中英文用例核对页面、移除提示、元素标识、库存与独立 SQL、下一轮消息全文。新建页仅提供集合，不传 ~new。刷新后待办按任务编号定位到原对话。宿主生成、聊天、工具、上下文三库竞态 12/12，真实自省重建后检查示例文档及变量。本地模型仅用于验证请求与回复协议。
 
 [BenchmarkReferences](../../references_test.go) 在 Apple M1 Max 上按倒序读取十个不同编号，统一选择 name，先逐条核对编号与名称。每组 500 ms，与浏览器并行。对比十次单条调用和一次批量调用，仅统计引用读取，三库均从 10 条 SQL 减至 1 条。不同字段组合、页面主键和宿主身份复核另计。
 
@@ -330,7 +332,7 @@ Apple M1 Max，SQLite 内联，临时 Go 基准将 BenchmarkUploadResolve 换为
 
 ### 审批通知入口
 
-示例复用 [AI 待办与通知](21-cms.md#审批通知)。收件箱列表在阅读状态列隐藏时也读取状态和审批任务，点击未读审批进入对应对话。服务端仅在所属账号仍在同一工作区并处于活跃状态时投递，非收件人无法从通知读取关联编号。处理决定仍须使用当前授权和当前问题游标。此项补强通知和工具交互，未新增完整 Directus 操作。
+历史版本的对话入口已移除。以下为当时的验收记录。示例复用 [AI 待办与通知](21-cms.md#审批通知)。收件箱列表在阅读状态列隐藏时也读取状态和审批任务，点击未读审批进入对应对话。服务端仅在所属账号仍在同一工作区并处于活跃状态时投递，非收件人无法从通知读取关联编号。处理决定仍须使用当前授权和当前问题游标。此项补强通知和工具交互，未新增完整 Directus 操作。
 
 ### 通知提交重试
 

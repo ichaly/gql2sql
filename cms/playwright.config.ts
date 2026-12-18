@@ -33,7 +33,7 @@ export default defineConfig({
     viewport: { width: 1360, height: 930 },
   },
   webServer: {
-    command: `cd ../examples/cms && go build -tags sqlite_fts5,cms_playwright -o "${binary}" . && exec "${binary}" -addr 127.0.0.1:${port} -db "${env.CMS_TEST_DB}"`,
+    command: `cd ../examples/cms && go build -tags sqlite_fts5 -o "${binary}" . && exec "${binary}" -addr 127.0.0.1:${port} -db "${env.CMS_TEST_DB}"`,
     url: origin,
     timeout: 150000,
   },

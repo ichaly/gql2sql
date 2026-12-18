@@ -6,7 +6,7 @@ gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通
 
 [v1.0 验收报告](docs/spec/v1.md#release) · [性能基准与复现方法](docs/spec/v1-performance.md#schema-recheck) · [开发计划与用例规格](docs/spec/README.md)
 
-核心包可以单独使用。宿主按需注册[可选扩展](docs/extensions.md)，示例中的业务角色、发布流程和数据表由宿主定义。
+核心包可以单独使用。可选扩展包括[结构迁移](docs/extensions.md#结构迁移)和 [OpenAPI](docs/extensions.md#openapi-查询)。CMS、文件读写和健康检查见[示例](examples/README.md)，业务角色、流程和表结构由宿主定义。
 
 ## 快速开始
 

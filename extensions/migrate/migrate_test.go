@@ -15,7 +15,7 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	"gitee.com/ichaly/gql2sql/extensions/migrate"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -391,7 +391,7 @@ func TestMigrate(t *testing.T) {
 					t.Helper()
 					catalogue, err := engine.New(ctx, db, c.d, engine.Config{
 						Resources:  []engine.Resource{{Table: "preferences", Fields: []string{"id", "title"}, Tenant: "tenant_id", Operations: []string{"list"}}},
-						Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"preferences": {Singleton: single, Display: "title"}}, nil)},
+						Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"preferences": {Singleton: single, Display: "title"}}, nil)},
 						Policy:     func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{Tenant: "A"}, nil },
 					})
 					if err != nil {

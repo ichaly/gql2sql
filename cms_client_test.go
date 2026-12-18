@@ -10,7 +10,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 )
 
 func TestCMSClient(t *testing.T) {
@@ -30,10 +30,10 @@ func TestCMSClient(t *testing.T) {
 		}}
 		off := setup(t, db, d, &cfg)
 		defer off.Retire()
-		cfg.Extensions = []engine.Extension{cms.Register(map[string]cms.Collection{"app_posts": {
+		cfg.Extensions = []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"app_posts": {
 			Zh: "文章", En: "Posts", Display: "post_title", StateField: "workflow_state", EditableState: "draft", PublishedValue: "live",
-			Fields:      map[string]cms.Label{"workflow_state": {Options: []string{"draft", "live"}}},
-			Transitions: []cms.Transition{{Name: "publishPost", From: "draft", To: "live", Zh: "发布", En: "Publish"}},
+			Fields:      map[string]cmsmeta.Label{"workflow_state": {Options: []string{"draft", "live"}}},
+			Transitions: []cmsmeta.Transition{{Name: "publishPost", From: "draft", To: "live", Zh: "发布", En: "Publish"}},
 		}}, nil)}
 		api := setup(t, db, d, &cfg)
 		defer api.Retire()

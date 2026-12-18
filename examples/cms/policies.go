@@ -11,29 +11,29 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 )
 
 // Roles and accounts use the same optimistic, tenant-scoped membership mutation
 // as other many-to-many relationships. The two link tables keep real foreign keys.
-func registerPolicies(cfg *engine.Config, collections map[string]cms.Collection, d catalog.Dialect) {
+func registerPolicies(cfg *engine.Config, collections map[string]cmsmeta.Collection, d catalog.Dialect) {
 	fields := []string{"id", "policy_name", "owner_kind", "account_id", "role_id", "policy_id", "sort"}
 	cfg.Discovery.Overrides = append(cfg.Discovery.Overrides, engine.Resource{Table: "app_access_rules", View: &engine.View{Key: "id"},
 		Joins:  map[string]engine.Join{"policy": {Table: "app_policies", Column: "policy_id"}, "role": {Table: "app_roles", Column: "role_id"}, "account": {Table: "app_accounts", Column: "account_id"}},
 		Fields: fields, Search: engine.Search{CrossField: true, Columns: fields}})
-	collections["app_access_rules"] = cms.Collection{Actions: []string{"createAccessRules", "updateAccessRules"}, DeleteAction: "deleteAccessRules", Zh: "访问规则", En: "Access rules", Display: "policy_name", Fields: map[string]cms.Label{
+	collections["app_access_rules"] = cmsmeta.Collection{Actions: []string{"createAccessRules", "updateAccessRules"}, DeleteAction: "deleteAccessRules", Zh: "访问规则", En: "Access rules", Display: "policy_name", Fields: map[string]cmsmeta.Label{
 		"owner_kind":  {Zh: "主体类型", En: "Assign to", Options: []string{"role", "account", "public"}},
 		"policy_name": {Zh: "访问策略", En: "Policy"}, "account_id": {Zh: "账号", En: "Account"}, "role_id": {Zh: "角色编号", En: "Role ID"}, "policy_id": {Zh: "策略编号", En: "Policy ID"}, "sort": {Zh: "排序值", En: "Sort order"},
 	}}
 	registerRuleActions(cfg, d)
 	for _, owner := range []string{"role", "account"} {
-		title := cms.Label{Zh: "角色", En: "Role"}
+		title := cmsmeta.Label{Zh: "角色", En: "Role"}
 		if owner == "account" {
-			title = cms.Label{Zh: "账号", En: "Account"}
+			title = cmsmeta.Label{Zh: "账号", En: "Account"}
 		}
 		table := "app_" + owner + "_policies"
 		cfg.Discovery.Overrides = append(cfg.Discovery.Overrides, engine.Resource{Table: table, Writable: []string{"sort"}, Operations: []string{"get", "list", "count", "update"}})
-		collections[table] = cms.Collection{Zh: title.Zh + "策略关联", En: title.En + " policy links", Display: owner + "_id", Fields: map[string]cms.Label{
+		collections[table] = cmsmeta.Collection{Zh: title.Zh + "策略关联", En: title.En + " policy links", Display: owner + "_id", Fields: map[string]cmsmeta.Label{
 			owner + "_id": title, "policy_id": {Zh: "访问策略", En: "Policy"}, "sort": {Zh: "排序值", En: "Sort order"},
 		}}
 		cfg.Many = append(cfg.Many, engine.Many{
@@ -42,7 +42,7 @@ func registerPolicies(cfg *engine.Config, collections map[string]cms.Collection,
 			To:   engine.End{Table: "app_policies", Column: "policy_id"},
 		})
 	}
-	collections["app_policies"] = cms.Collection{Zh: "访问策略", En: "Access policies", Display: "name", Fields: map[string]cms.Label{
+	collections["app_policies"] = cmsmeta.Collection{Zh: "访问策略", En: "Access policies", Display: "name", Fields: map[string]cmsmeta.Label{
 		"name":         {Zh: "策略名称", En: "Policy name"},
 		"description":  {Zh: "说明", En: "Description", Control: "textarea"},
 		"icon":         {Zh: "图标", En: "Icon"},
@@ -51,7 +51,7 @@ func registerPolicies(cfg *engine.Config, collections map[string]cms.Collection,
 	}}
 	collections["app_validations"] = validationCollection()
 	collections["app_field_defaults"] = defaultCollection()
-	collections["app_permissions"] = cms.Collection{Zh: "策略权限", En: "Policy permissions", Display: "collection", Fields: map[string]cms.Label{
+	collections["app_permissions"] = cmsmeta.Collection{Zh: "策略权限", En: "Policy permissions", Display: "collection", Fields: map[string]cmsmeta.Label{
 		"author_id":   {Zh: "授权作者", En: "Allowed author", Control: "grantAuthor"},
 		"category_id": {Zh: "授权分类", En: "Allowed category", Control: "grantCategory"},
 		"policy_id":   {Zh: "所属策略", En: "Policy"},

@@ -9,12 +9,13 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/extensions/runs"
+	"gitee.com/ichaly/gql2sql/examples/runs"
 )
 
 // Only the host picks the operation, cap, actor and notification text.
 func TestStockRule(t *testing.T) {
 	db, d := storageDB(t)
+	setupTasks(t, db)
 	db.SetMaxOpenConns(1)
 	ctx := session{id: "publisher"}.context(t.Context())
 	if _, err := db.Exec("INSERT INTO app_products(id,tenant_id,name,price,stock) VALUES(981101,'A','first',1,0),(981102,'A','second',1,0),(981103,'B','other',1,0)"); err != nil {
@@ -27,7 +28,7 @@ func TestStockRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := runs.New(db, d, "__gql2sql_ai_runs", "__gql2sql_ai_events")
+	store := runs.New(db, d, "__gql2sql_task_runs", "__gql2sql_task_events")
 	type row = map[string]any
 	rule := runs.Rule{Action: "update", Resource: "products", MaxRows: 1, Write: func(ctx context.Context, tx *sql.Tx) ([]any, error) {
 		res := api.ExecuteOn(ctx, tx, `mutation{products(where:{id:{in:[981101,981102,981103]},stock:{eq:0}},update:{stock:10}){id stock}}`, "", nil)

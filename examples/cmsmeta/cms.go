@@ -1,4 +1,4 @@
-package cms
+package cmsmeta
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/internal/quicksearch"
+	"gitee.com/ichaly/gql2sql/catalog/quicksearch"
 	gql "github.com/gql-go/graphql"
 )
 

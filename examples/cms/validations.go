@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 )
 
 var validationActions = []string{"create", "update"}
@@ -25,8 +25,8 @@ var validationFields = slices.DeleteFunc(fieldChoices(), func(name string) bool 
 	return strings.HasSuffix(name, "Id")
 })
 
-func validationCollection() cms.Collection {
-	return cms.Collection{Zh: "写入校验", En: "Write validation", Display: "collection", Fields: map[string]cms.Label{
+func validationCollection() cmsmeta.Collection {
+	return cmsmeta.Collection{Zh: "写入校验", En: "Write validation", Display: "collection", Fields: map[string]cmsmeta.Label{
 		"policy_id":  {Zh: "所属策略", En: "Policy"},
 		"collection": {Zh: "校验集合", En: "Collection", Control: "collection", Options: restrictedCollections},
 		"operation":  {Zh: "写入操作", En: "Operation", Options: validationActions},

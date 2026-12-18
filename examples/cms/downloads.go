@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/extensions/files"
+	"gitee.com/ichaly/gql2sql/examples/files"
 )
 
 func (my *objects) chunks() engine.Extension {

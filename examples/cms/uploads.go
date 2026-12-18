@@ -14,13 +14,12 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/ai"
 	"github.com/gabriel-vasile/mimetype"
 	gql "github.com/gql-go/graphql"
 )
 
 const (
-	maxFile   = ai.MaxFileBytes
+	maxFile   = 50 << 20
 	partSize  = 192 * 1024 // divisible by 3 so encoded parts concatenate without internal padding.
 	uploadDDL = `
 CREATE TABLE app_store(id SMALLINT PRIMARY KEY CHECK(id=1),backend VARCHAR(64),namespace VARCHAR(64));

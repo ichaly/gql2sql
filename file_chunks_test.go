@@ -14,7 +14,7 @@ import (
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"gitee.com/ichaly/gql2sql/extensions/files"
+	"gitee.com/ichaly/gql2sql/examples/files"
 )
 
 func TestFileChunks(t *testing.T) {

@@ -29,7 +29,8 @@ type Frame struct {
 	Severity, Summary string
 }
 
-func (my *Frame) validate() error {
+// Normalize validates the frame and canonicalizes its digest severity.
+func (my *Frame) Normalize() error {
 	if my.Outcome > FlowFailed || my.Outcome != Deliver && (my.Window != 0 || my.Severity != "" || my.Summary != "") {
 		return errors.New("invalid flow outcome")
 	}

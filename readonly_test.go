@@ -10,7 +10,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/extensions/cms"
+	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -33,7 +33,7 @@ func TestReadOnlySource(t *testing.T) {
 				t.Fatal("action ran")
 				return nil, nil
 			}}},
-			Extensions: []engine.Extension{cms.Register(map[string]cms.Collection{"posts": {Display: "title", StateField: "status", EditableState: "draft", PublishedValue: "live", Fields: map[string]cms.Label{"status": {Options: []string{"draft", "live"}}}, Transitions: []cms.Transition{{Name: "publish", From: "draft", To: "live"}}}, "labels": {}}, nil)},
+			Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {Display: "title", StateField: "status", EditableState: "draft", PublishedValue: "live", Fields: map[string]cmsmeta.Label{"status": {Options: []string{"draft", "live"}}}, Transitions: []cmsmeta.Transition{{Name: "publish", From: "draft", To: "live"}}}, "labels": {}}, nil)},
 		}
 		e := setup(t, db, d, &cfg)
 		r := &counting{Runner: db}
