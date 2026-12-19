@@ -58,6 +58,32 @@ func TestAggregateExpression(t *testing.T) {
 				t.Fatalf("%s got %s in %d statements", doc, got, counter.queries.Load()-before)
 			}
 		}
+		t.Run("shared order projection", func(t *testing.T) {
+			cfg := cfg
+			cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "sales", Conditional: []string{"qty"}}}}
+			e := setup(t, db, d, &cfg)
+			const grouped = `groups:sales(orderBy:[{sumQty:desc},{cost:ascNullsLast}],limit:2,after:$after){cost total:sumQty cursor}`
+			const guarded = `items:sales(orderBy:{qty:desc}){id shown:qty(where:{id:{eq:2}})}`
+			// Only the unmodified aggregate may serve as both result and sort key.
+			for _, other := range []string{"", guarded} {
+				doc := "query($after:ID){" + grouped + other + "}"
+				vars := map[string]any{}
+				for _, offset := range []int{0, 2} {
+					trace := &recordQuery{Runner: counter}
+					before := counter.queries.Load()
+					data := success(t, e.ExecuteOn(ctx, trace, doc, "", vars))
+					if counter.queries.Load() != before+1 || strings.Count(trace.query, "SUM(") != 1 {
+						t.Fatalf("expected one statement and one SUM: %s", trace.query)
+					}
+					groups := data["groups"].([]any)
+					checkWindowSQL(t, db, groups, "cost total", fmt.Sprintf("SELECT cost,SUM(qty) FROM sales WHERE tenant_id='A' GROUP BY cost ORDER BY SUM(qty) DESC, (cost IS NULL),cost LIMIT 2 OFFSET %d", offset))
+					if other != "" {
+						checkWindowSQL(t, db, data["items"].([]any), "id shown", "SELECT id,CASE WHEN id=2 THEN qty END FROM sales WHERE tenant_id='A' ORDER BY qty DESC,id")
+					}
+					vars["after"] = groups[1].(map[string]any)["cursor"].(string)
+				}
+			}
+		})
 		const conditional = `query Conditional($n:Int!){
  sales{
   total:aggregate(expr:{sum:{case:{arms:[

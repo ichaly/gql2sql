@@ -17,6 +17,13 @@ import (
 	"github.com/gql-go/graphql/language/ast"
 )
 
+// A sort key keeps the SQL value separate from its optional output alias.
+// A JSON conversion or a guarded projection must not change ordering.
+type orderColumn struct {
+	sql, alias, kind string
+	bucket           bool
+}
+
 type querySlot struct {
 	name, kind string
 	child      *tableProjection
@@ -280,40 +287,39 @@ func (my *tableProjection) dimensions() []string {
 	return slices.Compact(keys)
 }
 
-func (my *tableProjection) timeBuckets(d catalog.Dialect, col func(string) string, args, where map[string]any, groups []string, grouped bool) (map[string]string, error) {
+func (my *tableProjection) timeBuckets(d catalog.Dialect, col func(string) string, args, where map[string]any, groups []string, grouped bool, columns map[string]orderColumn) error {
 	input, ok := args["bucket"].(map[string]any)
 	if !ok {
 		if args["timeZone"] == nil {
-			return nil, nil
+			return nil
 		}
-		return nil, errors.New("timeZone requires bucket")
+		return errors.New("timeZone requires bucket")
 	}
 	calendar, ok := d.(catalog.Calendar)
 	if !ok || !grouped || len(input) == 0 {
-		return nil, errors.New("bucket requires a temporal group and an aggregate")
+		return errors.New("bucket requires a temporal group and an aggregate")
 	}
-	buckets := make(map[string]string, len(input))
 	for name, raw := range input {
 		f := my.physical[name]
 		pattern, ok := raw.(catalog.CalendarUnit)
 		if !ok || my.selected[f] == nil || !slices.Contains(groups, f) {
-			return nil, fmt.Errorf("bucket requires a selected time group and unit for %s", name)
+			return fmt.Errorf("bucket requires a selected time group and unit for %s", name)
 		}
 		value := col(f)
 		var offset string
 		if zone, ok := args["timeZone"].(string); ok {
 			if my.model.columns[f].Type == "date" {
-				return nil, errors.New("timeZone requires a timestamp column")
+				return errors.New("timeZone requires a timestamp column")
 			}
 			var err error
 			offset, err = calendarOffset(value, zone, where[name])
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
-		buckets[f] = calendar.TimeBucket(my.model.columns[f], value, pattern, offset)
+		columns[f] = orderColumn{sql: calendar.TimeBucket(my.model.columns[f], value, pattern, offset), bucket: true}
 	}
-	return buckets, nil
+	return nil
 }
 
 // A path contributes to the cursor scope only when it changes membership or ordering.
@@ -425,12 +431,11 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		boundary, root.backward = before, true
 	}
 	list, _ := args["orderBy"].([]any)
-	capacity := len(list)
-	if capacity > 0 {
-		capacity++
-	} // Allow room for a primary-key tie breaker.
-	orders := make([]string, 0, capacity)
-	directions := make([]string, 0, cap(orders))
+	// Reserve a primary-key tie breaker and cap the two slices separately.
+	n := len(list) + 1
+	columns := make(map[string]orderColumn, min(n, len(selected)))
+	buf := make([]string, 2*n)
+	orders, directions := buf[:0:n], buf[n:n]
 	var scan []string
 	addOrder := func(f, direction string) {
 		dir := orderDirections[direction]
@@ -452,6 +457,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			}
 			priority, priorityColumn = values, column
 			filters[column] = true
+			columns[ordinal] = orderColumn{sql: alias + "." + t.positionColumn, kind: "integer"}
 			addOrder(ordinal, "asc")
 			continue
 		}
@@ -469,6 +475,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			}
 			access.Filters = append(access.Filters, physical)
 			f, v = name+"\x00"+physical, value
+			columns[f] = orderColumn{sql: rel.target.value(my.dialect, access.alias, physical)}
 		}
 		direction, _ := v.(string)
 		if orderDirections[direction].sql == "" {
@@ -504,8 +511,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		groups = projection.dimensions()
 	}
 	where, _ := args["where"].(map[string]any)
-	buckets, err := projection.timeBuckets(my.dialect, col, args, where, groups, grouped)
-	if err != nil {
+	if err := projection.timeBuckets(my.dialect, col, args, where, groups, grouped, columns); err != nil {
 		return root, err
 	}
 	for _, f := range groups {
@@ -554,9 +560,13 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	}
 	var search indexedSearch
 	if m.fullText != nil {
+		var err error
 		search, err = my.compileSearch(t, alias, args, selected, orders, grouped)
 		if err != nil {
 			return root, err
+		}
+		if search.Rank != "" {
+			columns["searchRank"] = orderColumn{sql: search.Rank, kind: "real"}
 		}
 	}
 	_, showCursor := selected["cursor"]
@@ -572,36 +582,14 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			return root, errors.New("group cursors require dimensions without traversal or follow")
 		}
 		delete(selected, "cursor")
-		for _, f := range orders {
-			if f == ordinal {
-				reads[priorityColumn] = true
-			} else if name, column, ok := relatedColumn(f); ok {
-				links[name].Reads = append(links[name].Reads, column)
-				reads[name] = true
-			} else if !(formula && f == "aggregate") && t.measures[f].column == "" && (f != "searchRank" || search.Rank == "") {
-				reads[f] = true
-			}
-			if cursorSelected && selected[f] == nil {
-				selected[f] = nil
-			}
-		}
 	}
 	var grants *cursorGrants
 	if withCursor && (join != nil || where != nil || formulaOrder >= 0) {
 		grants = new(cursorGrants)
 	}
 	expression := func(f string) string {
-		if sql := buckets[f]; sql != "" {
-			return sql
-		}
-		if f == ordinal {
-			return alias + "." + t.positionColumn
-		}
-		if f == "searchRank" && search.Rank != "" {
-			return search.Rank
-		}
-		if name, column, ok := relatedColumn(f); ok {
-			return t.relations[name].target.value(my.dialect, links[name].alias, column)
+		if key, ok := columns[f]; ok {
+			return key.sql
 		}
 		if x, ok := t.measures[f]; ok {
 			if x.column == "*" {
@@ -611,7 +599,30 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 		return col(f)
 	}
-	var formulaSlot, formulaKey string
+	for i, f := range orders {
+		if i == formulaOrder {
+			continue
+		}
+		// A hidden, single-use sort key only needs SQL at rendering time.
+		if _, compiled := columns[f]; !compiled && (withCursor || grouped || windowed || selected[f] != nil) {
+			columns[f] = orderColumn{sql: expression(f)}
+		}
+		if !withCursor {
+			continue
+		}
+		if f == ordinal {
+			reads[priorityColumn] = true
+		} else if name, column, ok := relatedColumn(f); ok {
+			links[name].Reads = append(links[name].Reads, column)
+			reads[name] = true
+		} else if t.measures[f].column == "" && (f != "searchRank" || search.Rank == "") {
+			reads[f] = true
+		}
+		if cursorSelected && selected[f] == nil {
+			selected[f] = nil
+		}
+	}
+	var formulaKey string
 	var formulaScope any
 	root.flat = depth == 0 && (grouped || len(groups) == 0)
 	projections := make([]string, 0, len(selected)+len(orders))
@@ -619,13 +630,20 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	add := func(s querySlot, expr string) {
 		root.flat = root.flat && s.child == nil
 		name := "_v" + strconv.Itoa(len(projections))
+		if key, ok := columns[s.name]; ok {
+			key.kind = s.kind
+			if key.sql == expr {
+				key.alias = name
+			}
+			columns[s.name] = key
+		}
 		projections = append(projections, expr+" AS "+name)
 		projection.slots = append(projection.slots, s)
 	}
 	// Only drivers that encode a column differently in JSON need an override.
 	var native map[int]string
 	addColumn := func(f string) {
-		def, raw := m.columns[f], col(f)
+		def, raw := m.columns[f], expression(f)
 		encoded := my.json.JSONScalar(def, raw)
 		if root.flat && encoded != raw {
 			i := len(projections)
@@ -633,17 +651,14 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 		add(querySlot{name: f, kind: def.Type}, encoded)
 	}
-	rawKey := func(f string) bool { return !grouped || buckets[f] == "" && slices.Contains(groups, f) }
+	rawKey := func(f string) bool { return !grouped || !columns[f].bucket && slices.Contains(groups, f) }
 	for _, f := range sortedKeys(selected) {
 		if f == "__typename" {
 			continue
 		}
-		if f == ordinal {
-			add(querySlot{name: f, kind: "integer"}, expression(f))
-			continue
-		}
-		if f == "searchRank" && search.Rank != "" {
-			add(querySlot{name: f, kind: "real"}, search.Rank)
+		if f == ordinal || f == "searchRank" && search.Rank != "" {
+			key := columns[f]
+			add(querySlot{name: f, kind: key.kind}, key.sql)
 			continue
 		}
 		if expr := search.headlines[f]; expr != "" {
@@ -781,7 +796,10 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 					if err != nil {
 						return root, err
 					}
-					formulaSlot = "_v" + strconv.Itoa(len(projections))
+					if formulaOrder >= 0 {
+						name := "_v" + strconv.Itoa(len(projections))
+						columns[f] = orderColumn{sql: name, alias: name}
+					}
 					formulaKey = "\x00" + name
 					formulaScope = arg["expr"]
 					add(querySlot{name: formulaKey, kind: "real"}, sql)
@@ -863,11 +881,11 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			return root, fmt.Errorf("%s must appear in distinct", f)
 		}
 		reads[f] = true
-		if sql := buckets[f]; sql != "" {
-			add(querySlot{name: f}, sql)
-			continue
+		if key := columns[f]; key.bucket {
+			add(querySlot{name: f}, key.sql)
+		} else {
+			addColumn(f)
 		}
-		addColumn(f)
 	}
 	// A keyed projection needs the unaliased key even for a relation-only selection.
 	// The affected-key predicate authorizes it as a filter.
@@ -1077,21 +1095,12 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			for i, f := range orders {
 				key := formulaKey
 				if i != formulaOrder {
-					if dates == nil || buckets[f] != "" {
-						continue
-					}
-					kind := m.columns[f].Type
-					if metric := t.measures[f]; metric.timeKind != "" {
-						kind = metric.timeKind
-					}
-					if name, column, ok := relatedColumn(f); ok {
-						kind = t.relations[name].target.model.columns[column].Type
-					}
-					if !temporalColumn(kind) {
+					column := columns[f]
+					if dates == nil || !temporalColumn(column.kind) {
 						continue
 					}
 					key = "\x00date\x00" + f
-					add(querySlot{name: key}, dates.CursorDate(expression(f)))
+					add(querySlot{name: key}, dates.CursorDate(column.sql))
 				}
 				if !cloned {
 					cursor.fields = slices.Clone(orders)
@@ -1112,11 +1121,11 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			}
 			n := len(orders)
 			if outerSeek {
-				n = t.seekPrefix(orders, groups, buckets, selected)
+				n = t.seekPrefix(orders, groups, columns, selected)
 				outerSeek = n < len(orders)
 			}
 			if n > 0 {
-				conditions = append(conditions, my.seek(seekValues[:n], scan, func(i int) (string, bool) { return expression(orders[i]), m.columns[orders[i]].Required }, outerSeek))
+				conditions = append(conditions, my.seek(seekValues[:n], scan, func(i int) (string, bool) { return columns[orders[i]].sql, m.columns[orders[i]].Required }, outerSeek))
 			}
 		}
 	}
@@ -1161,28 +1170,23 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			conditions = my.appendScope(conditions, alias+".", extra.Match)
 		}
 	}
-	orderName := func(i int) string {
-		if i == formulaOrder {
-			return formulaSlot
-		}
-		return "_o" + strconv.Itoa(i)
-	}
-	// Direct reads need the expression. Ranked rows also need it inside
-	// ROW_NUMBER. A JSON page and an outer seek sort by the projected names.
-	terms := make([]string, len(orders))
+	// Only unprojected keys need a separate slot for JSON pages or outer seeks.
+	terms := make([]string, len(orders), 2*len(orders))
+	aliases := terms[len(orders):cap(terms)]
 	nulls, _ := my.dialect.(catalog.NullOrdering)
 	for i, f := range orders {
-		expr := formulaSlot
-		if i != formulaOrder {
-			expr = expression(f)
-			projections = append(projections, expr+" AS "+orderName(i))
+		key := columns[f]
+		aliases[i] = key.alias
+		if key.alias == "" {
+			key.sql = expression(f)
+			aliases[i] = "_o" + strconv.Itoa(i)
+			projections = append(projections, key.sql+" AS "+aliases[i])
 		}
-		if root.flat && !outerSeek || my.targets != nil || !grouped && len(groups) > 0 {
-			// MySQL ONLY_FULL_GROUP_BY needs the projected alias for explicit null placement.
-			if buckets[f] != "" && nulls != nil {
-				expr = "_v" + strconv.Itoa(slices.IndexFunc(projection.slots, func(s querySlot) bool { return s.name == f }))
-			}
-			terms[i] = orderTerm(nulls, expr, scan[i])
+		if root.flat && !outerSeek {
+			terms[i] = orderTerm(nulls, cmp.Or(key.alias, key.sql), scan[i])
+		} else if my.targets != nil || !grouped && len(groups) > 0 {
+			// ROW_NUMBER and action targets cannot reference output aliases.
+			terms[i] = orderTerm(nulls, key.sql, scan[i])
 		}
 	}
 	parent := ""
@@ -1238,10 +1242,10 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 				}
 			}
 			seek = my.seek(seekValues, scan, func(i int) (string, bool) {
-				return orderName(i), buckets[orders[i]] == "" && m.columns[orders[i]].Required
+				return aliases[i], !columns[orders[i]].bucket && m.columns[orders[i]].Required
 			}, false)
 		} else {
-			seek = my.keyBoundary("_o0", boundary, root.backward)
+			seek = my.keyBoundary(aliases[0], boundary, root.backward)
 		}
 	}
 
@@ -1294,7 +1298,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			n := len(projection.slots)
 			if !outerSeek {
 				fields = fields[:n]
-			} else {
+			} else if n < len(fields) {
 				// Keep native types and only return the data slots to readRows.
 				names := make([]string, n)
 				for i := range names {
@@ -1310,7 +1314,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		// Each root is rendered once. Reuse the order buffer after its last consumer.
 		byAlias := func(prefix string, dirs []string) {
 			for i, dir := range dirs {
-				terms[i] = orderTerm(nulls, prefix+orderName(i), dir)
+				terms[i] = orderTerm(nulls, prefix+aliases[i], dir)
 			}
 		}
 		if !direct || outerSeek {
@@ -1325,7 +1329,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 		key := "1"
 		if len(terms) == 1 && directions[0] == "ASC" {
-			key = "_pageRows." + orderName(0)
+			key = "_pageRows." + aliases[0]
 		} else if len(terms) > 0 {
 			byAlias("_pageRows.", directions)
 			key = "ROW_NUMBER() OVER (ORDER BY " + strings.Join(terms, ",") + ")"
@@ -1410,10 +1414,10 @@ func orderTerm(nulls catalog.NullOrdering, value, direction string) string {
 // seekPrefix returns the leading keys that are constant throughout each
 // group and every selected window partition. Time buckets are expressions,
 // so comparing the unbucketed column would split a group.
-func (my *tableSchema) seekPrefix(orders, groups []string, buckets map[string]string, selected map[string][]*ast.Field) int {
+func (my *tableSchema) seekPrefix(orders, groups []string, columns map[string]orderColumn, selected map[string][]*ast.Field) int {
 	n := len(orders)
 	for i, key := range orders {
-		if buckets[key] != "" || len(groups) > 0 && !slices.Contains(groups, key) {
+		if columns[key].bucket || len(groups) > 0 && !slices.Contains(groups, key) {
 			n = i
 			break
 		}
