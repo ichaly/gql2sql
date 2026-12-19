@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/internal/journal"
 )
 
 type Dialect struct{}
@@ -41,10 +40,6 @@ func (my Dialect) AggregateCursor(value string) any {
 func (my Dialect) Bind(int) string { return "?" }
 func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
 	return catalog.Read(ctx, db, `SELECT name,CASE WHEN lower(type) IN ('integer','int') THEN 'bigint' ELSE type END,"notnull" OR pk>0,dflt_value IS NOT NULL OR (pk>0 AND lower(type)='integer' AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?1,'main') WHERE origin='pk')),pk>0,hidden<>0,(SELECT type='view' FROM main.sqlite_schema WHERE name=?1 AND type IN ('table','view')) FROM pragma_table_xinfo(?1, 'main') ORDER BY cid`, table)
-}
-
-func (my Dialect) Triggers(table, clock, tenant, prefix string) []string {
-	return journal.Rows(my.Quote, table, clock, tenant, prefix, "ON CONFLICT(slot) DO UPDATE SET version=version+1")
 }
 
 func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, [][]catalog.Relation, error) {

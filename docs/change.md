@@ -1,45 +1,52 @@
-# change 数据修订时钟
+# trigger 数据版本扩展
 
-有可靠修订号时传 `Config.Revision`。仓库自带可选的触发器实现：
+可选模块 `gitee.com/ichaly/gql2sql/extensions/trigger` 只维护和读取数据版本。所有跟踪的表共用一张内部表 `__gql2sql_revisions`。仅使用[按时间缓存](cache.md#没有触发器时)时无需安装本模块。
+
+## 安装和使用
+
+先建业务表。将允许跟踪的物理表和实际租户列传给迁移任务，普通表省略 `Tenant`。以下示例中商品按商户隔离，品牌为全局字典。
 
 ```go
-clock, err := change.New(postgres.Dialect{},
-    gql2sql.Resource{Name: "Product", Table: "products", Tenant: "merchant_id"},
-)
-if err != nil { return err }
-// 在受控迁移中调用 clock.Migration("Product")，
-// 将返回的 SQL 固化到迁移文件并仅执行一次。引擎启动不会执行 DDL。
-config.Revision = clock.Revision
+resources := []gql2sql.Resource{
+    {Table: "products", Tenant: "merchant_id"},
+    {Table: "brands"},
+}
+if err := trigger.Migrate(ctx, db, dialect, resources...); err != nil {
+    return err
+}
 ```
+
+开发时可在初始化后显式调用，生产建议使用有建表、函数和触发器权限的独立迁移任务。重复调用会核验现有定义，缺失或配置变更时修复并替换该表的安装标识。从配置移除资源不会自动删除旧触发器或版本记录。引擎初始化和查询都不会安装触发器。
+
+应用使用同一资源范围打开版本源。以下代码只让商品根查询使用结果缓存。按商品查品牌时同时读取两个版本，只查商品名称时只读取商品版本。
+
+```go
+read, err := trigger.Open(ctx, db, dialect, resources...)
+if err != nil {
+    return err
+}
+cfg.CacheTables = []string{"products"}
+cfg.Revision = read
+```
+
+`Open` 只读核验实际触发器和全局就绪行。运行账号需要读取相关元数据和版本表的权限。校验失败时先修复再启用。只需要版本通知时可直接调用 `read(ctx, db, gql2sql.Dependency{Table: "products", Tenant: merchantID})`，无需设置 `cfg.Revision`。返回的字符串只用于判断是否变化。
+
+## 补齐多表依赖
+
+自动发现或存在中间表时，可在独立迁移任务中通过 `Config.Extensions` 取得已编译的 `*gql2sql.Schema`，调用 `schema.Dependencies("products")` 获取应跟踪的物理表和租户列。它只遍历已注册的关系、多态目标、权限父表和中间表，循环只访问一次。核对这张清单在迁移授权范围内后再传给 `Migrate` 和 `Open`。见[可运行示例](../extensions/trigger/migration_test.go)。
+
+显式传入的资源声明了关系时，缺少目标表会在迁移前报错。动态权限或外部写入还需要宿主补齐真实依赖。运行中发现版本缺失会整次直读，不会拼接部分缓存。手动更换触发器前先停用相关缓存。运行中每次读取校验版本，不逐次重查数据库目录。
 
 ## 写入如何推进版本
 
-外部应用通过普通 INSERT、UPDATE、DELETE 写入时，同一事务推进修订；修改租户归属会同时推进旧、新租户。读取缓存前在主库查询修订，因此多个实例可各自保存结果，无需 Redis。版本不可读时直接读取业务表。简单查询本身很便宜时，可按资源关闭此机制。租户键需采用统一的规范值（如规范 UUID），长度不超过 190 字符，且与版本表使用一致的相等语义。
+一张表有一条全局记录，每个实际写过的租户额外有一条记录。普通 INSERT、UPDATE、DELETE 与版本更新同事务提交。同租户更新一次，迁移租户同时推进两端。租户键使用非空、规范且比较语义一致的值，跨库场景控制在 190 个字符内。不直接修改、删除或重置租户版本。
 
-## 依赖其他表的修订
+| 数据库 | 写入行为与限制 |
+|---|---|
+| PostgreSQL | 普通表按语句推进，租户表按行推进。TRUNCATE 推进全局版本。共享表和触发器函数位于 public，资源名含物理模式。保持各连接的模式配置一致 |
+| MySQL | 行级触发器。InnoDB 级联不触发子表触发器，必须登记会修改子表的父表，扩展合并读取相关祖先版本。有租户的父表需有对应的租户外键约束。TRUNCATE 不触发更新 |
+| SQLite | 行级触发器。整表删除使用 DELETE。REPLACE 可能隐式删除旧行，优先使用 UPSERT，否则须确保所有写连接启用递归触发器 |
 
-当数据库通过外键级联删除事件时，只监听事件表可能看不到变动。将规则表也登记为事件版本的来源。依赖只影响迁移生成，读取修订号仍只查事件时钟一次。
+使用旧版独立时钟的库先停用旧缓存，迁移并验证共享版本，再切换所有应用。旧时钟和触发器由宿主安排清理。恢复历史副本、MySQL TRUNCATE 或绕过触发器导入时，先停用缓存并重新建立版本基线或重启全部缓存实例。幂等迁移不会主动改变完好资源的版本。
 
-```go
-clock, err := change.New(dialect,
-    gql2sql.Resource{Name: "Event", Table: "events", Tenant: "owner_ref"},
-    gql2sql.Resource{Name: "Rule", Table: "rules", Tenant: "owner_ref"},
-)
-if err != nil { return err }
-ddl, err := clock.Migration("Event", "Rule")
-if err != nil { return err }
-```
-
-在受控迁移中按顺序执行 ddl。规则表自身需要单独缓存时，也执行它自己的迁移。迁移参数列出全部直接和间接来源，重复表、未知资源和自引用会失败。已有部署修改来源时需要先停用旧时钟并迁移触发器，不能在原表上重复建表。
-
-登记来源表的任意常规写入都可能使目标缓存失效，包括不改变级联结果的更新。各表租户列必须表示相同作用域，跨租户引用必须由数据库约束排除。任一端未指定租户列时，该依赖推进全局修订。修订号只用于判断结果是否仍可复用，多张表的触发器可能因一次操作推进多次。
-
-## 方言差异与迁移权限
-
-PostgreSQL 触发器也覆盖 TRUNCATE。MySQL 的 TRUNCATE、未登记完整父表依赖的外键级联、绕开触发器的导入，以及数据库恢复和切换到历史副本，需要由运维迁移主动推进全局修订或重建缓存实例。SQLite 使用会触发隐式删除的 REPLACE 时，应启用递归触发器，或采用普通 UPDATE / UPSERT。无法保证写入覆盖时，保持相关资源直读。迁移角色需要 DDL 权限，写入角色需要能够执行相应触发器和其中的版本更新。
-
-部署时先登记需要缓存的资源及其真实租户列。对每个登记名生成一次有序 SQL，保存到迁移文件，并按原顺序执行；最后一条写入就绪标记。应用运行时只需使用相同映射并配置 Revision。未登记的表仍可查询，直接读取数据库。触发器推进的是数据版本，没有逐条事件载荷或消费位点。
-
-[缓存命中条件](cache.md) · [迁移生成器](../change/change.go)
-
-[返回模块目录](../README.md)
+[版本表设计与测量](spec/24-revisions.md) · [扩展源码](../extensions/trigger/trigger.go) · [缓存条件](cache.md) · [返回模块目录](../README.md)

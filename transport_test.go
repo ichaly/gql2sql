@@ -19,7 +19,6 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/change"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	gql "github.com/gql-go/graphql"
 )
@@ -164,42 +163,6 @@ func (my *counting) ExecContext(ctx context.Context, query string, args ...any) 
 	return my.Runner.ExecContext(ctx, query, args...)
 }
 
-func TestConcurrentCacheAndFragments(t *testing.T) {
-	db := sqliteDB(t)
-	exec(t, db, "CREATE TABLE products(id INTEGER PRIMARY KEY,tenant text,name text)")
-	c := configured()
-	clock, err := change.New(sqlite.Dialect{}, c.Resources[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	ddl, err := clock.Migration("Product")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range ddl {
-		exec(t, db, s)
-	}
-	c.Revision = clock.Revision
-	e := setup(t, db, sqlite.Dialect{}, c)
-	const query = `query($show:Boolean!){products{...Names @include(if:$show) id}} fragment Names on Products{label:name second:name}`
-	var wg sync.WaitGroup
-	for i := range 12 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ctx := context.WithValue(t.Context(), identity{}, "A")
-			for j := range 10 {
-				result := e.Execute(ctx, query, "", map[string]any{"show": (i+j)%2 == 0})
-				if len(result.Errors) > 0 {
-					t.Error(result.Errors)
-					return
-				}
-			}
-		}()
-	}
-	exec(t, db, "INSERT INTO products VALUES(1,'A','fresh')")
-	wg.Wait()
-}
 func TestScopedStats(t *testing.T) {
 	db := sqliteDB(t)
 	exec(t, db, "CREATE TABLE products(id integer primary key,tenant text,owner text,name text,amount integer)")
@@ -293,55 +256,6 @@ func TestAtomicMutation(t *testing.T) {
 		t.Fatal("partial commit")
 	}
 }
-func TestClockMoveRollbackAndRecovery(t *testing.T) {
-	db := sqliteDB(t)
-	exec(t, db, "CREATE TABLE products(id integer primary key,tenant text not null,name text not null)")
-	c := configured()
-	clock, err := change.New(sqlite.Dialect{}, c.Resources...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ddl, err := clock.Migration("Product")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stmt := range ddl {
-		exec(t, db, stmt)
-	}
-	c.Revision = clock.Revision
-	a, b := setup(t, db, sqlite.Dialect{}, c), setup(t, db, sqlite.Dialect{}, c)
-	ctxA := context.WithValue(t.Context(), identity{}, "A")
-	ctxB := context.WithValue(t.Context(), identity{}, "B")
-	count := func(e *engine.Engine, ctx context.Context, want string) {
-		t.Helper()
-		r := success(t, e.Execute(ctx, "{totals:products{countRows} products{id}}", "", nil))
-		if r["totals"].([]any)[0].(map[string]any)["countRows"] != want {
-			t.Fatal(r, want)
-		}
-	}
-	count(a, ctxA, "0")
-	count(b, ctxA, "0")
-	count(b, ctxB, "0")
-	exec(t, db, "INSERT INTO products VALUES(1,'A','seed')")
-	count(a, ctxA, "1")
-	count(b, ctxA, "1")
-	count(b, ctxB, "0")
-	tx, err := db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("UPDATE products SET tenant='B'"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	count(a, ctxA, "1")
-	count(b, ctxB, "0")
-	exec(t, db, "UPDATE products SET tenant='B'")
-	count(a, ctxA, "0")
-	count(b, ctxB, "1")
-}
 func TestRegisteredDocumentsAndIntrospection(t *testing.T) {
 	db := sqliteDB(t)
 	exec(t, db, "CREATE TABLE products(id integer primary key,tenant text,name text)")
@@ -410,7 +324,7 @@ func TestRevisionFailureReadsThrough(t *testing.T) {
 	c := configured()
 	var offline atomic.Bool
 	var reports atomic.Int32
-	c.Revision = func(context.Context, engine.Runner, string, string) (string, error) {
+	c.Revision = func(context.Context, engine.Runner, ...engine.Dependency) (string, error) {
 		if offline.Load() {
 			return "", errors.New("clock unavailable")
 		}
@@ -456,7 +370,12 @@ func TestNestedTransactionAndRevision(t *testing.T) {
 	exec(t, db, "CREATE TABLE products(id INTEGER PRIMARY KEY,brand_id INTEGER REFERENCES brands(id))")
 	exec(t, db, "INSERT INTO brands VALUES(1,'initial')")
 	exec(t, db, "INSERT INTO products VALUES(1,1),(2,1)")
-	cfg := engine.Config{Policy: policy, Revision: func(context.Context, engine.Runner, string, string) (string, error) { return "fixed-root", nil }}
+	cfg := engine.Config{Policy: policy, Revision: func(_ context.Context, _ engine.Runner, deps ...engine.Dependency) (string, error) {
+		if len(deps) != 2 {
+			t.Fatalf("nested dependencies %v", deps)
+		}
+		return "", nil // A source tracking products alone must decline the full query.
+	}}
 	loads := 0
 	cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "brands", Loaders: map[string]engine.Loader{
 		"label": {Key: "id", Load: func(ctx context.Context, r engine.Runner, keys []string) (map[string]any, error) {

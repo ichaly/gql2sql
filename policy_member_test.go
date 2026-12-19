@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,8 +29,13 @@ func TestMemberOf(t *testing.T) {
 		exec(t, db, "INSERT INTO tickets VALUES(1,1),(2,2),(3,3),(4,4),(5,5)")
 		type identity struct{}
 		with := func(id string) context.Context { return context.WithValue(t.Context(), identity{}, id) }
-		cfg := engine.Config{Refresh: 20 * time.Millisecond, Revision: func(context.Context, engine.Runner, string, string) (string, error) {
-			return "", errors.New("unexpected single-table probe")
+		cfg := engine.Config{Refresh: 20 * time.Millisecond, Revision: func(_ context.Context, _ engine.Runner, deps ...engine.Dependency) (string, error) {
+			for _, name := range []string{"teams", "team_people"} {
+				if !slices.Contains(deps, engine.Dependency{Table: name, Tenant: "A"}) {
+					t.Errorf("missing membership dependency %s: %v", name, deps)
+				}
+			}
+			return "", nil
 		}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			id := ctx.Value(identity{}).(string)
 			g := engine.Grant{Tenant: "A"}

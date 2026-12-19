@@ -24,7 +24,7 @@ func TestStockRule(t *testing.T) {
 	defer db.Exec("DELETE FROM app_events WHERE item_id BETWEEN 981101 AND 981103")
 	defer db.Exec("DELETE FROM app_products WHERE id BETWEEN 981101 AND 981103")
 	defer db.Exec("DELETE FROM app_notifications WHERE subject='自动补货'")
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

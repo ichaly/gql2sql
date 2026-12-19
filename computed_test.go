@@ -30,7 +30,13 @@ func TestComputedContract(t *testing.T) {
 			}
 			return policy(ctx, a)
 		},
-		Revision:   func(context.Context, engine.Runner, string, string) (string, error) { revisions++; return "1", nil },
+		Revision: func(_ context.Context, _ engine.Runner, deps ...engine.Dependency) (string, error) {
+			if len(deps) != 2 || !slices.Contains(deps, engine.Dependency{Table: "authors", Tenant: "A"}) {
+				t.Fatalf("dependencies %v", deps)
+			}
+			revisions++
+			return "", nil
+		},
 		Discovery:  &engine.Discovery{Overrides: []engine.Resource{{Table: "books", Computed: fields}}},
 		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"books": {Display: "title", Fields: map[string]cmsmeta.Label{"byline": {Zh: "署名", En: "Byline"}}}}, nil)},
 	}
@@ -71,7 +77,7 @@ func TestComputedContract(t *testing.T) {
 	check(`{books{byline}}`, `{"books":[{"byline":"Ada"},{"byline":null}]}`)
 	exec(t, db, "UPDATE authors SET name='Grace' WHERE id=1")
 	check(`{books{byline}}`, `{"books":[{"byline":"Grace"},{"byline":null}]}`)
-	if revisions != 0 {
+	if revisions != 2 {
 		t.Fatal("related field reused source revision")
 	}
 	check(`{books(id:1){caption(prefix:"a'")}}`, `{"books":[{"caption":"a'春"}]}`)

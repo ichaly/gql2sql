@@ -17,13 +17,13 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/change"
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite/extended"
 	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	"gitee.com/ichaly/gql2sql/examples/textfilter"
 	"gitee.com/ichaly/gql2sql/examples/tree"
+	"gitee.com/ichaly/gql2sql/extensions/trigger"
 	"github.com/ettle/strcase"
 	mysqldriver "github.com/go-sql-driver/mysql"
 	gql "github.com/gql-go/graphql"
@@ -55,7 +55,7 @@ func sqliteDSN(path string) string {
 	return path + sep + "_foreign_keys=on&_txlock=immediate&_stmt_cache_size=16"
 }
 
-func sampleDialect(driver string) change.Source {
+func sampleDialect(driver string) catalog.Dialect {
 	switch driver {
 	case "mysql":
 		return mysql.Dialect{}
@@ -71,12 +71,8 @@ var translationSources = map[string]engine.Resource{
 	"languageRevision":    {Name: "AppLanguage", Table: "app_languages", Tenant: "tenant_id", Fields: []string{"id", "code", "name", "direction", "position"}},
 }
 
-func translationClock(d change.Source) *change.Clock {
-	clock, err := change.New(d, slices.Collect(maps.Values(translationSources))...)
-	if err != nil {
-		panic(err)
-	}
-	return clock
+func translationResources() []engine.Resource {
+	return slices.Collect(maps.Values(translationSources))
 }
 
 func validateLanguages(s *engine.Schema) error {
@@ -177,7 +173,7 @@ func main() {
 	if err = store.bind(db, dialect); err != nil {
 		log.Fatal(err)
 	}
-	cfg := config(dialect, sec, store)
+	cfg := config(db, dialect, sec, store)
 	stock, err := registerStockWatch(&cfg, db, dialect, sec.notices)
 	if err != nil {
 		log.Fatal(err)
@@ -309,7 +305,7 @@ CREATE VIEW app_login_projects AS SELECT s.id,s.tenant_id,s.name,s.tagline,s.pub
 INSERT INTO app_site_settings(id,tenant_id,name) VALUES(1,'A','设计手记'),(2,'B','摄影手记');
 `
 
-func config(d change.Source, sec security, store *objects) engine.Config {
+func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.Config {
 	articleFields := []string{"title", "body", "author_id", "category_id", "date"}
 	translationFields := []string{"title", "body"}
 	targets := make(map[string]string, len(eventSources))
@@ -694,10 +690,13 @@ func config(d change.Source, sec security, store *objects) engine.Config {
 	cfg.Actions["moveRoles"] = tree.Move(d, "AppRole", engine.Tree{Table: "app_roles", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
 	registerUploads(&cfg, d)
 	store.registerMedia(&cfg, d)
-	clock := translationClock(d)
+	readVersion, openErr := trigger.Open(context.Background(), db, d, translationResources()...)
+	if openErr != nil {
+		cfg.Extensions = append(cfg.Extensions, func(*engine.Schema) error { return openErr })
+	}
 	for action, source := range translationSources {
 		cfg.Queries[action] = engine.Action{Resource: source.Name, Description: "当前租户翻译配置的变更版本。", Type: gql.NewNonNull(gql.ID), Run: func(ctx context.Context, r engine.Runner, g engine.Grant, _ map[string]any) (any, error) {
-			return clock.Revision(ctx, r, source.Name, g.Tenant)
+			return readVersion(ctx, r, engine.Dependency{Table: source.Table, Tenant: g.Tenant})
 		}}
 	}
 	cfg.Queries["currentAccount"] = engine.Action{Resource: "AppAccount", Type: gql.NewNonNull(gql.ID), Run: func(ctx context.Context, _ engine.Runner, _ engine.Grant, _ map[string]any) (any, error) {
@@ -768,11 +767,8 @@ func seed(db *sql.DB, driver string) error {
 			if err := db.QueryRow("SELECT count(m.dashboard_id)+count(r.name)+count(g.role_id) FROM app_dashboard_members m JOIN app_dashboard_readers r ON r.id=m.account_id JOIN app_dashboard_roles g ON g.dashboard_id=m.dashboard_id WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移仪表盘共享范围、成员表、角色关联表和读者视图: %w", err)
 			}
-			clock := translationClock(sampleDialect(driver))
-			for _, source := range translationSources {
-				if _, err := clock.Revision(context.Background(), db, source.Name, "A"); err != nil {
-					return fmt.Errorf("请先迁移 %s 并安装变更时钟: %w", source.Table, err)
-				}
+			if _, err := trigger.Open(context.Background(), db, sampleDialect(driver), translationResources()...); err != nil {
+				return fmt.Errorf("请先迁移语言和翻译版本: %w", err)
 			}
 			if err := db.QueryRow("SELECT id FROM app_registration_settings WHERE id=1 AND tenant_id='A' AND email_filter IS NOT NULL AND (default_role IS NULL OR default_role IN (SELECT name FROM app_roles WHERE tenant_id='A')) AND verify_email IN (0,1)").Scan(&id); err != nil {
 				return fmt.Errorf("请检查注册设置表及初始记录: %w", err)
@@ -973,18 +969,6 @@ INSERT INTO app_articles(id,tenant_id,title,category_id,author_id,status,date) V
 			return err
 		}
 	}
-	clock := translationClock(sampleDialect(driver))
-	for _, source := range translationSources {
-		migration, err := clock.Migration(source.Name)
-		if err != nil {
-			return err
-		}
-		for _, stmt := range migration {
-			if _, err = tx.Exec(stmt); err != nil {
-				return err
-			}
-		}
-	}
 	params := "?,NULLIF(?,'')"
 	if driver == "pgx" {
 		params = "$1,NULLIF($2,'')"
@@ -1075,7 +1059,10 @@ INSERT INTO app_tags_search(app_tags_search) VALUES('rebuild');`); err != nil {
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return trigger.Migrate(context.Background(), db, sampleDialect(driver), translationResources()...)
 }
 
 func authenticate(d catalog.Dialect) engine.Authenticate {

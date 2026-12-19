@@ -40,7 +40,7 @@ func TestRegistryExtensions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	cfg.Extensions = append(cfg.Extensions, remote.Register)
 	api, err := engine.New(t.Context(), db, d, cfg)
 	if err != nil {
@@ -68,7 +68,7 @@ func TestRegistryExtensions(t *testing.T) {
 			t.Fatal(res.Errors, err, string(got), calls.Load())
 		}
 	}
-	cfg = config(d, security{}, nil)
+	cfg = config(db, d, security{}, nil)
 	t.Setenv("CMS_MARKETPLACE_TRUST", "all")
 	remote, err = configuredMarketplace(server.Client().Transport, nil)
 	if err != nil || remote.downloadQuery != "" {
@@ -113,7 +113,7 @@ func TestRegistryVersionAndDetails(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	cfg.Extensions = append(cfg.Extensions, registry(server.URL, server.Client().Transport, false).Register)
 	api, err := engine.New(t.Context(), db, d, cfg)
 	if err != nil {

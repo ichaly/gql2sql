@@ -82,6 +82,8 @@ type Search struct {
 }
 
 type Resource struct {
+	// CacheTTL opts ordinary unscoped reads into bounded staleness without a Revision source.
+	CacheTTL time.Duration
 	// Acyclic lists writable self-reference columns checked independently at commit.
 	Acyclic []string
 	// SortField opts into manual ordering by a writable integer column.
@@ -222,9 +224,12 @@ type Config struct {
 	Policy  Policy
 	// Optional error sink for database and integration errors, never sent to clients.
 	OnError func(context.Context, error)
-	// Revision must change for every committed change visible to reads of the
-	// resource, including external writes. Nil disables the SQL result cache.
-	Revision func(context.Context, Runner, string, string) (string, error)
+	// Revision covers all dependencies including external writes. An empty
+	// version or error bypasses caching, even when CacheTTL is set.
+	Revision Revision
+	// CacheTables limits cacheable roots by physical table. Dependencies still contribute versions.
+	// Nil allows all eligible roots.
+	CacheTables []string
 	// When nonempty, only these exact GraphQL documents may execute.
 	// Named operations must be unique across documents within this instance.
 	// Pass an empty document and the operation name to run a registered operation.
@@ -249,12 +254,12 @@ type Engine struct {
 	dialect                  catalog.Dialect
 	policy                   Policy
 	report                   func(context.Context, error)
-	revision                 func(context.Context, Runner, string, string) (string, error)
+	revision                 Revision
 	schema                   gql.Schema
 	persisted                *lru.Cache[[sha256.Size]byte, string]
 	parsed                   *lru.Cache[string, *ast.Document]
 	rejected                 *lru.Cache[[sha256.Size]byte, fieldIssue]
-	results                  *lru.Cache[[sha256.Size]byte, string]
+	results                  *lru.Cache[[sha256.Size]byte, cachedRows]
 	maxRegisteredDefinitions int
 	documents                map[string]bool
 	named                    map[string]string
@@ -272,7 +277,7 @@ type model struct {
 	points                       *catalog.PointFilters
 	fullText                     *catalog.TextSearch
 	jsonPaths, jsonRowInputs     map[string][]string
-	discovered                   bool
+	discovered, directRead       bool
 	typeName                     string
 	key                          string // Set only for a single-column primary key.
 	keys                         []string
@@ -330,8 +335,8 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		return nil, errors.New("default limit must be positive and within maximum limit")
 	}
 	parsed, _ := lru.New[string, *ast.Document](256)
-	results, _ := lru.New[[sha256.Size]byte, string](256)
-	e := &Engine{rules: make(MutationRules), maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed, results: results}
+
+	e := &Engine{rules: make(MutationRules), maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed}
 	e.rejected, _ = lru.New[[sha256.Size]byte, fieldIssue](64)
 	key := slices.Clone(c.CursorKey)
 	if key == nil {
@@ -362,6 +367,12 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		return nil, err
 	}
 	for _, r := range resources {
+		if r.CacheTTL < 0 {
+			return nil, fmt.Errorf("%s: negative cache TTL", r.Table)
+		}
+		if e.results == nil && (e.revision != nil || r.CacheTTL > 0) {
+			e.results, _ = lru.New[[sha256.Size]byte, cachedRows](256)
+		}
 		if r.PublicName == "" {
 			prefix := ""
 			for _, v := range c.StripTablePrefixes {
@@ -474,8 +485,14 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 		public[m.typeName] = r.Table
 		m.discovered = auto && r.View == nil
+		m.directRead = c.CacheTables != nil && !slices.Contains(c.CacheTables, r.Table)
 		models[r.Name] = m
 		tables[r.Table] = m
+	}
+	for _, table := range c.CacheTables {
+		if tables[table] == nil {
+			return nil, fmt.Errorf("unknown cache table %q", table)
+		}
 	}
 	if auto && len(models) == 0 && c.Management == nil {
 		return nil, errors.New("no supported resources discovered")
@@ -1204,6 +1221,9 @@ func (my *Engine) execute(ctx context.Context, scope *execution, doc *ast.Docume
 		if scope.columns {
 			batch.compiler.observer.columns = []ResultColumn{}
 		}
+	}
+	if my.results != nil && scope.pooled && !scope.mutation && (my.revision != nil || scope.position == nil) {
+		batch.cache = &resultPlan{}
 	}
 	scope.batch = batch
 	ctx = context.WithValue(ctx, executionKey{}, scope)

@@ -124,7 +124,7 @@ func TestRegistryPackages(t *testing.T) {
 	t.Setenv("CMS_EXTENSIONS_LIMIT", "")
 	build := func(limit int) *engine.Engine {
 		t.Helper()
-		cfg := config(d, security{}, nil)
+		cfg := config(db, d, security{}, nil)
 		if limit >= 0 {
 			t.Setenv("CMS_EXTENSIONS_LIMIT", fmt.Sprint(limit))
 		}

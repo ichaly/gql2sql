@@ -160,7 +160,19 @@ func TestRelatedScopes(t *testing.T) {
 			exec(t, db, "INSERT INTO "+table.name+" VALUES"+table.values)
 		}
 		type role struct{}
-		e := setup(t, db, d, &engine.Config{Refresh: 20 * time.Millisecond, Revision: func(context.Context, engine.Runner, string, string) (string, error) { return "fixed", nil }, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+		e := setup(t, db, d, &engine.Config{Refresh: 20 * time.Millisecond, Revision: func(_ context.Context, _ engine.Runner, deps ...engine.Dependency) (string, error) {
+			if slices.Contains(deps, engine.Dependency{Table: "attachments"}) {
+				for _, table := range []string{"replies", "notes", "tickets", "zones", "teams"} {
+					if !slices.Contains(deps, engine.Dependency{Table: table}) {
+						t.Errorf("missing inherited dependency %s in %v", table, deps)
+					}
+				}
+			}
+			if len(deps) > 1 {
+				return "", nil
+			}
+			return "fixed", nil
+		}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			name, _ := ctx.Value(role{}).(string)
 			g := engine.Grant{Inherit: true}
 			switch a.Resource {

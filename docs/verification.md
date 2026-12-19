@@ -2,6 +2,12 @@
 
 上游语法兼容性使用独立的三库用例矩阵。[GraphJin 官方用例对照](graphjin-compatibility.md) · [AdventureWorks 的 22 个查询及开发清单](adventureworks.md)
 
+## 共享版本与缓存
+
+[迁移专项](../extensions/trigger/migration_test.go)检查三库增量安装、修复、重复调用、并发安装、错误作用域、批量版本读取和仅中间表变化，另在 PostgreSQL 检查跨模式同名表。运行 `sh scripts/test.sh` 会使用临时数据库执行这些测试。只运行 `go test ./...` 不包含独立的扩展模块。
+
+[引擎专项](../cache_test.go)以可控时间验证普通缓存的最短期限、命中不续期、行权限直读、缺少版本和版本源失败。使用[GraphJin 对照](spec/22-compatibility.md#查询缓存作用域)核对主键直读和列表命中的真实 SQL 调用。测量口径与限制见[版本表设计](spec/24-revisions.md#sqlite-write)。
+
 ## 以表为入口的 GraphQL 编译器
 
 `TestTableCompiler` 在 PostgreSQL、MySQL 和 SQLite 执行同一份按国家分组、按数量降序的查询；查询同时选择另一个根字段、两组分页别名及嵌套关系，实际数据 SQL 为 1 条。自省和未知字段校验均为 0 条。按主键更新并返回普通列时，PostgreSQL 和 SQLite 各执行一条 UPDATE RETURNING，MySQL 执行一条 UPDATE 和一条 SELECT。三库均覆盖批量插入冲突及多根写入回滚。

@@ -20,7 +20,7 @@ func TestStockWatch(t *testing.T) {
 	db, d := storageDB(t)
 	setupTasks(t, db)
 	db.SetMaxOpenConns(1)
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	cfg.Refresh = 50 * time.Millisecond
 	notices := make(mailWake, 1)
 	w, err := registerStockWatch(&cfg, db, d, notices)

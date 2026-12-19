@@ -20,7 +20,7 @@ func TestReadOnlyWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := sqlite.Dialect{}
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	cfg.ReadOnly = true
 	ctx := context.WithValue(t.Context(), identity{}, session{id: "admin"})
 	e, err := engine.New(ctx, db, d, cfg)

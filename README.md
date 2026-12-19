@@ -24,7 +24,7 @@ if err != nil { return err }
 mux.Handle("/graphql", authenticate(engine))
 ```
 
-`pool` 为宿主管理的 `*sql.DB`，GORM 可通过 `db.DB()` 取得。默认发现会公开支持的普通列，新模块上线前应配置敏感字段和可写范围。结果缓存需接入修订号，订阅需单独启用。
+`pool` 为宿主管理的 `*sql.DB`，GORM 可通过 `db.DB()` 取得。默认发现会公开支持的普通列，新模块上线前应配置敏感字段和可写范围。结果缓存默认关闭，可接入可靠版本源，或为允许短暂旧值的普通数据明确设置有效期。订阅需单独启用。
 
 ## 模块文档
 
@@ -57,7 +57,7 @@ mux.Handle("/graphql", authenticate(engine))
 ```sh
 (cd extensions/console/ui && pnpm install --frozen-lockfile && pnpm build)
 go test -race ./...
-for mod in console gateway migrate openapi; do (cd extensions/$mod && go test -race ./...) || exit 1; done
+for mod in console gateway migrate openapi trigger; do (cd extensions/$mod && go test -race ./...) || exit 1; done
 ```
 
 ## 本地预览文档

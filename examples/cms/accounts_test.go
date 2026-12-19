@@ -43,7 +43,7 @@ func testRecoveryBoundary(t *testing.T, inactive string) {
 		t.Fatal(err)
 	}
 	d := sqlite.Dialect{}
-	e, err := engine.New(t.Context(), db, d, config(d, sec, nil))
+	e, err := engine.New(t.Context(), db, d, config(db, d, sec, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestEnrollmentBinding(t *testing.T) {
 func TestRoleRestrictions(t *testing.T) {
 	db, d := storageDB(t)
 	db.SetMaxOpenConns(1)
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	cfg.Refresh = 20 * time.Millisecond
 	api, err := engine.New(t.Context(), db, d, cfg)
 	if err != nil {
@@ -272,7 +272,7 @@ func TestRoleRestrictions(t *testing.T) {
 func TestRestrictionBatch(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := context.WithValue(t.Context(), identity{}, session{id: "admin"})
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestNotificationMail(t *testing.T) {
 			sec.smtp = "localhost"
 			sec.notices = make(mailWake, 1)
 		}
-		api, err := engine.New(ctx, db, d, config(d, sec, nil))
+		api, err := engine.New(ctx, db, d, config(db, d, sec, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -490,7 +490,7 @@ func TestNotificationMail(t *testing.T) {
 func TestAccountLanguage(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := t.Context()
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +804,7 @@ func TestRegistration(t *testing.T) {
 	t.Setenv("CMS_SMTP_PORT", "2525")
 	build := func(sec security) *engine.Engine {
 		t.Helper()
-		e, err := engine.New(ctx, db, d, config(d, sec, nil))
+		e, err := engine.New(ctx, db, d, config(db, d, sec, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1054,7 +1054,7 @@ func TestInvitation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg := config(d, sec, nil)
+		cfg := config(db, d, sec, nil)
 		if action, ok := cfg.Actions["inviteUser"]; ok {
 			run := action.Run
 			action.Run = func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
@@ -1205,7 +1205,7 @@ func TestInvitation(t *testing.T) {
 func policyFixture(t testing.TB) (*sql.Tx, *engine.Engine, func(string, string, bool)) {
 	t.Helper()
 	db, d := storageDB(t)
-	api, err := engine.New(t.Context(), db, d, config(d, security{registration: true}, nil))
+	api, err := engine.New(t.Context(), db, d, config(db, d, security{registration: true}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1609,7 +1609,7 @@ func BenchmarkRuleChanges(b *testing.B) {
 
 func policyRuleRace(t *testing.T) {
 	db, d := storageDB(t)
-	api, err := engine.New(t.Context(), db, d, config(d, security{}, nil))
+	api, err := engine.New(t.Context(), db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1737,7 +1737,7 @@ func policyPublic(t *testing.T) {
 // The sample's normal product permissions remain unchanged.
 func policyStock(t *testing.T) {
 	db, d := storageDB(t)
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	authorize := cfg.Policy
 	cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 		g, err := authorize(ctx, a)
@@ -1850,7 +1850,7 @@ func TestPolicies(t *testing.T) {
 
 func policySubscription(t *testing.T) {
 	db, d := storageDB(t)
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	cfg.Refresh = 20 * time.Millisecond
 	api, err := engine.New(t.Context(), db, d, cfg)
 	if err != nil {

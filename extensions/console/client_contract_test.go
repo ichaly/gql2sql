@@ -45,6 +45,8 @@ func TestManagementClient(t *testing.T) {
 			if cols, err := d.Columns(t.Context(), db, "__gql2sql_config"); err != nil || len(cols) != 0 {
 				t.Fatal("requires an empty workspace", err)
 			}
+			exec("CREATE TABLE __gql2sql_revisions(resource VARCHAR(63) PRIMARY KEY)")
+			defer exec("DROP TABLE __gql2sql_revisions")
 			exec("CREATE TABLE labels(id INTEGER PRIMARY KEY)")
 			defer exec("DROP TABLE labels")
 			exec("CREATE TABLE items(id INTEGER PRIMARY KEY,label_id INTEGER,secondary_id INTEGER,FOREIGN KEY(secondary_id) REFERENCES labels(id))")

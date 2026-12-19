@@ -248,9 +248,13 @@ func ReadKeys(ctx context.Context, db *sql.DB, query string, tables []string) (K
 	}, &table, &index, &column)
 }
 
+// InternalPrefix reserves a shared namespace for engine and extension objects.
+const InternalPrefix = "__gql2sql_"
+
 // Internal tables are never business resources.
 func Internal(table string) bool {
-	return strings.HasPrefix(strings.ToLower(table), "__gql2sql_") || strings.HasPrefix(table, "gql_clock_")
+	table = strings.ToLower(table)
+	return strings.HasPrefix(table, InternalPrefix) || strings.HasPrefix(table, "gql_clock_")
 }
 
 // Comments indexes descriptions by physical table and column. An empty column

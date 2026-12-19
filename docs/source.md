@@ -22,6 +22,7 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 | 变量、片段、过滤条件 | [selection.go](../selection.go) · [predicate.go](../predicate.go) |
 | 权限与宿主扩展 | [policy.go](../policy.go) · [业务动作](../action.go) · [Casbin 适配器](../auth/auth.go) |
 | 宿主扩展注册与受权查询 | [extension.go](../extension.go) · [字段与关系描述](../field_info.go) |
+| 查询结果缓存与版本 | [依赖收集和缓存](../cache.go) · [触发器扩展](../extensions/trigger/trigger.go) |
 | 可选扩展 | [结构迁移](../extensions/migrate/migrate.go) · [OpenAPI](../extensions/openapi/source.go) |
 | 示例包 | [集合展示元数据](../examples/cmsmeta/cms.go) · [文件分段读取](../examples/files/chunks.go) |
 | 业务实现示例 | [CMS 宿主](../examples/cms/main.go) 配置资源、角色和动作，[前端](../cms/src/App.vue) 消费公开 GraphQL 接口 |
@@ -33,8 +34,8 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 | 阅读目标 | 代码入口 |
 |---|---|
 | 最小可运行应用 | [商品与标签](../examples/main.go) 支持命令行查询，也提供控制台演示数据。运行方法见[商品示例](../examples/README.md)。 |
-| 验证自动生成的接口 | [discovery_test.go](../discovery_test.go) 覆盖自动发现和排除配置；[engine_test.go](../engine_test.go) 对照三库 CRUD、授权与缓存；[operation_test.go](../operation_test.go) 验证文档限制与操作选择。 |
-| 验证本地关联、事务及 HTTP | [many_test.go](../many_test.go) 覆盖中间表、自关联和 SQL 次数；[gorm_test.go](../gorm_test.go) 演示 GORM 与引擎共享事务并回滚；[transport_test.go](../transport_test.go) 覆盖 HTTP、SSE、事务原子性和时钟恢复。 |
+| 验证自动生成的接口 | [discovery_test.go](../discovery_test.go) 覆盖自动发现和排除配置；[engine_test.go](../engine_test.go) 验证查询授权与缓存；[operation_test.go](../operation_test.go) 验证文档限制与操作选择。 |
+| 验证本地关联、事务及 HTTP | [many_test.go](../many_test.go) 覆盖中间表、自关联和 SQL 次数；[gorm_test.go](../gorm_test.go) 演示 GORM 与引擎共享事务并回滚；[transport_test.go](../transport_test.go) 覆盖 HTTP、SSE 和事务原子性。[触发器集成](../extensions/trigger/integration_test.go)核对三库读写、版本与回滚。 |
 | 验证权限与网关 | [适配器测试](../auth/auth_test.go) 验证 Casbin 接口行为；[网关授权测试](../extensions/gateway/auth_test.go)、[组合测试](../extensions/gateway/gateway_test.go)、[跨服务关系测试](../extensions/gateway/relation_test.go) 分别展示模块策略、两个服务的组合以及关联回填和批量请求次数。 |
 | 复现性能与回归验证 | [performance_test.go](../performance_test.go) 比较不同数据库的并发分页；[soak_test.go](../soak_test.go) 测量 PostgreSQL 持续 HTTP 负载。[test.sh](../scripts/test.sh) 准备临时数据库并验证两个模块，测量环境见[验证记录](verification.md)。 |
 

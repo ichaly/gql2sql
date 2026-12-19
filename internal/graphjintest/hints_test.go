@@ -246,7 +246,7 @@ func TestAgentDocuments(t *testing.T) {
 					return engine.Grant{}, engine.ErrFieldDenied
 				}
 				return engine.Grant{}, nil
-			}, Revision: func(context.Context, engine.Runner, string, string) (string, error) { return "1", nil }}
+			}, Revision: func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return "1", nil }}
 		addAgentTables(t, db, &cfg,
 			agentFixture{"production_orders", "id INTEGER PRIMARY KEY,status VARCHAR(10),quantity_bags INTEGER,requested_ship_date VARCHAR(10)", "(1,'queued',240,'2026-07-28'),(2,'done',10,'2026-07-20')", "id status quantity_bags requested_ship_date"},
 			agentFixture{"roast_schedule", "id INTEGER PRIMARY KEY,target_output_kg INTEGER", "(5,132)", "id target_output_kg"},
@@ -314,7 +314,7 @@ func TestAgentEvidence(t *testing.T) {
 				return engine.Grant{}, engine.ErrFieldDenied
 			}
 			return engine.Grant{}, nil
-		}, Revision: func(context.Context, engine.Runner, string, string) (string, error) { return revision, nil }}
+		}, Revision: func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return revision, nil }}
 		addAgentTables(t, db, &cfg,
 			agentFixture{"production_orders", "id INTEGER PRIMARY KEY,product_name VARCHAR(64)", "(1,'Northstar House Blend 340g')", "id product_name"},
 			agentFixture{"invoices", "id VARCHAR(10) PRIMARY KEY,status VARCHAR(12)", "('INV-2','open'),('INV-1','paid')", "id status"},

@@ -42,8 +42,9 @@ type tableCompiler struct {
 	keyed        string
 	engine       *Engine
 	statement
-	json  catalog.NestedSQL
-	probe string
+	json        catalog.NestedSQL
+	probe       string
+	unsafeCache bool
 }
 type rootSelection struct {
 	target     string
@@ -51,11 +52,12 @@ type rootSelection struct {
 	flat       bool
 	render     func(bool) string
 	projection *tableProjection
-	grant      Grant
+	point      bool
 }
 type readBatch struct {
 	compiler tableCompiler
 	roots    []rootSelection
+	cache    *resultPlan
 	done     bool
 	err      error
 }
@@ -71,10 +73,18 @@ func (my *readBatch) resolve(t *tableSchema, p gql.ResolveParams) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx := p.Context
+	if t.model.directRead {
+		my.cache = nil
+	}
+	if my.cache != nil {
+		p.Context = context.WithValue(p.Context, resultKey{}, my.cache)
+	}
 	before, probe, related := len(c.args), c.probe, c.related
 	root, err := c.selectRows(t, p, p.Args, 0, "", nil)
 	if err != nil {
 		c.args, c.probe, c.related = c.args[:before], probe, related
+		my.cache = nil
 		return nil, err
 	}
 	my.roots = append(my.roots, root)
@@ -82,7 +92,7 @@ func (my *readBatch) resolve(t *tableSchema, p gql.ResolveParams) (any, error) {
 	return func() (any, error) {
 		if !my.done {
 			my.done = true
-			my.err = my.fetch(p.Context, executionFrom(p.Context).runner)
+			my.err = my.fetch(ctx, executionFrom(ctx).runner)
 		}
 		if my.err != nil {
 			return nil, my.err
@@ -111,10 +121,12 @@ func (my *readBatch) read(t *tableSchema, p gql.ResolveParams, runner Runner, ar
 func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 	c := &my.compiler
 	r := my.roots[0]
-	// Views, table functions and relations may depend on independent revisions.
 	single := len(my.roots) == 1 && r.flat
-	useRevision := single && executionFrom(ctx).pooled && c.engine.revision != nil && !c.affected && !c.related && r.projection.model.View == nil
-	if single && !useRevision {
+	cache := my.cache
+	if !cache.eligible(c.engine) || c.probe != "" || c.unsafeCache || single && r.point && !c.related && len(cache.deps) == 1 {
+		cache = nil
+	}
+	if single && cache == nil {
 		keys := make([]string, len(r.projection.slots))
 		for i, slot := range r.projection.slots {
 			keys[i] = slot.name
@@ -143,34 +155,20 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 		dest = append(dest, &probe)
 	}
 	query := "SELECT " + strings.Join(expressions, ",")
-	// Only cache a single flat result. Nested tables have independent revisions.
 	var key [sha256.Size]byte
-	cache := false
-	if useRevision && c.probe == "" {
-		rev, e := c.engine.revision(ctx, runner, r.projection.model.Name, r.grant.Tenant)
-		if e != nil && c.engine.report != nil {
-			c.engine.report(ctx, e)
-		}
-		if e == nil && rev != "" {
-			b, err := json.Marshal([]any{query, c.args, r.grant, rev})
-			if err != nil {
-				return c.engine.failed(ctx, err)
-			}
-			key = sha256.Sum256(b)
-			raw[0], _ = c.engine.results.Get(key)
-			cache = true
-		}
+	var entry cachedRows
+	if cache != nil {
+		key, entry = cache.lookup(ctx, c, runner, query)
 	}
-	if raw[0] == "" {
+	if entry.rows != nil {
+		raw = entry.rows
+	} else {
 		found, err := scanOne(ctx, runner, query, c.args, dest...)
 		if err != nil {
 			return c.engine.failed(ctx, err)
 		}
 		if !found {
 			return errors.New("missing compiled result")
-		}
-		if cache && len(raw[0]) <= 1<<20 {
-			c.engine.results.Add(key, raw[0])
 		}
 	}
 	for i, data := range raw {
@@ -190,6 +188,9 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 		if err := projection.complete(c.engine, ctx, runner); err != nil {
 			return err
 		}
+	}
+	if entry.rows == nil && key != ([sha256.Size]byte{}) {
+		entry.store(c.engine, key, raw)
 	}
 	return nil
 }
@@ -824,7 +825,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	var params []string
 	var inputs []any
 	if fn := t.function; fn != nil {
-		my.related = true
+		my.unsafeCache = true
 		function = fn.name
 		for _, f := range fn.filters {
 			filters[f] = true
@@ -992,7 +993,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	if err := t.requirePartition(grant, where, partitioned); err != nil {
 		return root, err
 	}
-	root.grant = grant
+	root.point = byID || lookup
 	if m.Search.CrossField && args["search"] != nil {
 		if cursorSelected || signed {
 			ensureMap(&cursorScopes)

@@ -74,7 +74,7 @@ type Registry struct {
 	Errors    map[string]func(context.Context, error)
 	Gateway   Composer
 	Policies  map[string]engine.Policy
-	Revisions map[string]func(context.Context, engine.Runner, string, string) (string, error)
+	Revisions map[string]engine.Revision
 	Actions   map[string]engine.Action
 	Loaders   map[string]map[string]engine.Loader // physical table => field name => loader
 }

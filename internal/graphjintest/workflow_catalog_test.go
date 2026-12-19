@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/change"
+	"gitee.com/ichaly/gql2sql/extensions/trigger"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -74,31 +74,19 @@ func checkWorkflowCatalog(t *testing.T, db *sql.DB, d database, docs map[int]str
 		}
 		return engine.Grant{Tenant: "A"}, nil
 	}
-	clock, err := change.New(d.dialect.(change.Source), *r)
+	if err := trigger.Migrate(t.Context(), db, d.dialect, *r); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("DROP TABLE __gql2sql_revisions"); err != nil {
+			t.Error(err)
+		}
+	})
+	read, err := trigger.Open(t.Context(), db, d.dialect, *r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ddl, err := clock.Migration(r.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, q := range ddl {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 || strings.HasPrefix(q, "CREATE FUNCTION ") {
-			drop := "DROP TABLE " + strings.Fields(q)[2]
-			if i != 0 {
-				drop = "DROP FUNCTION " + strings.Fields(q)[2] + " CASCADE"
-			}
-			t.Cleanup(func() {
-				if _, err := db.Exec(drop); err != nil {
-					t.Error(err)
-				}
-			})
-		}
-	}
-	cfg.Revision = clock.Revision
+	cfg.Revision = read
 	calls := 0
 	cfg.Actions = map[string]engine.Action{"runWorkflow": {
 		Resource: r.Name, ReadKeys: []string{"code"}, Type: gql.NewNonNull(gql.String),
@@ -143,7 +131,7 @@ func checkWorkflowCatalog(t *testing.T, db *sql.DB, d database, docs map[int]str
 	ctx := t.Context()
 	guest := context.WithValue(ctx, reader{}, true)
 	revision := func() string {
-		v, err := clock.Revision(ctx, db, r.Name, "A")
+		v, err := read(ctx, db, engine.Dependency{Table: r.Table, Tenant: "A"})
 		if err != nil || v == "" {
 			t.Fatal(v, err)
 		}

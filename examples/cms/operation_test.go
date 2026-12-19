@@ -73,7 +73,7 @@ func TestRegistryOperation(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	registry(srv.URL, srv.Client().Transport, false).installActions(&cfg, d)
 	api, err := engine.New(t.Context(), db, d, cfg)
 	if err != nil {

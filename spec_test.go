@@ -288,7 +288,7 @@ func TestSpecification(t *testing.T) {
 				return cfg.Policy(ctx, a)
 			}
 			var revisions atomic.Int32
-			config.Revision = func(context.Context, engine.Runner, string, string) (string, error) {
+			config.Revision = func(context.Context, engine.Runner, ...engine.Dependency) (string, error) {
 				revisions.Add(1)
 				return "same", nil
 			}
@@ -1154,7 +1154,7 @@ func TestSpecification(t *testing.T) {
 					t.Fatal(doc, res.Errors)
 				}
 			}
-			cached := setup(t, db, d, &engine.Config{Policy: policy, Discovery: cfg.Discovery, Revision: func(context.Context, engine.Runner, string, string) (string, error) {
+			cached := setup(t, db, d, &engine.Config{Policy: policy, Discovery: cfg.Discovery, Revision: func(context.Context, engine.Runner, ...engine.Dependency) (string, error) {
 				t.Fatal("view used single-table revision")
 				return "", nil
 			}})

@@ -63,7 +63,7 @@ func TestStockTriage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Exec("DELETE FROM app_stock_watches WHERE id='triage'")
-	host := config(d, security{}, nil)
+	host := config(db, d, security{}, nil)
 	host.Actions["reviewStockFlow"] = box.ReviewFlow("AppStockWatch", watch.FlowPreview{
 		Resolve: func(context.Context, engine.Runner, string, string) (string, error) { return hash, nil },
 		Sample:  gql.NewInputObject(gql.InputObjectConfig{Name: "StockSample", Fields: gql.InputObjectConfigFieldMap{"count": {Type: gql.NewNonNull(gql.Int)}}}),

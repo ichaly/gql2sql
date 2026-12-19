@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/change"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 )
 
@@ -75,7 +75,7 @@ func BenchmarkUploadResolve(b *testing.B) {
 	}
 }
 
-func storageDB(t testing.TB) (*sql.DB, change.Source) {
+func storageDB(t testing.TB) (*sql.DB, catalog.Dialect) {
 	t.Helper()
 	driver, dsn := os.Getenv("CMS_QUOTA_TEST_DRIVER"), os.Getenv("CMS_QUOTA_TEST_DSN")
 	if driver == "" {

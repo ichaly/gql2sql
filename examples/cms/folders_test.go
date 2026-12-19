@@ -13,7 +13,7 @@ func TestFolderBatch(t *testing.T) {
 	t.Run("crossed_moves", testCrossedMoves)
 	db, d := storageDB(t)
 	ctx := context.WithValue(t.Context(), identity{}, session{id: "publisher"})
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestFolderBatch(t *testing.T) {
 func testCrossedMoves(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := context.WithValue(t.Context(), identity{}, session{id: "publisher"})
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

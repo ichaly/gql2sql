@@ -73,7 +73,7 @@ func TestObjectLifecycle(t *testing.T) {
 		if (*objects)(nil).bind(db, d) == nil {
 			t.Fatal("accepted a storage backend switch")
 		}
-		api, err = engine.New(ctx, db, d, config(d, security{}, store))
+		api, err = engine.New(ctx, db, d, config(db, d, security{}, store))
 		check(err)
 	}
 	open()
@@ -303,7 +303,7 @@ func TestAssetReplace(t *testing.T) {
 			}
 		}
 		check(store.bind(db, d))
-		apis[i], err = engine.New(ctx, db, d, config(d, security{}, store))
+		apis[i], err = engine.New(ctx, db, d, config(db, d, security{}, store))
 		check(err)
 	}
 	run := func(doc string) map[string]any {

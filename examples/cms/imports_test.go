@@ -20,7 +20,7 @@ func TestImportOrigins(t *testing.T) {
 	if err = seed(db, "sqlite3"); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config(d, security{}, nil)
+	cfg := config(db, d, security{}, nil)
 	for _, value := range []string{"https://cdn.example.org/path", "http://cdn.example.org", "https://u@cdn.example.org", "https://cdn.example.org?x=1", "https://cdn.example.org,", "https://cdn.example.org#x", "https://*.example.org"} {
 		if registerImports(&cfg, d, value) == nil {
 			t.Errorf("accepted invalid origin %q", value)

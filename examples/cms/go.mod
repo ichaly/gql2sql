@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	gitee.com/ichaly/gql2sql v0.0.0
 	gitee.com/ichaly/gql2sql/extensions/openapi v0.0.0
+	gitee.com/ichaly/gql2sql/extensions/trigger v0.0.0
 	github.com/buke/quickjs-go v0.7.8
 	github.com/ettle/strcase v0.2.0
 	github.com/gabriel-vasile/mimetype v1.4.16
@@ -67,3 +68,5 @@ require (
 replace gitee.com/ichaly/gql2sql => ../..
 
 replace gitee.com/ichaly/gql2sql/extensions/openapi => ../../extensions/openapi
+
+replace gitee.com/ichaly/gql2sql/extensions/trigger => ../../extensions/trigger

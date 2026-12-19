@@ -7,6 +7,7 @@ require (
 	gitee.com/ichaly/gql2sql/extensions/console v0.0.0
 	gitee.com/ichaly/gql2sql/extensions/gateway v0.0.0
 	gitee.com/ichaly/gql2sql/extensions/openapi v0.0.0
+	gitee.com/ichaly/gql2sql/extensions/trigger v0.0.0
 	github.com/buke/quickjs-go v0.7.8
 	github.com/dosco/graphjin/codesql v0.0.0-20261211073416-555f86664021
 	github.com/dosco/graphjin/core/v3 v3.28.38
@@ -141,3 +142,5 @@ replace gitee.com/ichaly/gql2sql/extensions/openapi => ../../extensions/openapi
 replace gitee.com/ichaly/gql2sql/extensions/gateway => ../../extensions/gateway
 
 replace gitee.com/ichaly/gql2sql/extensions/console => ../../extensions/console
+
+replace gitee.com/ichaly/gql2sql/extensions/trigger => ../../extensions/trigger

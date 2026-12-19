@@ -16,8 +16,8 @@ import (
 	"github.com/gofrs/flock"
 )
 
-const configTable = "__gql2sql_config"
-const configIndex = "__gql2sql_config_kind"
+const configTable = catalog.InternalPrefix + "config"
+const configIndex = configTable + "_kind"
 
 type configDialect interface {
 	ConfigText() string

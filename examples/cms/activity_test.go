@@ -17,7 +17,7 @@ import (
 // serializes the writers. Roll back each test transaction after inspection.
 func TestActivityIdentity(t *testing.T) {
 	db, d := storageDB(t)
-	api, err := engine.New(t.Context(), db, d, config(d, security{}, nil))
+	api, err := engine.New(t.Context(), db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func BenchmarkActivityScope(b *testing.B) {
 	db, d := storageDB(b)
 	ctx := context.WithValue(b.Context(), identity{}, session{id: "editor"})
 	for _, withActor := range []bool{false, true} {
-		cfg := config(d, security{}, nil)
+		cfg := config(db, d, security{}, nil)
 		label := "actor"
 		if !withActor {
 			cfg.MutationScope = nil
@@ -113,7 +113,7 @@ func BenchmarkActivityScope(b *testing.B) {
 func TestActivityChanges(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := context.WithValue(t.Context(), identity{}, session{id: "publisher"})
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestActivityClient(t *testing.T) {
 func TestActivityMembership(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := context.WithValue(t.Context(), identity{}, session{id: "editor"})
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestActivityMembership(t *testing.T) {
 
 func TestActivityItemIDs(t *testing.T) {
 	db, d := storageDB(t)
-	api, err := engine.New(t.Context(), db, d, config(d, security{}, nil))
+	api, err := engine.New(t.Context(), db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestActivityTagCascade(t *testing.T) {
 func testActivityCascade(t *testing.T, collection, field, want, products, tags, links, remove, count string) {
 	t.Helper()
 	db, d := storageDB(t)
-	api, err := engine.New(t.Context(), db, d, config(d, security{}, nil))
+	api, err := engine.New(t.Context(), db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +383,7 @@ func (my *queryCounter) QueryContext(ctx context.Context, query string, args ...
 func TestActivityOperationVisibility(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := context.WithValue(t.Context(), identity{}, session{id: "publisher"})
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestActivityOperationVisibility(t *testing.T) {
 func TestActivityTagRace(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := context.WithValue(t.Context(), identity{}, session{id: "publisher"})
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -93,7 +93,7 @@ func TestHeldFlow(t *testing.T) {
 	rand.Read(key)
 	host := func(lifetime context.Context) *engine.Engine {
 		t.Helper()
-		cfg := config(d, security{}, nil)
+		cfg := config(db, d, security{}, nil)
 		cfg.CursorKey = key
 		// A queued proposal must still belong to the same active user and tenant.
 		authenticate := cfg.Authenticate
@@ -244,7 +244,7 @@ func TestReviewInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	producer, peer := reviewStore(db, d), reviewStore(db, d)
-	api, err := engine.New(ctx, db, d, config(d, security{}, nil))
+	api, err := engine.New(ctx, db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

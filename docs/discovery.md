@@ -31,7 +31,7 @@ cfg := gql2sql.Config{
 }
 ```
 
-- PostgreSQL 默认使用当前 schema，MySQL 使用当前数据库，SQLite 使用 main。默认跳过视图、无主键或复合主键表、引擎的 `gql_clock_` 缓存表，以及不符合引擎标识符和主键类型要求的表。类型名保留表名单复数并转 PascalCase，字段转 camelCase。`Config.StripTablePrefixes` 只去掉最长匹配前缀一次。显式指定 `Resource.PublicName` 时直接用该公开名，授权仍使用资源标识 `Resource.Name`。
+- PostgreSQL 默认使用当前 schema，MySQL 使用当前数据库，SQLite 使用 main。默认跳过视图、无主键或复合主键表、内部版本表 `__gql2sql_revisions` 和旧版 `gql_clock_` 表，以及不符合引擎标识符和主键类型要求的表。类型名保留表名单复数并转 PascalCase，字段转 camelCase。`Config.StripTablePrefixes` 只去掉最长匹配前缀一次。显式指定 `Resource.PublicName` 时直接用该公开名，授权仍使用资源标识 `Resource.Name`。
 - 自动公开支持的标量列，生成查询、计数、分组、平均值、求和、最值与可执行的写操作。主键和生成列不进入更新输入。删除默认生成，资源可通过 `Operations` 限制操作，执行仍须通过 `Policy`。新增的普通列在下次构建时也会公开，应在迁移发布前配置敏感列的屏蔽规则。
 - 默认将 `tenant_id` 作为租户列并从公开字段中移除。其他租户键需要像示例一样声明。默认发现两张公开资源之间指向单列主键的物理外键。`category_id` 生成 `category`；没有 `_id` 后缀时使用列名加 `Ref`。被引用的对象也会生成按来源表名命名的反向集合，例如 `Categories.products`。指向可见单列主键的关联列在 GraphQL 中使用 ID。屏蔽关联列会同时移除两个方向的自动关系。
 - 已有应用可继续使用 `Config.Resources` 逐表声明白名单。设置该切片会沿用显式模式；自动发现时使用 `Discovery.Overrides` 只填写例外。

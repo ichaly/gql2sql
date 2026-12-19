@@ -124,6 +124,7 @@ func (my *computedField) project(c *tableCompiler, column string, field string, 
 			return "", fmt.Errorf("invalid argument %s.%s", field, name)
 		}
 	}
+	c.unsafeCache = true
 	var err error
 	expr := my.SQL(column, func(name string) string {
 		if _, ok := my.Args[name]; !ok {

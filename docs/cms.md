@@ -1081,13 +1081,13 @@ query ContentLanguages($after: ID) {
 
 已建表的库应按需添加可空的 `app_languages.position INT4`、`app_languages.name VARCHAR(120)`、`app_translation_settings.language_field VARCHAR(32) DEFAULT 'code'` 和 `app_translation_settings.language_direction_field VARCHAR(32) DEFAULT 'direction'`。
 
-旧语言表还需检查 `direction VARCHAR(4) NOT NULL DEFAULT 'auto' CHECK(direction IN ('auto','ltr','rtl'))`。MySQL 使用与语言标识相同的二进制排序规则。已有语言默认自动识别方向。已安装的表级变更时钟可沿用，缺少排序、名称、方向或映射列时示例启动会提示迁移。
+旧语言表还需检查 `direction VARCHAR(4) NOT NULL DEFAULT 'auto' CHECK(direction IN ('auto','ltr','rtl'))`。MySQL 使用与语言标识相同的二进制排序规则。已有语言默认自动识别方向。旧版独立版本表需按下方步骤迁移，缺少排序、名称、方向或映射列时示例启动会提示迁移。
 
 没有内容语言表的库按以下顺序迁移。
 
 1. 按宿主对应方言的 DDL 建立 `app_languages`，保留 `(tenant_id, code)` 唯一约束和自动主键。按租户填入现有译文的全部语言和仍需开放的语言。
 2. 将 `app_translations.locale` 扩到 35 个字符，移除原固定语言检查，建立 `(tenant_id, locale)` 到 `app_languages(tenant_id, code)` 的复合外键。MySQL 两侧使用相同的二进制排序规则。SQLite 需按新结构重建译文表，保留主键、索引和审计触发器，检查外键完整性。
-3. 按[系统翻译](#系统翻译)的时钟安装过程，为 `AppLanguage` 和 `app_languages` 单独安装时钟。两个时钟各自维护租户版本。重启前核对每个租户的译文数、历史关联以及禁止删除已用语言的行为。
+3. 按[系统翻译](#系统翻译)的步骤同时安装两张表的触发器。两个资源共用版本表，分别维护租户版本。重启前核对每个租户的译文数、历史关联以及禁止删除已用语言的行为。
 
 完成语言表迁移后，按[示例宿主](../examples/cms/main.go)的方言定义建立 `app_translation_settings`。保留租户与字段名的唯一约束、关联语言的复合外键和两个枚举检查。MySQL 的 `locale` 与语言标识使用相同的二进制排序规则。为每个使用文章翻译的租户插入一条 `field_name = 'translations.articleId'` 的记录，默认语言可为空，优先级默认 `field`，布局默认 `single`。当前只通过工作台修改已有设置。
 
@@ -1095,19 +1095,18 @@ query ContentLanguages($after: ID) {
 
 管理员在「系统翻译」中维护翻译键、语言代码和译文。勾选多条后点「批改译文」，按翻译键和语言分别填写。只提交有变化的译文，不能保存空白内容。如果某条待修改记录的键、语言或译文已变化，整批取消写入并保留草稿。请先复制需要保留的草稿，取消并刷新后再核对。
 
-每个租户内，键与语言的组合唯一。已登录的同租户成员可读取，只有管理员可以修改。新示例库由[初始化程序](../examples/cms/main.go)创建 `app_translation_strings` 和变更时钟。已有示例库先备份，确认该表存在，再用同一数据库方言执行下列一次性迁移。若已有时钟则无需重复执行。MySQL 的 DDL 可能单独提交，执行失败时先检查已安装的表和触发器。
+每个租户内，键与语言的组合唯一。已登录的同租户成员可读取，只有管理员可以修改。新示例库由[初始化程序](../examples/cms/main.go)创建 `app_translation_strings` 和变更时钟。已有示例库先备份，检查语言和翻译表是否齐全，然后执行[版本迁移](change.md)。重复调用可修复未完成的安装，旧版独立时钟由部署方在验证后清理。
 
 ```go
-clock, err := change.New(dialect, engine.Resource{
-    Name: "AppTranslationString", Table: "app_translation_strings", Tenant: "tenant_id",
-})
-if err != nil { return err }
-statements, err := clock.Migration("AppTranslationString")
-if err != nil { return err }
-for _, statement := range statements {
-    if _, err := db.ExecContext(ctx, statement); err != nil { return err }
+if err := trigger.Migrate(ctx, db, dialect,
+    engine.Resource{Table: "app_languages", Tenant: "tenant_id"},
+    engine.Resource{Table: "app_translation_strings", Tenant: "tenant_id"},
+); err != nil {
+    return err
 }
 ```
+
+宿主通过 `trigger.Open` 读取两个资源的版本。刷新界面无需开启 SQL 结果缓存。
 
 工作台初始化先读取 `translationRevision`，登录后通过 `subscription { translationRevision }` 接收当前租户的版本变化。版本只用于比较是否改变，不能用于统计写入次数。示例宿主每秒检查一次，写入回滚不会触发刷新。
 

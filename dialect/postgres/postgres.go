@@ -138,28 +138,6 @@ func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]cata
  WHERE c.oid=`+oid+` AND c.relkind IN ('r','p','v','m') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`, name)
 }
 
-func (my Dialect) Triggers(table, clock, tenant, prefix string) []string {
-	q := my.Quote
-	fn := q(prefix + "_advance")
-	body := "BEGIN UPDATE " + q(clock) + " SET version=version+1 WHERE slot=''; RETURN NULL; END"
-	events := "INSERT OR UPDATE OR DELETE OR TRUNCATE"
-	each := "STATEMENT"
-	if tenant != "" {
-		bump := func(row string) string {
-			return "INSERT INTO " + q(clock) + " AS c(slot,version) VALUES (CAST(" + row + "." + q(tenant) + " AS text),1) ON CONFLICT(slot) DO UPDATE SET version=c.version+1;"
-		}
-		body = "BEGIN IF TG_OP IN ('UPDATE','DELETE') THEN " + bump("OLD") + " END IF; IF TG_OP IN ('INSERT','UPDATE') THEN " + bump("NEW") + " END IF; RETURN NULL; END"
-		events = "INSERT OR UPDATE OR DELETE"
-		each = "ROW"
-	}
-	ddl := []string{"CREATE FUNCTION " + fn + "() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ " + body + " $$", "CREATE TRIGGER " + q(prefix+"_write") + " AFTER " + events + " ON " + my.QuoteTable(table) + " FOR EACH " + each + " EXECUTE FUNCTION " + fn + "()"}
-	if tenant != "" {
-		reset := q(prefix + "_reset")
-		ddl = append(ddl, "CREATE FUNCTION "+reset+"() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ BEGIN UPDATE "+q(clock)+" SET version=version+1 WHERE slot=''; RETURN NULL; END $$", "CREATE TRIGGER "+q(prefix+"_truncate")+" AFTER TRUNCATE ON "+my.QuoteTable(table)+" FOR EACH STATEMENT EXECUTE FUNCTION "+reset+"()")
-	}
-	return ddl
-}
-
 func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, [][]catalog.Relation, error) {
 	oid, name := my.lookup(table)
 	return catalog.ReadRelations(ctx, db, my.schemas, `SELECT f.oid, a.attname, dst.relname, b.attname, ns.nspname

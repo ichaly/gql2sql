@@ -76,8 +76,12 @@ func checkCacheScope(t *testing.T, base *sql.DB, d database, docs map[int]string
 		if first != 1 && d.name != "sqlite" {
 			prefix = "other_ck_"
 		}
+		var probes atomic.Int64
 		cfg := engine.Config{StripTablePrefixes: []string{prefix},
-			Revision: func(context.Context, engine.Runner, string, string) (string, error) { return "same", nil },
+			Revision: func(context.Context, engine.Runner, ...engine.Dependency) (string, error) {
+				probes.Add(1)
+				return "same", nil
+			},
 			Policy: func(ctx context.Context, _ engine.Access) (engine.Grant, error) {
 				key, _ := ctx.Value(actor{}).(string)
 				if key == "denied" {
@@ -109,6 +113,9 @@ func checkCacheScope(t *testing.T, base *sql.DB, d database, docs map[int]string
 		return func(line int, scope string, vars row, want string, miss bool) {
 			t.Helper()
 			doc := strings.Replace(docs[line], "$id: Int!", "$id: ID!", 1)
+			if line == 0 {
+				doc = "query Page($limit:Int!,$offset:Int!){items(limit:$limit,offset:$offset){id}}"
+			}
 			ctx := context.WithValue(t.Context(), actor{}, scope)
 			if line == 12 {
 				for i, q := range []string{doc, ""} {
@@ -125,8 +132,12 @@ func checkCacheScope(t *testing.T, base *sql.DB, d database, docs map[int]string
 				return
 			}
 			reads.Store(0)
+			probes.Store(0)
 			r := api.Execute(ctx, doc, "", vars)
 			checkReads(t, reads, line, miss)
+			if line == 69 && probes.Load() != 0 {
+				t.Fatal("primary key lookup probed revision")
+			}
 			if scope == "denied" {
 				if len(r.Errors) != 1 || r.Errors[0].Message != "access denied" || r.Data != nil {
 					t.Fatal(line, r)
@@ -173,7 +184,11 @@ func checkCacheScope(t *testing.T, base *sql.DB, d database, docs map[int]string
 	}
 	check(69, "", row{"id": 1}, `{"user":[{"id":"1"}]}`, true)
 	check(69, "", row{"id": 2}, `{"user":[{"id":"2"}]}`, true)
-	check(69, "", row{"id": 1}, `{"user":[{"id":"1"}]}`, false)
+	check(69, "", row{"id": 1}, `{"user":[{"id":"1"}]}`, true)
+	// Cacheable list queries still partition by input and reuse an earlier page.
+	check(0, "one", row{"limit": 5, "offset": 0}, `{"items":[{"id":"1"}]}`, true)
+	check(0, "one", row{"limit": 5, "offset": 1}, `{"items":[]}`, true)
+	check(0, "one", row{"limit": 5, "offset": 0}, `{"items":[{"id":"1"}]}`, false)
 	for i := range 3 {
 		check(129, "one", row{"limit": 10, "offset": 0}, `{"items":[{"id":"1"}]}`, i == 0)
 	}
@@ -210,7 +225,7 @@ func TestSourceCacheRevision(t *testing.T) {
 				{Table: "swr_files", PublicName: "files", Fields: []string{"key", "url"}},
 			},
 			Policy:   func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
-			Revision: func(context.Context, engine.Runner, string, string) (string, error) { return version, failure },
+			Revision: func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return version, failure },
 			OnError:  func(_ context.Context, err error) { reports = append(reports, err) },
 		}
 		open := func() *engine.Engine {

@@ -81,7 +81,7 @@ func checkExpressions(t *testing.T, db *sql.DB, d database, docs map[int]string)
 		}
 	}
 	revision := "1"
-	cfg.Revision = func(context.Context, engine.Runner, string, string) (string, error) { return revision, nil }
+	cfg.Revision = func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return revision, nil }
 	cached, err := engine.New(ctx, db, d.dialect, cfg)
 	if err != nil {
 		t.Fatal(err)

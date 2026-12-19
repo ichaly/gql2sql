@@ -166,6 +166,11 @@ func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) 
 	if m.Tenant != "" {
 		ensureMap(&g.Match)[m.Tenant] = g.Tenant
 	}
+	if my.results != nil {
+		if plan, ok := ctx.Value(resultKey{}).(*resultPlan); ok {
+			plan.add(m, g)
+		}
+	}
 	return g, nil
 }
 

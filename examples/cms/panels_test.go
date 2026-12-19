@@ -11,7 +11,7 @@ import (
 
 func TestPanelLayout(t *testing.T) {
 	db, d := storageDB(t)
-	api, err := engine.New(t.Context(), db, d, config(d, security{}, nil))
+	api, err := engine.New(t.Context(), db, d, config(db, d, security{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

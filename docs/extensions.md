@@ -337,7 +337,7 @@ Handle 必须按所有者身份重新授权。成功或永久失败时调用 Com
 
 `item.Complete(ctx, runner, true, 1, receipt)` 保存成功状态、所报尝试次数、回执和完成时间，清空排期。本地流程在 GraphQL 动作中传入同库的动作执行器，保证业务写入和回执一起提交。独立外部投递完成时传入队列所在数据库。永久失败传 false。可重试的错误不调用 Complete，到期后自动可取。回执只写允许保留的元数据。旧租约被替换或事件已经完成时返回 `ErrStale`。发送成功与写回回执之间发生中断仍可能重投，接收端应按事件编号去重。投递完成不改变收件人的已读状态。
 
-事件表需含 `retry_at BIGINT DEFAULT 0`、`delivery_status VARCHAR(20) NOT NULL DEFAULT 'pending'`、`delivery_attempts INT4 NOT NULL DEFAULT 0`、`receipt_json TEXT` 和 `completed_at BIGINT`。已有终态记录迁移时把 retry_at 置空，避免重新投递。规则删除时需要同步删除事件的宿主应为事件表登记同归属的级联外键，并在启用结果缓存时登记[规则表依赖](change.md#依赖其他表的修订)。已存在的孤立记录应先清理。
+事件表需含 `retry_at BIGINT DEFAULT 0`、`delivery_status VARCHAR(20) NOT NULL DEFAULT 'pending'`、`delivery_attempts INT4 NOT NULL DEFAULT 0`、`receipt_json TEXT` 和 `completed_at BIGINT`。已有终态记录迁移时把 retry_at 置空，避免重新投递。规则删除时需要同步删除事件的宿主应为事件表登记同归属的级联外键，并在启用结果缓存时登记[规则表依赖](change.md#补齐多表依赖)。已存在的孤立记录应先清理。
 
 ## 服务状态
 

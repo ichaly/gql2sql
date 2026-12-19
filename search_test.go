@@ -369,7 +369,7 @@ func TestScopedCrossFieldSearch(t *testing.T) {
 		exec(t, db, "INSERT INTO products VALUES (1,'A','find42',0,1),(2,'A','other',42,2),(3,'A','other',42,1),(4,'A','find42',0,2),(5,'B','find42',42,1)")
 		cfg := configured()
 		cfg.Refresh = 20 * time.Millisecond
-		cfg.Revision = func(context.Context, engine.Runner, string, string) (string, error) { return "fixed", nil }
+		cfg.Revision = func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return "fixed", nil }
 		r := &cfg.Resources[0]
 		r.Fields = append(r.Fields, "score", "band")
 		r.Search = engine.Search{CrossField: true, Columns: []string{"name", "score"}}

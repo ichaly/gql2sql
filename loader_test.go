@@ -28,7 +28,7 @@ func TestPrivateLoaderKey(t *testing.T) {
 		}}
 		loaders := map[string]engine.Loader{"summary": loader}
 		cfg := engine.Config{Discovery: &engine.Discovery{Exclude: []string{"documents.private_data"}, Overrides: []engine.Resource{{Table: "documents", Loaders: loaders}}},
-			Revision: func(context.Context, engine.Runner, string, string) (string, error) { return "same", nil },
+			Revision: func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return "same", nil },
 			Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 				if slices.Contains(a.Reads, "summary") {
 					if !slices.Contains(a.Reads, "private_data") || a.PublicField("private_data") != "" || !slices.Contains(slices.Collect(a.PublicFields(a.Reads)), "") {
