@@ -232,7 +232,7 @@ func (my *page) apply(rows []any, shared bool) []any {
 	if my.limit == 0 || my.offset >= len(rows) {
 		return rows[:0]
 	}
-	// A cached response or a joined value can be read by other aliases.
+	// A joined value can be read by other aliases.
 	if shared && (len(my.tests) > 0 || len(my.order) > 0) {
 		rows = slices.Clone(rows)
 	}

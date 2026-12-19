@@ -21,6 +21,7 @@ export type End = { table: string; column: string; field?: string }
 export type Many = { table: string; from: End; to: End; set?: string; tenant?: string }
 export type Lists = 'fields' | 'conditional' | 'search' | 'writable' | 'groups' | 'sums' | 'operations' | 'loaders'
 export type Resource = {
+  cacheSeconds?: number
   table: string
   name?: string
   tenant?: string
@@ -30,7 +31,9 @@ export type Resource = {
 } & Partial<Record<Lists, string[] | null>>
 export type Bindings = {
   policies: string[]
-  caches: string[]
+  cacheStores: string[]
+  revisionSources: string[]
+  cacheTables: string[] | null
   errors: string[]
   actions: string[]
   services: string[]
@@ -45,7 +48,9 @@ export type Config = {
   many?: Many[]
   refreshMs?: number
   policy?: string
-  cache?: string
+  cacheStore?: string
+  revisionSource?: string
+  cacheTables?: string[]
   actions?: string[]
   documents?: string[] | null
 }
@@ -105,7 +110,7 @@ export type Diff = {
   removedDocuments: State['loadedDocuments']
 }
 export const stateFields =
-  'revision publishedRevision loadedRevision loadedSources loadedDocuments{' + signatures + '} document kind publishedDocument hostReadOnly locked resources{table name tenant fields output} bindings{policies caches errors actions services}'
+  'revision publishedRevision loadedRevision loadedSources loadedDocuments{' + signatures + '} document kind publishedDocument hostReadOnly locked resources{table name tenant fields output} bindings{policies cacheStores revisionSources cacheTables errors actions services}'
 export const versionFields = 'revision kind actor createdAt sourceRevision document'
 export const load = () =>
   request<{ engineConfig: State; engineCatalog: Table[] }>(

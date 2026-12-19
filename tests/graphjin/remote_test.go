@@ -240,8 +240,8 @@ func checkOpenAPI(t *testing.T, db *sql.DB, d catalog.Dialect, s sample) {
 	if live {
 		id, q = "getProject", openapi.Query{Name: "live", Join: &openapi.Join{Table: "users", Column: "id", Param: "id"}}
 	}
-	source := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{id: q}, Authorize: func(context.Context, string, map[string]any) (http.Header, error) {
-		return http.Header{"X-Test-Source": {"audit"}}, nil
+	source := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{id: q}, Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+		return openapi.Authorization{Headers: http.Header{"X-Test-Source": {"audit"}}}, nil
 	}}
 	if timeout {
 		source.Timeout = 40 * time.Millisecond
@@ -398,7 +398,9 @@ paths:
 		}
 	}))
 	defer srv.Close()
-	src := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"logs": {Name: "auditLogs"}, "policies": {Name: "policies", CursorKey: "key"}}, Revision: func(context.Context, string, map[string]any) (string, string) { return "reader", "" }, Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil }}
+	src := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"logs": {Name: "auditLogs"}, "policies": {Name: "policies", CursorKey: "key"}}, Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+		return openapi.Authorization{Scope: "reader"}, nil
+	}}
 	if _, err := db.Exec("CREATE TABLE remote_users(id INTEGER PRIMARY KEY,email VARCHAR(80))"); err != nil {
 		t.Fatal(err)
 	}
@@ -549,12 +551,13 @@ func TestCompilerManagedCursor(t *testing.T) {
 			fmt.Fprint(w, `[{"id":"d","rank":4,"title":"four"},{"id":"b","rank":2,"title":"two"},{"id":"a","rank":1,"title":"one"},{"id":"c","rank":3,"title":"three"}]`)
 		}))
 		defer srv.Close()
-		src := openapi.Source{Document: []byte(managedSpec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"items": {Name: "gjManagedItem", CursorKey: "id"}}, Revision: func(context.Context, string, map[string]any) (string, string) {
+		src := openapi.Source{Document: []byte(managedSpec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"items": {Name: "gjManagedItem", CursorKey: "id"}}, Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+			scope := "reader"
 			if phase.Load() == 3 {
-				return "changed", ""
+				scope = "changed"
 			}
-			return "reader", ""
-		}, Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil }}
+			return openapi.Authorization{Scope: scope}, nil
+		}}
 		if _, err := db.Exec("CREATE TABLE gj_page(id CHAR(1) PRIMARY KEY,seq INTEGER NOT NULL)"); err != nil {
 			t.Fatal(err)
 		}
@@ -686,7 +689,9 @@ func TestCompilerManagedCounts(t *testing.T) {
 			fmt.Fprint(w, `[{"id":"a","rank":1,"title":"one"},{"id":"b","rank":2,"title":null},{"id":"c","rank":3,"title":""}]`)
 		}))
 		defer srv.Close()
-		src := openapi.Source{Document: []byte(managedSpec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"items": {Name: "gjManagedItem", Counts: true}}, Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil }}
+		src := openapi.Source{Document: []byte(managedSpec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"items": {Name: "gjManagedItem", Counts: true}}, Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+			return openapi.Authorization{}, nil
+		}}
 		if _, err := db.Exec("CREATE TABLE gj_totals(id CHAR(1) PRIMARY KEY,title VARCHAR(20))"); err != nil {
 			t.Fatal(err)
 		}
@@ -785,11 +790,11 @@ paths:
 		register := func(doc []byte, base, op, name, column, param, key, envelope string) engine.Extension {
 			src := openapi.Source{Document: doc, BaseURL: srv.URL + base, Transport: srv.Client().Transport,
 				Queries: map[string]openapi.Query{op: {Name: name, Envelope: envelope, Join: &openapi.Join{Table: "saas_accounts", Column: column, Param: param}}},
-				Authorize: func(_ context.Context, id string, args row) (http.Header, error) {
+				Authorize: func(_ context.Context, id string, args row) (openapi.Authorization, error) {
 					if id != op || len(args) != 1 || fmt.Sprint(args[param]) != key {
-						return nil, engine.ErrFieldDenied
+						return openapi.Authorization{}, engine.ErrFieldDenied
 					}
-					return nil, nil
+					return openapi.Authorization{}, nil
 				}}
 			return src.Register
 		}
@@ -873,7 +878,9 @@ paths:
 			fmt.Fprint(w, `[{"id":"1","title":"Hello"}]`)
 		}))
 		defer srv.Close()
-		source := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"latest": {Name: "forumLatest"}}, Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil }}
+		source := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"latest": {Name: "forumLatest"}}, Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+			return openapi.Authorization{}, nil
+		}}
 		cfg := exampleConfig("published_")
 		addAgentTables(t, db, &cfg, agentFixture{"logs", "id INTEGER PRIMARY KEY,tenant VARCHAR(2)", "(1,'A'),(2,'B')", "id"})
 		local := map[string]any{"logs": compilerRows(t, db)("SELECT id FROM published_logs WHERE tenant='A'", 1, "id")}

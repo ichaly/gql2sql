@@ -31,9 +31,16 @@ func TestOpenAPIClient(t *testing.T) {
 			status                    int
 		}{
 			{"GET", "/labels/a%2Fb?max_items=3", "", "", 200},
+			{"GET", "/labels/a%2Fb?max_items=3", "", "", 200},
+			{"GET", "/labels/a%2Fb?max_items=3", "", "", 200},
 			{"GET", "/audit?actor_id=u-7", "", "", 200},
 			{"GET", "/alerts", "", "", 200},
 			{"GET", "/items", "", "", 200},
+			{"GET", "/items", "", "", 200},
+			{"GET", "/items", "", "", 200},
+			{"GET", "/items", "", "", 200},
+			{"GET", "/labels/a%2Fb?max_items=3", "", "", 200},
+			{"GET", "/labels/a%2Fb?max_items=3", "", "", 200},
 			{"POST", "/widgets?dry_run=false", json, `{"enabled":false,"extra_items":[{"note_text":null,"sort_key":0},{}],"name":"A"}`, 201},
 			{"PUT", path, json, `{"name":"A"}`, 200},
 			{"PATCH", path, "application/merge-patch+json", `{"name":"A"}`, 202},
@@ -75,13 +82,13 @@ func TestOpenAPIClient(t *testing.T) {
 		}))
 		defer srv.Close()
 		type actor struct{}
-		read := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport, Revision: project.Revision,
+		read := openapi.Source{Document: []byte(spec), BaseURL: srv.URL, Transport: srv.Client().Transport,
 			Queries: map[string]openapi.Query{"getLabels": {Name: "labels", CursorKey: "fullName", Counts: true, Fixed: map[string]any{"maxItems": 3}}},
-			Authorize: func(ctx context.Context, _ string, _ map[string]any) (http.Header, error) {
+			Authorize: func(ctx context.Context, _ string, _ map[string]any) (openapi.Authorization, error) {
 				if ctx.Value(actor{}) == "blocked" {
-					return nil, engine.ErrFieldDenied
+					return openapi.Authorization{}, engine.ErrFieldDenied
 				}
-				return nil, nil
+				return openapi.Authorization{Scope: "reader"}, nil
 			}}
 		guide := read
 		guide.Document = []byte(guideSpec)
@@ -128,7 +135,7 @@ func TestOpenAPIClient(t *testing.T) {
 			mux.ServeHTTP(w, r.WithContext(ctx))
 		})
 		client.Run(t, handler, "openapi", id)
-		if calls.Load() != int32(len(expected)) || completed.Load() != 4 || projects.Load() != 2 {
+		if calls.Load() != int32(len(expected)) || completed.Load() != 4 || projects.Load() != 3 {
 			t.Error(calls.Load(), completed.Load(), projects.Load())
 		}
 	})

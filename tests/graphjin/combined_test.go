@@ -81,13 +81,10 @@ func checkCombined(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 		fmt.Fprintf(w, `{"data":[{"desc":"payment for payment_id_1001","version":%d}]}`, version.Load())
 	}))
 	defer srv.Close()
-	revisions := map[string]string{"payment_id_1001": "v1"}
 	payments := openapi.Source{Document: []byte(paymentsSpec), BaseURL: srv.URL, Transport: srv.Client().Transport,
-		Queries:   map[string]openapi.Query{"payments": {Name: "payments", Envelope: "data", Join: &openapi.Join{Table: table, Column: "stripe_id", Param: "id"}}},
-		Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil },
-		Revision: func(_ context.Context, _ string, args map[string]any) (string, string) {
-			id, _ := args["id"].(string)
-			return "fixture", revisions[id]
+		Queries: map[string]openapi.Query{"payments": {Name: "payments", Envelope: "data", Join: &openapi.Join{Table: table, Column: "stripe_id", Param: "id"}}},
+		Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+			return openapi.Authorization{}, nil
 		}}
 
 	const key = "docs/guide.txt"
@@ -140,13 +137,14 @@ func checkCombined(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 	check := func(n int, email string, payment int32) {
 		t.Helper()
 		want := fmt.Sprintf(`{"data":{"users":[{"id":1,"email":%q,"stripeId":"payment_id_1001","payments":[{"desc":"payment for payment_id_1001","version":%d}]}],"uploads":[{"key":"docs/guide.txt","etag":"%x"}],"gjCode":[{"name":"WatchMe","code":%q,"hash":%q}]}}`, email, payment, sha256.Sum256(store[key].Data), snippet, hash)
+		before := calls.Load()
 		var wg sync.WaitGroup
 		for range n {
 			wg.Go(func() { request(query, want) })
 		}
 		wg.Wait()
-		if t.Failed() || calls.Load() != payment {
-			t.Fatalf("calls=%d want %d", calls.Load(), payment)
+		if t.Failed() || calls.Load() != before+int32(n) {
+			t.Fatalf("calls=%d want %d", calls.Load(), before+int32(n))
 		}
 	}
 	check(1, "initial@test.com", 1)
@@ -179,8 +177,7 @@ func checkCombined(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 	}
 	check(1, email, 1)
 	version.Store(2)
-	check(1, email, 1)
-	revisions["payment_id_1001"] = "v2"
+	check(1, email, 2)
 	check(1, email, 2)
 }
 

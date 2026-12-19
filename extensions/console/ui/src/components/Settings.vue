@@ -26,12 +26,18 @@ const bindingFields = [
     empty: '后端尚未注册额外策略，基础权限仍然生效。',
   },
   {
-    key: 'cache',
-    options: 'caches',
-    label: '缓存修订源',
-    usage:
-      '选择提供数据版本号的服务。比如商品价格更新后，版本号随之改变，引擎就不会复用旧的查询结果。',
-    empty: '后端尚未注册可选修订源。默认沿用后端配置，未配置时不缓存 SQL 查询结果。',
+    key: 'cacheStore',
+    options: 'cacheStores',
+    label: '结果缓存存储',
+    usage: '选择已登记的缓存实例。宿主管理连接和容量。仅选择存储不会启用缓存。',
+    empty: '默认使用宿主配置，未指定存储时使用本地内存。',
+  },
+  {
+    key: 'revisionSource',
+    options: 'revisionSources',
+    label: '数据版本源',
+    usage: '每次查询核对全部依赖表的版本。版本缺失时直接查库。',
+    empty: '没有版本源时，仅普通数据可以按资源的有效期缓存。',
   },
   {
     key: 'errorSink',
@@ -42,6 +48,13 @@ const bindingFields = [
     empty: '后端尚未注册可选接收器，默认沿用后端的错误处理方式。',
   },
 ] as const
+const cacheable = computed(() =>
+  props.tables.filter(
+    (name) =>
+      !props.scope.hidden.includes(name) &&
+      (props.bindings.cacheTables == null || props.bindings.cacheTables.includes(name)),
+  ),
+)
 const tableLabel = computed(() => (props.scope.specified ? '表清单' : '排除表清单'))
 const gateway = computed(() => props.doc.gateway ?? { services: [], relations: [] })
 const from = ref(''),
@@ -165,6 +178,31 @@ function link() {
           @update:model-value="
             emit('patch', { [b.key]: typeof $event === 'string' ? $event : '' })
           " />
+      </div>
+      <div class="expanded help-field">
+        <div class="flex items-center justify-between gap-2">
+          <FieldHelp
+            label="结果缓存范围"
+            usage="仅指定表作为查询入口时可缓存。清空列表关闭全部结果缓存。未指定时沿用宿主范围。"
+            note="可在资源规则中设置有效期。普通主键点查始终直读。" />
+          <USwitch
+            aria-label="指定缓存表"
+            label="指定缓存表"
+            :model-value="doc.cacheTables != null"
+            @update:model-value="emit('patch', { cacheTables: $event ? [] : undefined })" />
+        </div>
+        <USelectMenu
+          v-if="doc.cacheTables != null"
+          aria-label="缓存表"
+          multiple
+          placeholder="全部直读"
+          :items="cacheable"
+          :model-value="doc.cacheTables"
+          @update:model-value="emit('patch', { cacheTables: $event })">
+          <template v-if="doc.cacheTables.length" #default>
+            <SelectionTags :items="doc.cacheTables" />
+          </template>
+        </USelectMenu>
       </div>
       <div class="help-field">
         <label for="refresh-ms" class="font-medium">订阅刷新间隔（毫秒）</label>

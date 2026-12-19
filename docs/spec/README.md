@@ -26,6 +26,8 @@
 
 ## 当前交接
 
+2026-12-19，完成 [SQL 结果缓存接入](24-revisions.md#接入与职责)。[引擎](../cache.md)默认直读，支持有界本地缓存、宿主存储及独立的 [gocache 适配器](../../extensions/cache/cache.go)。[控制台](../console.md#查询结果缓存)通过宿主登记名选择存储与版本源，控制根表范围与保留时间。[OpenAPI](../extensions.md#远端结果缓存)移除响应缓存，授权时返回游标可见范围。旧版管理配置字段 `cache` 迁为 `revisionSource`。[本轮基准](24-revisions.md#接入后复测)发现并修复连续未命中的额外调度开销。GraphJin 项目契约 526/526，新增 0、回退 0。三库 Redis 与触发器组合 24/24，CMS 浏览器专项 12/12。优化后重新验证三库缓存隔离、版本失效、混合来源和并发取消，详见[分阶段回归](24-revisions.md#功能回归记录)。
+
 2026-12-19，CMS 前端迁至 `examples/cms/ui/`。标准 GraphQL 客户端及测试脚本位于 `tests/client/`，浏览器矩阵位于 `tests/cms/`，GraphJin 独立模块在 `tests/graphjin/`。浏览器和客户端共用测试目录的锁文件。生产依赖与运行步骤见[测试说明](../../tests/README.md)。迁移前后 526 条项目契约结果逐条一致，CMS 三库浏览器专项 27/27。详见[目录迁移验证](../verification.md#test-layout)。
 
 2026-12-19，[触发器扩展](../change.md)独立维护版本。`__gql2sql_revisions` 与 `__gql2sql_config` 共用内部前缀。宿主显式调用 `trigger.Migrate`，`trigger.Open` 只核验和读版本。[查询缓存](../cache.md)默认关闭。主键点查直读。多表一次取齐所有版本，没有配置版本源时允许普通数据显式设置 `CacheTTL`，版本源出错直接查库。

@@ -88,11 +88,11 @@ func TestSource(t *testing.T) {
 	defer srv.Close()
 	src := openapi.Source{BaseURL: srv.URL + "/v1", Document: []byte(spec), Transport: srv.Client().Transport, Timeout: 250 * time.Millisecond,
 		Queries: map[string]openapi.Query{"getLabels": {Name: "labels"}},
-		Authorize: func(_ context.Context, op string, args map[string]any) (http.Header, error) {
+		Authorize: func(_ context.Context, op string, args map[string]any) (openapi.Authorization, error) {
 			if op != "getLabels" || args["key"] == "denied" {
-				return nil, errors.New("unavailable")
+				return openapi.Authorization{}, errors.New("unavailable")
 			}
-			return http.Header{"X-Catalog": {"A"}}, nil
+			return openapi.Authorization{Headers: http.Header{"X-Catalog": {"A"}}}, nil
 		}}
 	build := func(source openapi.Source) (*engine.Engine, error) {
 		return engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Extensions: []engine.Extension{source.Register}})
@@ -197,10 +197,10 @@ func TestSource(t *testing.T) {
 			t.Fatal("published a partial source")
 		}
 		delete(source.Queries, "missing")
-		cached := source
-		cached.Revision = func(context.Context, string, map[string]any) (string, string) { return "scope", "1" }
-		if _, err := build(cached); err == nil || get != nil {
-			t.Fatal("published a cached lookup")
+		cursor := source
+		cursor.Queries = map[string]openapi.Query{"getLabels": {Name: "labels", CursorKey: "fullName", Bind: source.Queries["getLabels"].Bind}}
+		if _, err := build(cursor); err == nil || get != nil {
+			t.Fatal("published a cursor lookup")
 		}
 		if _, err := build(source); err != nil || get == nil {
 			t.Fatal("lookup registration", err)
@@ -227,7 +227,7 @@ func TestSource(t *testing.T) {
 		fixed := map[string]any{"maxItems": 1}
 		q := openapi.Query{Name: "labels", Bind: func(f openapi.Lookup) { get = f }, Fixed: fixed}
 		source.Queries = map[string]openapi.Query{"getLabels": q}
-		source.Authorize = func(ctx context.Context, op string, args map[string]any) (http.Header, error) {
+		source.Authorize = func(ctx context.Context, op string, args map[string]any) (openapi.Authorization, error) {
 			if args["maxItems"] != 1 {
 				t.Fatal("missing fixed value")
 			}
@@ -263,7 +263,7 @@ func TestSource(t *testing.T) {
 
 type deny string
 
-func joinFixture(t testing.TB, cached bool) (func(string, string, string) (*engine.Engine, error), *atomic.Int32) {
+func joinFixture(t testing.TB) (func(string, string, string) (*engine.Engine, error), *atomic.Int32) {
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -287,16 +287,13 @@ func joinFixture(t testing.TB, cached bool) (func(string, string, string) (*engi
 	doc := strings.Replace(spec, "required: true, schema: {type: string}", "required: true, schema: {type: integer}", 1)
 	doc = strings.Replace(doc, "      parameters:\n        - {name: max_items, in: query, schema: {type: integer, minimum: 1}}\n", "", 1)
 	source := openapi.Source{Document: []byte(doc), BaseURL: srv.URL, Transport: srv.Client().Transport,
-		Authorize: func(ctx context.Context, op string, args map[string]any) (http.Header, error) {
+		Authorize: func(ctx context.Context, op string, args map[string]any) (openapi.Authorization, error) {
 			key, ok := args["key"].(int)
 			if op != "getLabels" || !ok || len(args) != 1 || ctx.Value(deny("api")) != nil {
-				return nil, errors.New("denied")
+				return openapi.Authorization{}, errors.New("denied")
 			}
-			return http.Header{"X-Product": {fmt.Sprintf("/labels/%d", key)}}, nil
+			return openapi.Authorization{Headers: http.Header{"X-Product": {fmt.Sprintf("/labels/%d", key)}}}, nil
 		}}
-	if cached {
-		source.Revision = func(context.Context, string, map[string]any) (string, string) { return "shop", "1" }
-	}
 	build := func(name, column, param string) (*engine.Engine, error) {
 		source.Queries = map[string]openapi.Query{"getLabels": {Name: name, Join: &openapi.Join{Table: "products", Column: column, Param: param}}}
 		return engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Resources: []engine.Resource{{Table: "products", Fields: []string{"id"}}}, Extensions: []engine.Extension{source.Register}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
@@ -312,7 +309,7 @@ func joinFixture(t testing.TB, cached bool) (func(string, string, string) (*engi
 const joinQuery = `{products(orderBy:{id:asc}){id a:labels(orderBy:{fullName:asc},limit:1){fullName} b:labels(where:{display:{eq:true}}){fullName} labels{fullName}}}`
 
 func TestJoin(t *testing.T) {
-	build, calls := joinFixture(t, false)
+	build, calls := joinFixture(t)
 	for _, bad := range [][3]string{{"id", "private_key", "key"}, {"labels", "missing", "key"}, {"labels", "private_key", "missing"}} {
 		if _, err := build(bad[0], bad[1], bad[2]); err == nil {
 			t.Fatal(bad)
@@ -347,33 +344,25 @@ func TestJoin(t *testing.T) {
 }
 
 func BenchmarkJoin(b *testing.B) {
-	for _, mode := range []string{"off", "warm"} {
-		build, calls := joinFixture(b, mode == "warm")
-		api, err := build("labels", "private_key", "key")
-		if err != nil {
-			b.Fatal(err)
-		}
-		for name, doc := range map[string]string{"single": `{products(orderBy:{id:asc}){id labels{fullName}}}`, "aliases": joinQuery} {
-			b.Run(mode+"/"+name, func(b *testing.B) {
-				want := 2
-				if mode == "warm" {
-					if r := api.Execute(b.Context(), doc, "", nil); len(r.Errors) != 0 {
-						b.Fatal(r.Errors)
-					}
-					want = 0
+	build, calls := joinFixture(b)
+	api, err := build("labels", "private_key", "key")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for name, doc := range map[string]string{"single": `{products(orderBy:{id:asc}){id labels{fullName}}}`, "aliases": joinQuery} {
+		b.Run(name, func(b *testing.B) {
+			want := 2
+			calls.Store(0)
+			b.ReportAllocs()
+			for b.Loop() {
+				if r := api.Execute(b.Context(), doc, "", nil); len(r.Errors) != 0 {
+					b.Fatal(r.Errors)
 				}
-				calls.Store(0)
-				b.ReportAllocs()
-				for b.Loop() {
-					if r := api.Execute(b.Context(), doc, "", nil); len(r.Errors) != 0 {
-						b.Fatal(r.Errors)
-					}
-				}
-				if int(calls.Load()) != want*b.N {
-					b.Fatal(calls.Load(), b.N)
-				}
-				b.ReportMetric(float64(calls.Load())/float64(b.N), "HTTP/op")
-			})
-		}
+			}
+			if int(calls.Load()) != want*b.N {
+				b.Fatal(calls.Load(), b.N)
+			}
+			b.ReportMetric(float64(calls.Load())/float64(b.N), "HTTP/op")
+		})
 	}
 }

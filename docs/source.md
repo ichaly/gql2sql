@@ -22,7 +22,7 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 | 变量、片段、过滤条件 | [selection.go](../selection.go) · [predicate.go](../predicate.go) |
 | 权限与宿主扩展 | [policy.go](../policy.go) · [业务动作](../action.go) · [Casbin 适配器](../auth/auth.go) |
 | 宿主扩展注册与受权查询 | [extension.go](../extension.go) · [字段与关系描述](../field_info.go) |
-| 查询结果缓存与版本 | [依赖收集和缓存](../cache.go) · [触发器扩展](../extensions/trigger/trigger.go) |
+| 查询结果缓存与版本 | [依赖收集和缓存](../cache.go) · [gocache 适配器](../extensions/cache/cache.go) · [触发器扩展](../extensions/trigger/trigger.go) |
 | 可选扩展 | [结构迁移](../extensions/migrate/migrate.go) · [OpenAPI](../extensions/openapi/source.go) |
 | 示例包 | [集合展示元数据](../examples/cmsmeta/cms.go) · [文件分段读取](../examples/files/chunks.go) |
 | 业务实现示例 | [CMS 宿主](../examples/cms/main.go) 配置资源、角色和动作，[前端](../examples/cms/ui/src/App.vue) 消费公开 GraphQL 接口 |

@@ -853,7 +853,7 @@ QuickJS 虚拟机绑定操作系统线程并启用线程检查后，三库各连
 | 上游原预期 | 项目契约、证据与边界 |
 | --- | --- |
 | [代码索引](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/codesql_live_test.go)由服务启动索引、监听源文件，通过元数据图追踪列引用 | [只读资源](../../tests/graphjin/code_test.go)复用宿主提供的索引与显式关系，按命名约定公开 gjCode。真实 Go 符号及 SQL 列引用关联核对底表，TypeScript 文件新增、删除依次返回空列表、单元素列表、空列表。拒绝读取绝对路径和写入。另用独立应用库的 pragma_table_info 视图提供 gjCatalog，网关按列标识而非表标识关联 gjCode。真实 email 列返回一条 SQL 引用，display 列返回空引用列表，缺失列返回空根列表。索引生命周期和目录视图由宿主负责。 |
-| [混合查询](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/cache_invalidation_sources_test.go#L108-L184)更新用户、文件、代码，按远程引用手动失效 | [三库专项](../../tests/graphjin/combined_test.go)沿用原文查询和突变，将 gj_code、stripe_id 统一为小驼峰。网关组合本地服务，按项目约定仅缓存远程结果，使用宿主版本切换。重复读取和 8 路并发后逐次验证完整数据、文件摘要、源码及哈希，并用独立 SQL 核对用户和索引。切换版本前远程累计 1 次，之后 2 次。[两个不同键](../../extensions/openapi/cache_test.go)共享操作、身份和请求头，切换第一个键的版本后只多发一次请求，第二个键仍命中原结果。 |
+| [混合查询](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/cache_invalidation_sources_test.go#L108-L184)更新用户、文件、代码，按远程引用手动失效 | [三库专项](../../tests/graphjin/combined_test.go)沿用原文查询和突变，将 gj_code、stripe_id 统一为小驼峰。网关组合本地服务。按项目约定每个独立请求均访问下游。重复读取及 8 路并发共 15 个请求，严格核对 15 次远程调用、用户数据、文件摘要、源码和哈希，并用独立 SQL 核对用户和索引。下游更新后下一次读取即见新值。原远程响应复用改由下游管理。 |
 | [控制面校验](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/serv/control_plane_graphql_test.go#L2323-L2367)无效预览产生结构化统计 | [配置事件](../console.md#最近配置操作)只在管理员工作区提供计数与提交版本。[订阅测试](../../extensions/console/events_test.go)覆盖上限、失败和权限撤回，双浏览器核对七次操作。相同位置的静态与动态记录只算一处。 |
 
 MySQL 四写者竞争时，原 MAX 条件插入在三批压力测试中出现 6 次死锁。改为按[连续前驱版本](../config-storage.md)精确插入。十轮各十版、每版四写者，共 400 次竞争调用通过，另核对未来版本不能写入。三库及文件存储均通过。成功路径保持一条追加语句，读取事件不查询数据库。
@@ -1680,11 +1680,11 @@ Chromium 在 PostgreSQL 18、MySQL 8.4.2 和 SQLite 各用内联和本机 S3 兼
 
 ## 远端响应与混合查询
 
-[三库专项](../../extensions/openapi/projection_test.go)对照 TestOpenAPIRowJoinWhereNullsNonMatchingObject 和 Example_queryWithOpenAPITextResponse。上游非匹配对象返回 null，项目保留父列表及同一关联的未过滤别名。独立 SQL 确定首条主键。warningCount 为 2，阈值依次为 999、1、2，严格核对空值、完整对象、空值。上游文本字段按项目命名配置为 magentoVersion，保留 value 原文。三个请求合计两次 HTTPS。
+[三库专项](../../extensions/openapi/projection_test.go)对照 TestOpenAPIRowJoinWhereNullsNonMatchingObject 和 Example_queryWithOpenAPITextResponse。上游非匹配对象返回 null，项目保留父列表及同一关联的未过滤别名。独立 SQL 确定首条主键。warningCount 为 2，阈值依次为 999、1、2，严格核对空值、完整对象、空值。上游文本字段按项目命名配置为 magentoVersion，保留 value 原文。三个请求每次两次 HTTPS，合计六次。
 
-[TestRemoteRevision](../../extensions/openapi/cache_test.go)覆盖 TestCombinedCacheInvalidationSources 的数据库、文件和远端部分。SQLite 行与文件分别修改后复用同一远端响应，远端换版本后重取。验证撤权、范围和语言隔离、无版本、过期响应、错误及并发别名。后续[代码索引和来源更新](#代码索引和来源更新)已补足监听和混合查询。见[远端结果缓存](../extensions.md#远端结果缓存)。
+[TestRemoteReads](../../extensions/openapi/cache_test.go)覆盖 TestCombinedCacheInvalidationSources 的数据库、文件和远端部分。SQLite 行、文件和远端数据的独立变化均立即可见，逐次核对调用数、撤权、范围和语言隔离、过期响应、错误及并发别名。后续[代码索引和来源更新](#代码索引和来源更新)已补足监听和混合查询。见[远端读取与游标范围](../extensions.md#远端结果缓存)。
 
-Apple M1 Max，GOMAXPROCS=2，SQLite 四行、两个不同远端键，本机 TLS，三轮各一秒中位数。单字段关闭缓存与预热后分别为 232 和 76 微秒，51,435 和 35,997 B/op，615 和 438 次分配。多别名分别为 283 和 107 微秒，76,561 和 61,103 B/op，852 和 675 次分配。两种查询均由 2 次 HTTP 降至 0 次。同期运行浏览器矩阵，延迟有波动，数据仅描述本地负载。
+历史基准仅供追溯，2026-12-19 已移除远端响应缓存。Apple M1 Max，GOMAXPROCS=2，SQLite 四行、两个不同远端键，本机 TLS，三轮各一秒中位数。单字段关闭缓存与预热后分别为 232 和 76 微秒，51,435 和 35,997 B/op，615 和 438 次分配。多别名分别为 283 和 107 微秒，76,561 和 61,103 B/op，852 和 675 次分配。两种查询均由 2 次 HTTP 降至 0 次。同期运行浏览器矩阵，延迟有波动，数据仅描述本地负载。
 
 ## 物理结构迁移
 

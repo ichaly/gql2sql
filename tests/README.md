@@ -33,4 +33,4 @@ GQL2SQL_CMS_E2E=1 sh scripts/test.sh
 sh scripts/test-graphjin.sh --require-all
 ```
 
-两条命令分别创建隔离数据库，要求本机可用 Docker。前者覆盖引擎、扩展、宿主、浏览器与基准。后者运行 [GraphJin 固定基线与项目契约](../docs/graphjin-compatibility.md)。默认报告在 `tests/.cache/graphjin/`，AdventureWorks 夹具在 `tests/.cache/fixtures/`。目录可按需重新生成。
+两条命令分别创建隔离数据库，要求本机可用 Docker。前者还会启动一次性 Redis，覆盖引擎、扩展、宿主、浏览器与基准。独立运行 `extensions/cache` 测试时，传入 `GQL2SQL_TEST_REDIS=127.0.0.1:端口` 指向专用临时实例才能执行 Redis 用例。后者运行 [GraphJin 固定基线与项目契约](../docs/graphjin-compatibility.md)。默认报告在 `tests/.cache/graphjin/`，AdventureWorks 夹具在 `tests/.cache/fixtures/`。目录可按需重新生成。

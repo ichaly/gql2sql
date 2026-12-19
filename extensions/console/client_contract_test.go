@@ -7,12 +7,21 @@ import (
 	"database/sql"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/tests/client"
 )
+
+type managementCache struct{ ttl atomic.Int64 }
+
+func (my *managementCache) Get(context.Context, string) (string, error) { return "", nil }
+func (my *managementCache) Set(_ context.Context, _, _ string, ttl time.Duration) error {
+	my.ttl.Store(int64(ttl))
+	return nil
+}
 
 func TestManagementClient(t *testing.T) {
 	type identity struct{}
@@ -53,7 +62,18 @@ func TestManagementClient(t *testing.T) {
 			defer exec("DROP TABLE items")
 			exec("INSERT INTO labels VALUES(5)")
 			exec("INSERT INTO items VALUES(1,5,NULL)")
-			w, err := Open(t.Context(), db, d, Options{Enabled: true, Module: "shop", Base: engine.Config{Refresh: 20 * time.Millisecond, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }}, Identify: func(ctx context.Context) (string, error) {
+			storage := new(managementCache)
+			var versions atomic.Int32
+			reg := Registry{Caches: map[string]engine.Cache{"shared": storage}, Revisions: map[string]engine.Revision{
+				"db": func(_ context.Context, _ engine.Runner, deps ...engine.Dependency) (string, error) {
+					if len(deps) != 2 {
+						t.Errorf("unexpected dependencies: %v", deps)
+					}
+					versions.Add(1)
+					return "snapshot", nil
+				},
+			}}
+			w, err := Open(t.Context(), db, d, Options{Enabled: true, Module: "shop", Registry: reg, Base: engine.Config{CacheNamespace: "test", CacheTables: []string{"items"}, Refresh: 20 * time.Millisecond, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }}, Identify: func(ctx context.Context) (string, error) {
 				if ctx.Value(identity{}) != "A" {
 					return "", engine.ErrFieldDenied
 				}
@@ -71,6 +91,9 @@ func TestManagementClient(t *testing.T) {
 				}
 				w.ServeHTTP(out, r.WithContext(context.WithValue(r.Context(), identity{}, tenant)))
 			}), "management")
+			if ttl := time.Duration(storage.ttl.Load()); ttl < 55*time.Second || ttl > time.Minute || versions.Load() != 2 {
+				t.Fatalf("unexpected published cache settings %v, versions %d", ttl, versions.Load())
+			}
 			var total, matched int
 			err = db.QueryRow(`SELECT COUNT(*),COUNT(CASE WHEN actor='editor' AND module='shop' AND (
  (kind='draft' AND revision IN (1,3) AND source_revision IS NULL) OR

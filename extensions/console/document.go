@@ -27,20 +27,21 @@ type LocalJoin struct {
 	Table  string `json:"table"`
 }
 type Resource struct {
-	Table       string        `json:"table"`
-	Name        string        `json:"name,omitempty"`
-	Tenant      string        `json:"tenant,omitempty"`
-	Fields      []string      `json:"fields"`
-	Conditional []string      `json:"conditional"`
-	Search      []string      `json:"search"`
-	Writable    []string      `json:"writable"`
-	Operations  []string      `json:"operations"`
-	Groups      []string      `json:"groups"`
-	Sums        []string      `json:"sums"`
-	Joins       []LocalJoin   `json:"joins,omitempty"`
-	Relations   []NamedColumn `json:"relations,omitempty"`
-	References  []NamedColumn `json:"references,omitempty"`
-	Loaders     []string      `json:"loaders,omitempty"`
+	CacheSeconds *int          `json:"cacheSeconds,omitempty"`
+	Table        string        `json:"table"`
+	Name         string        `json:"name,omitempty"`
+	Tenant       string        `json:"tenant,omitempty"`
+	Fields       []string      `json:"fields"`
+	Conditional  []string      `json:"conditional"`
+	Search       []string      `json:"search"`
+	Writable     []string      `json:"writable"`
+	Operations   []string      `json:"operations"`
+	Groups       []string      `json:"groups"`
+	Sums         []string      `json:"sums"`
+	Joins        []LocalJoin   `json:"joins,omitempty"`
+	Relations    []NamedColumn `json:"relations,omitempty"`
+	References   []NamedColumn `json:"references,omitempty"`
+	Loaders      []string      `json:"loaders,omitempty"`
 }
 type Link struct {
 	From string `json:"from"`
@@ -51,18 +52,20 @@ type Gateway struct {
 	Relations []Link   `json:"relations,omitempty"`
 }
 type Document struct {
-	ReadOnly  bool          `json:"readOnly,omitempty"`
-	Tables    []string      `json:"tables"`
-	ErrorSink string        `json:"errorSink,omitempty"`
-	Gateway   *Gateway      `json:"gateway,omitempty"`
-	Exclude   []string      `json:"exclude,omitempty"`
-	Resources []Resource    `json:"resources,omitempty"`
-	Many      []engine.Many `json:"many,omitempty"`
-	RefreshMs *int          `json:"refreshMs,omitempty"`
-	Documents []string      `json:"documents"`
-	Policy    string        `json:"policy,omitempty"`
-	Cache     string        `json:"cache,omitempty"`
-	Actions   []string      `json:"actions,omitempty"`
+	ReadOnly       bool          `json:"readOnly,omitempty"`
+	Tables         []string      `json:"tables"`
+	ErrorSink      string        `json:"errorSink,omitempty"`
+	Gateway        *Gateway      `json:"gateway,omitempty"`
+	Exclude        []string      `json:"exclude,omitempty"`
+	Resources      []Resource    `json:"resources,omitempty"`
+	Many           []engine.Many `json:"many,omitempty"`
+	RefreshMs      *int          `json:"refreshMs,omitempty"`
+	Documents      []string      `json:"documents"`
+	Policy         string        `json:"policy,omitempty"`
+	CacheStore     string        `json:"cacheStore,omitempty"`
+	RevisionSource string        `json:"revisionSource,omitempty"`
+	CacheTables    []string      `json:"cacheTables"`
+	Actions        []string      `json:"actions,omitempty"`
 }
 
 // Composer selects host-approved services without importing a gateway implementation.
@@ -74,6 +77,7 @@ type Registry struct {
 	Errors    map[string]func(context.Context, error)
 	Gateway   Composer
 	Policies  map[string]engine.Policy
+	Caches    map[string]engine.Cache
 	Revisions map[string]engine.Revision
 	Actions   map[string]engine.Action
 	Loaders   map[string]map[string]engine.Loader // physical table => field name => loader
@@ -154,10 +158,24 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			return more, nil
 		}
 	}
-	if my.Cache != "" {
-		p := registry.Revisions[my.Cache]
+	if my.CacheStore != "" {
+		cfg.Cache = registry.Caches[my.CacheStore]
+		if cfg.Cache == nil {
+			return cfg, errors.New("unregistered cache store")
+		}
+		cfg.CacheBytes = 0
+	}
+	if my.CacheTables != nil {
+		tables, err := restrict(base.CacheTables, my.CacheTables, false)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.CacheTables = tables
+	}
+	if my.RevisionSource != "" {
+		p := registry.Revisions[my.RevisionSource]
 		if p == nil {
-			return cfg, errors.New("unregistered cache source")
+			return cfg, errors.New("unregistered revision source")
 		}
 		cfg.Revision = p
 	}
@@ -206,6 +224,16 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			rows = append(rows, engine.Resource{Table: r.Table})
 		}
 		v := &rows[i]
+		if n := r.CacheSeconds; n != nil {
+			if *n < 0 || *n > 2147483647 {
+				return cfg, errors.New("invalid cache duration")
+			}
+			ttl := time.Duration(*n) * time.Second
+			if v.CacheTTL > 0 && (ttl > v.CacheTTL || ttl == 0 && cfg.Revision != nil) {
+				return cfg, fmt.Errorf("cache duration exceeds host limit for %s", r.Table)
+			}
+			v.CacheTTL = ttl
+		}
 		// Joins may use an unselected host field but never its tenant key or an excluded field.
 		hostFields, hostTenant := v.Fields, v.Tenant
 		allowed := func(key string) bool {

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,8 +23,8 @@ import (
 )
 
 // Match GraphJin TestCombinedCacheInvalidationSources for the SQL, remote
-// and file roots. A local change must not invalidate a remote revision.
-func TestRemoteRevision(t *testing.T) {
+// and file roots. Every new request observes the downstream service directly.
+func TestRemoteReads(t *testing.T) {
 	ctx := t.Context()
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -52,32 +53,29 @@ func TestRemoteRevision(t *testing.T) {
 			http.Error(w, "unavailable", 503)
 			return
 		}
-		fmt.Fprintf(w, `[{"full_name":"B%d"},{"full_name":"A%d"}]`, version.Load(), version.Load())
+		suffix := ""
+		if r.Header.Get("Accept-Language") == "en" {
+			suffix = "-en"
+		}
+		fmt.Fprintf(w, `[{"full_name":"B%d%s"},{"full_name":"A%d%s"}]`, version.Load(), suffix, version.Load(), suffix)
 	}))
 	defer srv.Close()
 	type identity struct {
-		scope, revision, lang string
-		denied                bool
+		lang   string
+		denied bool
 	}
 	type account struct{}
-	versions := map[string]string{}
+
 	source := openapi.Source{BaseURL: srv.URL, Transport: srv.Client().Transport,
 		Document: []byte(strings.Replace(spec, "      parameters:\n        - {name: max_items, in: query, schema: {type: integer, minimum: 1}}\n", "", 1)),
 		Queries:  map[string]openapi.Query{"getLabels": {Name: "labels", Join: &openapi.Join{Table: "users", Column: "external_id", Param: "key"}}},
-		Authorize: func(ctx context.Context, _ string, _ map[string]any) (http.Header, error) {
+		Authorize: func(ctx context.Context, _ string, _ map[string]any) (openapi.Authorization, error) {
 			checks.Add(1)
 			u := ctx.Value(account{}).(identity)
 			if u.denied {
-				return nil, errors.New("denied")
+				return openapi.Authorization{}, errors.New("denied")
 			}
-			return http.Header{"Accept-Language": {u.lang}}, nil
-		},
-		Revision: func(ctx context.Context, _ string, args map[string]any) (string, string) {
-			u := ctx.Value(account{}).(identity)
-			if key, ok := args["key"].(string); ok && versions[key] != "" {
-				return u.scope, versions[key]
-			}
-			return u.scope, u.revision
+			return openapi.Authorization{Headers: http.Header{"Accept-Language": {u.lang}}}, nil
 		},
 	}
 	store := fstest.MapFS{"guide.txt": {Data: []byte("first")}}
@@ -95,38 +93,42 @@ func TestRemoteRevision(t *testing.T) {
 	}
 	api := build()
 	const query = `{users(id:1){email first:labels(orderBy:{fullName:asc},limit:1){fullName} labels{fullName}} uploads(key:"guide.txt"){text}}`
-	a := identity{"A", "1", "zh", false}
-	check := func(u identity, email, text string, n, requests int) {
+	a := identity{lang: "zh"}
+	check := func(u identity, email, text string, n int) {
 		t.Helper()
 		r := api.Execute(context.WithValue(ctx, account{}, u), query, "", nil)
 		got, _ := json.Marshal(r.Data)
-		want := fmt.Sprintf(`{"uploads":[{"text":%q}],"users":[{"email":%q,"first":[{"fullName":"A%d"}],"labels":[{"fullName":"B%d"},{"fullName":"A%d"}]}]}`, text, email, n, n, n)
-		if len(r.Errors) != 0 || string(got) != want || int(calls.Load()) != requests {
-			t.Errorf("got %s %v, calls %d; want %s %d", got, r.Errors, calls.Load(), want, requests)
+		label := strconv.Itoa(n)
+		if u.lang == "en" {
+			label += "-en"
+		}
+		want := fmt.Sprintf(`{"uploads":[{"text":%q}],"users":[{"email":%q,"first":[{"fullName":"A%s"}],"labels":[{"fullName":"B%s"},{"fullName":"A%s"}]}]}`, text, email, label, label, label)
+		if len(r.Errors) != 0 || string(got) != want {
+			t.Errorf("got %s %v; want %s", got, r.Errors, want)
 		}
 	}
-	check(a, "before", "first", 1, 1)
-	check(a, "before", "first", 1, 1)
+	check(a, "before", "first", 1)
+	check(a, "before", "first", 1)
 	exec("UPDATE users SET email='after' WHERE id=1")
-	check(a, "after", "first", 1, 1)
+	check(a, "after", "first", 1)
 	store["guide.txt"].Data = []byte("updated")
-	check(a, "after", "updated", 1, 1)
+	check(a, "after", "updated", 1)
 	version.Store(2)
-	check(a, "after", "updated", 1, 1)
+	check(a, "after", "updated", 2)
 	denied := a
 	denied.denied = true
-	if r := api.Execute(context.WithValue(ctx, account{}, denied), query, "", nil); len(r.Errors) == 0 || calls.Load() != 1 || checks.Load() != 6 {
+	if r := api.Execute(context.WithValue(ctx, account{}, denied), query, "", nil); len(r.Errors) == 0 || calls.Load() != 5 || checks.Load() != 6 {
 		t.Fatal(r.Errors, calls.Load(), checks.Load())
 	}
-	a.revision = "2"
-	check(a, "after", "updated", 2, 2)
-	check(identity{"B", "2", "zh", false}, "after", "updated", 2, 3)
-	check(identity{"A", "2", "en", false}, "after", "updated", 2, 4)
+	check(identity{lang: "en"}, "after", "updated", 2)
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Go(func() { check(a, "after", "updated", 2, 4) })
+		wg.Go(func() { check(a, "after", "updated", 2) })
 	}
 	wg.Wait()
+	if calls.Load() != 14 || checks.Load() != 15 {
+		t.Fatal(calls.Load(), checks.Load())
+	}
 	source.Queries["getLabels"] = openapi.Query{Name: "labels"}
 	api = build()
 	request := func(key string, u identity, want string, n int) {
@@ -138,24 +140,17 @@ func TestRemoteRevision(t *testing.T) {
 		}
 	}
 	const all = `{"labels":[{"fullName":"B2"},{"fullName":"A2"}]}`
-	request(`key:"key",where:{fullName:{eq:"A2"}}`, a, `{"labels":[{"fullName":"A2"}]}`, 5)
-	request(`key:"key"`, a, all, 5)
+	request(`key:"key",where:{fullName:{eq:"A2"}}`, a, `{"labels":[{"fullName":"A2"}]}`, 15)
+	request(`key:"key"`, a, all, 16)
 	for i := range 2 {
-		request(`key:"private"`, a, all, 6+i)
+		request(`key:"private"`, a, all, 17+4*i)
+		request(`key:"error"`, a, "", 18+4*i)
+		request(`key:"key"`, identity{}, all, 19+4*i)
+		request(`key:"expired"`, a, all, 20+4*i)
 	}
-	for i := range 2 {
-		request(`key:"error"`, a, "", 8+i)
-	}
-	for i := range 2 {
-		request(`key:"key"`, identity{}, all, 10+i)
-	}
-	for i := range 2 {
-		request(`key:"expired"`, a, all, 12+i)
-	}
-	// Both keys share the same operation, identity and headers.
-	request(`key:"other"`, a, all, 14)
+	request(`key:"other"`, a, all, 25)
 	version.Store(3)
-	versions["key"] = "3"
-	request(`key:"key"`, a, `{"labels":[{"fullName":"B3"},{"fullName":"A3"}]}`, 15)
-	request(`key:"other"`, a, all, 15)
+	const updated = `{"labels":[{"fullName":"B3"},{"fullName":"A3"}]}`
+	request(`key:"key"`, a, updated, 26)
+	request(`key:"other"`, a, updated, 27)
 }

@@ -2,7 +2,7 @@ package openapi
 
 import "errors"
 
-// Wrap only returned rows. A cached response can serve several orderings at once.
+// Wrap only returned rows so each cursor uses its own page ordering.
 type cursorRow struct {
 	data map[string]any
 	page *page

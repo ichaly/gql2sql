@@ -78,31 +78,31 @@ func registry(base string, transport http.RoundTripper, allowAll bool) *marketpl
 			"describeRegistryExtension": {Name: "registryExtension", Envelope: "data", Bind: func(read openapi.Lookup) { once.Do(func() { m.describe = read }) }},
 			"getRegistryAccount":        {Name: "registryAccount", Envelope: "data"},
 		},
-		Authorize: func(ctx context.Context, _ string, _ map[string]any) (http.Header, error) {
+		Authorize: func(ctx context.Context, _ string, _ map[string]any) (openapi.Authorization, error) {
 			if !registryAdmin(ctx) {
-				return nil, unavailable
+				return openapi.Authorization{}, unavailable
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			if time.Now().Before(expires) {
-				return nil, nil
+				return openapi.Authorization{}, nil
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/version", nil)
 			if err != nil {
-				return nil, err
+				return openapi.Authorization{}, err
 			}
 			resp, err := client.Do(req)
 			if err != nil {
-				return nil, err
+				return openapi.Authorization{}, err
 			}
 			defer resp.Body.Close()
 			var info struct{ Version string }
 			body, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
 			if err != nil || resp.StatusCode != http.StatusOK || len(body) > 4096 || json.Unmarshal(body, &info) != nil || info.Version != "2024-01-29" {
-				return nil, unavailable
+				return openapi.Authorization{}, unavailable
 			}
 			expires = time.Now().Add(6 * time.Hour)
-			return nil, nil
+			return openapi.Authorization{}, nil
 		},
 	}
 	return m

@@ -52,16 +52,15 @@ func TestRemoteCursor(t *testing.T) {
 	ctx := context.WithValue(t.Context(), account{}, "team")
 	document := strings.Replace(strings.Replace(spec, "required: [full_name]", "", 1), "display: {type: boolean}", "points: {type: integer}", 1)
 	src := openapi.Source{Document: []byte(document), BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"getLabels": {Name: "labels", CursorKey: "fullName", Counts: true}},
-		Authorize: func(ctx context.Context, _ string, _ map[string]any) (http.Header, error) {
+		Authorize: func(ctx context.Context, _ string, _ map[string]any) (openapi.Authorization, error) {
 			if ctx.Value(account{}) == "denied" {
-				return nil, errors.New("denied")
+				return openapi.Authorization{}, errors.New("denied")
 			}
+			auth := openapi.Authorization{Scope: ctx.Value(account{}).(string)}
 			if lang, ok := ctx.Value(language{}).(string); ok {
-				return http.Header{"Accept-Language": {lang}}, nil
+				auth.Headers = http.Header{"Accept-Language": {lang}}
 			}
-			return nil, nil
-		}, Revision: func(ctx context.Context, _ string, _ map[string]any) (string, string) {
-			return ctx.Value(account{}).(string), fmt.Sprint(version.Load())
+			return auth, nil
 		}}
 	build := func(s openapi.Source) (*engine.Engine, error) {
 		return engine.New(ctx, db, sqlite.Dialect{}, engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Extensions: []engine.Extension{s.Register}})
@@ -107,11 +106,11 @@ func TestRemoteCursor(t *testing.T) {
 		return tokens
 	}
 	start := page(args+",limit:2", "LIMIT 2")
-	// Filtering counts must not remove rows from the cached detail page.
+	// Counts fetch their own response.
 	const counts = `{labels(key:"ok",where:{points:{isNull:false}}){countRows countPoints}}`
 	totals := api.Execute(ctx, counts, "", nil)
 	encoded, _ := json.Marshal(totals.Data)
-	if len(totals.Errors) != 0 || string(encoded) != `{"labels":[{"countPoints":"4","countRows":"4"}]}` || calls.Load() != 1 {
+	if len(totals.Errors) != 0 || string(encoded) != `{"labels":[{"countPoints":"4","countRows":"4"}]}` || calls.Load() != 2 {
 		t.Fatal(totals, calls.Load())
 	}
 	after := func(s string) string { return `,after:"` + s + `"` }
@@ -123,10 +122,10 @@ func TestRemoteCursor(t *testing.T) {
 	last := page(args+after(next[2]), "LIMIT -1 OFFSET 5")
 	page(args+after(last[0]), "LIMIT 0")
 	page(args+before(start[0]), "LIMIT 0")
-	if calls.Load() != 1 {
+	if calls.Load() != 7 {
 		t.Fatal(calls.Load())
 	}
-	// Both aliases read the same cached response with distinct sort orders.
+	// Both aliases read the endpoint with distinct sort orders.
 	const aliases = `query($pos:String!){
  next:labels(key:"ok",orderBy:{points:desc},after:$pos,limit:1){fullName cursor}
  tail:labels(key:"ok",orderBy:{fullName:desc},limit:1){fullName}
@@ -143,7 +142,7 @@ func TestRemoteCursor(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if calls.Load() != 1 {
+	if calls.Load() != 39 {
 		t.Fatal(calls.Load())
 	}
 	page(args+",where:{points:{gte:2}},limit:3", "LIMIT 3")
@@ -161,13 +160,13 @@ func TestRemoteCursor(t *testing.T) {
 		reject(context.WithValue(ctx, account{}, scope), args+after(start[0]))
 	}
 	reject(context.WithValue(ctx, language{}, "en"), args+after(start[1]))
-	if calls.Load() != 1 {
+	if calls.Load() != 40 {
 		t.Fatal("invalid cursor reached HTTP", calls.Load())
 	}
 	for _, key := range []string{"dup", "missing"} {
 		reject(ctx, `key:"`+key+`"`)
 	}
-	if calls.Load() != 3 {
+	if calls.Load() != 42 {
 		t.Fatal(calls.Load())
 	}
 	version.Add(1)
@@ -176,11 +175,11 @@ func TestRemoteCursor(t *testing.T) {
 	}
 	page(args+after(start[1]), "LIMIT -1 OFFSET 1")
 	page(args+before(start[1]), "LIMIT 1")
-	if calls.Load() != 4 {
+	if calls.Load() != 44 {
 		t.Fatal(calls.Load())
 	}
 	for _, change := range []func(*openapi.Source){
-		func(s *openapi.Source) { s.Revision = nil },
+		func(s *openapi.Source) { s.Authorize = nil },
 		func(s *openapi.Source) { s.Document = []byte(strings.Replace(document, "points:", "count_rows:", 1)) },
 		func(s *openapi.Source) { s.Document = []byte(strings.Replace(document, "max_items", "before", 1)) },
 		func(s *openapi.Source) { s.Document = []byte(strings.Replace(document, "points:", "cursor:", 1)) },

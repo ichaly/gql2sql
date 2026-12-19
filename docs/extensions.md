@@ -2,7 +2,7 @@
 
 ## 可选扩展
 
-`extensions/` 下的四个 Go 模块均可独立接入。核心引擎不依赖它们。
+`extensions/` 下的六个 Go 模块均可独立接入。核心引擎不依赖它们。[缓存适配器](cache.md#外接存储)接入 gocache 存储，[触发器](change.md)按表读取版本，两者可独立使用。
 
 [控制台](console.md)通过 `console.Open` 加载已发布的配置，管理功能默认关闭。[网关](gateway.md)通过 `gateway.Compose` 组合多个服务。[结构迁移](#结构迁移)通过 `Config.Management` 接入已审核的 Atlas 版本，[OpenAPI](#openapi-查询)通过 `Config.Extensions` 接入指定的 HTTP 操作。
 
@@ -511,16 +511,16 @@ query FilterAlerts($severity: String!, $minimum: Int!) {
 ```
 
 - 本地参数只处理本次收到的数组，不自动翻页。若 OpenAPI 已声明同名参数，该参数只传给下游。授权函数收到全部参数，宿主应在下游访问前检查权限。
-- 对完整返回的对象数组，宿主可在根查询配置 `CursorKey: "id"`，使用公开的非空唯一 String 或 Int 字段，并由 `Source.Revision` 返回可信、非空的可见范围。此时自省公开 `cursor` 和 `after`、`before`。排序未含该键时追加升序唯一键。两个方向互斥，不能与 offset 混用。缺键、重复键会拒绝整次响应。参数或字段冲突会使构建失败。
-- 游标只定位本次 GET 结果中的位置。数据版本更新会刷新缓存，同一可见范围仍能从原边界继续。切换操作、调用者范围、请求头、远端参数、筛选或排序后须重新开始。
+- 对完整返回的对象数组，宿主可在根查询配置 `CursorKey: "id"`，使用公开的非空唯一 String 或 Int 字段，并由 `Source.Authorize` 在 `Authorization.Scope` 返回可信、非空的可见范围。此时自省公开 `cursor` 和 `after`、`before`。排序未含该键时追加升序唯一键。两个方向互斥，不能与 offset 混用。缺键、重复键会拒绝整次响应。参数或字段冲突会使构建失败。
+- 游标只定位本次 GET 结果中的位置。下游数据变化时，同一可见范围仍能从原边界继续。切换操作、调用者范围、请求头、远端参数、筛选或排序后须重新开始。
 - 条件同时生效。支持 eq、neq、isNull，字符串和数值还支持 gt、gte、lt、lte。缺失字段按空值处理。
 - orderBy 每项指定一个字段和 asc 或 desc，多项按列表顺序生效。空值排最后，未配置游标时同值保留下游顺序。offset 和 limit 必须非负，省略 limit 时保留剩余全部记录。
 
-宿主必须实现 `func(context.Context, string, map[string]any) (http.Header, error)`，按调用者、operationId 和参数授权并返回下游请求头。请求使用固定 HTTPS 地址，忽略文档中的服务器地址，禁止重定向。默认超时 10 秒，响应上限 4 MiB。若下游先超时，失败根字段返回 null，错误携带字段路径与 `operation timed out`，其他成功字段仍可读取。
+宿主必须实现 `func(context.Context, string, map[string]any) (openapi.Authorization, error)`，按调用者、operationId 和参数授权并返回下游请求头与游标可见范围。请求使用固定 HTTPS 地址，忽略文档中的服务器地址，禁止重定向。默认超时 10 秒，响应上限 4 MiB。若下游先超时，失败根字段返回 null，错误携带字段路径与 `operation timed out`，其他成功字段仍可读取。
 
 宿主可用 `Query.Fixed` 固定根查询的标量 query 参数。例如 `Fixed: map[string]any{"sandbox": true}`。键使用转换后的参数名。构建时按 OpenAPI 定义校验并复制配置，未知参数、空值、错误类型、路径参数或 Join 均拒绝。固定参数从自省中移除，授权函数收到合并后的值，宿主查询也不能覆盖。
 
-宿主动作需要复用同一 GET 时，可通过 `Query.Bind` 在注册成功后接收 `openapi.Lookup`。仅限未配置 Revision 的根查询，不支持 Join。调用时传入当前请求上下文和公开参数名。查询复用参数校验、Authorize 和响应校验，返回解包后的原始数据，保留上游键名。此结果没有经过 GraphQL 字段投影，只供可信宿主内部使用，不能直接暴露给客户端。
+宿主动作需要复用同一 GET 时，可通过 `Query.Bind` 在注册成功后接收 `openapi.Lookup`。仅限未配置 CursorKey 的根查询，不支持 Join。调用时传入当前请求上下文和公开参数名。查询复用参数校验、Authorize 和响应校验，返回解包后的原始数据，保留上游键名。此结果没有经过 GraphQL 字段投影，只供可信宿主内部使用，不能直接暴露给客户端。
 
 HTTP 200 的 JSON 响应支持标量、对象及对应数组。嵌套对象和列表按声明的层级选择，字段逐层转为小驼峰，跳过 writeOnly。响应仍按完整 OpenAPI 文档校验。自省将 required 中未声明 nullable 的属性标为非空。数组元素单独按 items 的 nullable 判断。例如可选字符串数组默认是 `[String!]`。标量包装字段 value 和有响应体的突变字段 data 使用各自响应类型的可空性。查询根和关联本身保留可空，允许远端失败或对象未通过筛选。嵌套投影不增加 HTTP 请求。只把直接标量列用于本地筛选、排序和游标，纯嵌套的列表不发布空的 where 与 orderBy。示例见[扩展市场](cms.md#扩展管理)。
 
@@ -558,7 +558,7 @@ subscription Tail($last: String) {
 }
 ```
 
-示例以返回 id、rank 的完整数组为数据源。要求正页长，不能同时指定 before 或 offset。未选择 cursor 仍会推进，断线续读需保留最后一行的 cursor。排序或可见范围变化后旧位置失效。每轮重新授权，缓存未命中时获取整个响应后再分页。轮询间隔应考虑来源容量与数组大小，不适合无界列表。
+示例以返回 id、rank 的完整数组为数据源。要求正页长，不能同时指定 before 或 offset。未选择 cursor 仍会推进，断线续读需保留最后一行的 cursor。排序或可见范围变化后旧位置失效。每轮重新授权，获取整个响应后再分页。轮询间隔应考虑来源容量与数组大小，不适合无界列表。
 
 其他扩展用 Schema.CursorQuery 注册有序列表。解析器每页重新校验可见范围，按 after 和 limit 返回 `CursorPage`。Rows 是本页列表。开启 follow 时，非空页的 Cursor 必须指向末行且与请求位置不同。仅当来源确定已永久结束时才设置 Done，包括从末行之后重连。暂时无数据时返回空列表且保持 Done 为 false。普通查询和快照订阅只使用 Rows。引擎统一负责单根校验、轮询、取消和位置推进。[三库对照](spec/16-subscription.md#系统订阅与身份隔离)覆盖外部来源和 SQL。
 
@@ -587,11 +587,11 @@ query {
 - 单个对象不满足 where 时返回 null，保留父记录。数组还支持 orderBy、offset、limit。相同父键和不同别名共享原始响应，各自筛选和排序。
 - 通用扩展使用 `Table.Loader` 登记批量字段。`Loader.Args` 描述可自省参数，`Loader.Project` 按别名读取已加载的值，不能原地修改共享数据。见[关联测试](../extensions/openapi/source_test.go)。
 
-### 远端结果缓存
+### 远端读取与游标范围 {#远端结果缓存}
 
-默认每次查询都读取远端。仅在宿主能可靠提供版本时配置 `Source.Revision(ctx, operation, args)`。只读参数与 Authorize 相同，包含关联查询绑定的键。需要按记录失效时，按操作和记录键查询当前版本，更新时仅推进受影响记录的版本。返回值依次为可见范围和远端数据版本，任一为空就跳过缓存。范围应区分租户与调用方的可见数据，权限变化时同步更新。远端数据变化后必须换版本，避免复用旧值。每次读取仍先调用 Authorize。
+每次独立请求都重新授权并访问下游，由下游管理响应缓存。SQL 结果命中不跳过外部加载器。同一请求内，关联的相同父键可以共用一次 HTTP 读取，各别名独立筛选、排序、分页。
 
-同一来源最多缓存 128 项。操作、范围、版本、完整 URL 与请求头共同计算键。仅缓存已校验且响应体不超过 64 KiB 的成功结果。请求或响应带 Cache-Control、Pragma、Expires、Vary 或 Set-Cookie 时跳过。别名分别执行筛选与排序。此机制只复用远端响应，数据库和文件仍按本次请求读取。
+迁移时删除 `Source.Revision`。将原授权函数返回的请求头放入 `openapi.Authorization.Headers`，把原可见范围放入 `Scope`。启用游标时必须提供非空范围，例如包含租户、授权主体与权限版本的稳定标识。缺失范围或游标不匹配会在发起 HTTP 请求前报错。数据增删不会切换权限范围。普通查询无需填 `Scope`。见[游标测试](../extensions/openapi/cursor_test.go)。
 
 ## OpenAPI 写入
 
@@ -627,7 +627,7 @@ mutation DeleteWidget {
 ```
 
 - 路径和查询参数直接使用小驼峰参数名。body 支持 application/json 和 application/merge-patch+json。只读属性不接受输入，只写属性不可选。省略与显式 null 含义不同，仍须符合来源约束。
-- 操作须声明唯一的具体 2xx 成功状态。JSON 结果按 data 的类型选择，204 没有 data。写入不读写 GET 缓存。宿主负责在来源变化时推进读取版本。
+- 操作须声明唯一的具体 2xx 成功状态。JSON 结果按 data 的类型选择，204 没有 data。写入后的响应失效由下游管理。
 - 只读引擎不发布写入。不同角色需要不同自省时，宿主应按可见操作集合分别构建引擎，撤销时替换实例。共享实例上的 Authorize 仅控制执行。[按实例发布](spec/20-introspection.md#按实例发布)时，重载回调应读取当前不可变配置快照，避免捕获旧配置或并发修改注册表。请求头由宿主控制。
 - 可选 OnComplete 接收请求标识、操作、方法、状态、成功标记及已读取内容的长度和 SHA-256。未读取的错误响应体按空内容记录。超时或响应校验失败时远端可能已经写入，先核实结果再决定是否重试。
 

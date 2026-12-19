@@ -54,8 +54,8 @@ var descriptions = map[string]string{
 	"many": "通过中间表连接的多对多关系。", "exclude": "从自动发现中排除的表或表名加列名。",
 	"gateway": "组合服务及跨服务关系配置。", "services": "已登记的服务名。", "actions": "已登记的自定义写操作。",
 	"loaders": "按字段名登记的批量加载器。", "errorSink": "接收引擎错误的宿主处理器名。",
-	"policy": "附加权限策略名。", "cache": "查询缓存的修订号来源名。", "bindings": "可选的宿主绑定。",
-	"policies": "已登记的权限策略名。", "caches": "已登记的修订号来源名。", "errors": "已登记的错误处理器名。",
+	"policy": "附加权限策略名。", "cacheStore": "宿主登记的结果缓存存储名。", "revisionSource": "宿主登记的数据版本源名。", "cacheSeconds": "缓存有效期秒数。未设置时继承，零表示不允许仅按时间复用。", "cacheTables": "允许使用结果缓存的根表。省略时继承，空列表全部直读。", "bindings": "可选的宿主绑定。",
+	"policies": "已登记的权限策略名。", "cacheStores": "已登记的结果缓存存储。", "revisionSources": "已登记的数据版本来源。", "errors": "已登记的错误处理器名。",
 	"readOnly": "停用本数据源的全部业务突变，仍可读取、订阅和管理配置。", "hostReadOnly": "宿主已锁定数据源只读。",
 	"refreshMs": "订阅轮询间隔，单位毫秒，0 关闭订阅，启用时至少 10。",
 	"locked":    "宿主设置的公开范围限制。", "lockedFields": "宿主禁止公开的列。", "viewKey": "只读视图的唯一键。空字符串表示无键，普通表为 null。",
@@ -84,13 +84,13 @@ func (my *Workspace) roots() *engine.Management {
 	col := input("Column", map[string]gql.Input{"name": req(str), "column": req(str)})
 	end := input("End", map[string]gql.Input{"field": str, "table": req(str), "column": req(str)})
 	many := input("Many", map[string]gql.Input{"table": req(str), "tenant": str, "set": str, "from": req(end), "to": req(end)})
-	resource := input("Resource", map[string]gql.Input{"name": str, "table": req(str), "tenant": str, "fields": texts, "operations": texts, "writable": texts, "conditional": texts, "search": texts, "groups": texts, "sums": texts, "loaders": texts, "references": list(req(col)), "relations": list(req(col)), "joins": list(req(join))})
+	resource := input("Resource", map[string]gql.Input{"cacheSeconds": gql.Int, "name": str, "table": req(str), "tenant": str, "fields": texts, "operations": texts, "writable": texts, "conditional": texts, "search": texts, "groups": texts, "sums": texts, "loaders": texts, "references": list(req(col)), "relations": list(req(col)), "joins": list(req(join))})
 	link := input("Link", map[string]gql.Input{"from": req(str), "to": req(str)})
 	gateway := input("Gateway", map[string]gql.Input{"services": texts, "relations": list(req(link))})
-	document := input("Document", map[string]gql.Input{"tables": texts, "errorSink": str, "gateway": gateway, "exclude": texts, "resources": list(req(resource)), "many": list(req(many)), "readOnly": gql.Boolean, "refreshMs": gql.Int, "policy": str, "cache": str, "actions": texts, "documents": texts})
+	document := input("Document", map[string]gql.Input{"tables": texts, "errorSink": str, "gateway": gateway, "exclude": texts, "resources": list(req(resource)), "many": list(req(many)), "readOnly": gql.Boolean, "refreshMs": gql.Int, "policy": str, "cacheStore": str, "revisionSource": str, "cacheTables": texts, "actions": texts, "documents": texts})
 	vers := output("Version", map[string]gql.Output{"revision": id, "document": str, "kind": str, "actor": str, "sourceRevision": id, "createdAt": str})
 	public := output("PublicResource", map[string]gql.Output{"table": str, "name": str, "tenant": str, "fields": texts, "output": texts})
-	bindings := output("Bindings", map[string]gql.Output{"policies": texts, "caches": texts, "actions": texts, "services": texts, "errors": texts})
+	bindings := output("Bindings", map[string]gql.Output{"policies": texts, "cacheStores": texts, "revisionSources": texts, "cacheTables": texts, "actions": texts, "services": texts, "errors": texts})
 	operation := output("RegisteredOperation", map[string]gql.Output{"name": req(str), "operation": req(str), "variables": req(texts)})
 	fragment := output("RegisteredFragment", map[string]gql.Output{"name": req(str), "typeCondition": req(str)})
 	registered := output("RegisteredDocument", map[string]gql.Output{"sourceHash": req(str), "operations": req(list(req(operation))), "fragments": req(list(req(fragment)))})

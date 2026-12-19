@@ -6,7 +6,7 @@ gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通
 
 [v1.0 验收报告](docs/spec/v1.md#release) · [性能基准与复现方法](docs/spec/v1-performance.md#schema-recheck) · [开发计划与用例规格](docs/spec/README.md)
 
-核心包可以单独使用。可选扩展包括[配置控制台](docs/console.md)、[网关](docs/gateway.md)、[结构迁移](docs/extensions.md#结构迁移)和 [OpenAPI](docs/extensions.md#openapi-查询)。CMS、文件读写和健康检查见[示例](examples/README.md)，业务角色、流程和表结构由宿主定义。
+核心包可以单独使用。可选扩展包括[缓存适配器](docs/cache.md#外接存储)、[版本触发器](docs/change.md)、[配置控制台](docs/console.md)、[网关](docs/gateway.md)、[结构迁移](docs/extensions.md#结构迁移)和 [OpenAPI](docs/extensions.md#openapi-查询)。CMS、文件读写和健康检查见[示例](examples/README.md)，业务角色、流程和表结构由宿主定义。
 
 ## 快速开始
 
@@ -43,7 +43,7 @@ mux.Handle("/graphql", authenticate(engine))
 | [身份与租户](docs/policy.md) · [Casbin](docs/auth.md) | 单租户、多租户、行列授权、各模块策略 |
 | [GORM 与事务](docs/transactions.md) | 共享连接和事务、回滚、ORM 行为边界 |
 | [自定义扩展](docs/extensions.md) | 批量计算字段、业务 mutation、事务内使用授权条件 |
-| [查询缓存](docs/cache.md) · [数据修订时钟](docs/change.md) | 启用条件、外部写入失效、多实例及缺少 DDL 权限时的行为 |
+| [查询缓存](docs/cache.md) · [数据修订时钟](docs/change.md) | 启用条件、内存与 Redis、外部写入失效、多实例及无 DDL 权限时的行为 |
 | [HTTP](docs/http.md) · [订阅](docs/subscriptions.md) | 请求与错误、SSE、快照刷新、容量与取消 |
 | [网关组合](docs/gateway.md) | 单例、纯网关、根服务、跨模块关系与下游鉴权 |
 | [可运行样例](examples/README.md) | 商品查询、租户切换与配置控制台 |

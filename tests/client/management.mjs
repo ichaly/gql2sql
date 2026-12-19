@@ -9,7 +9,10 @@ let schema = await discover(path)
 const module = 'shop'
 const relation = '{items(id:1){label{id}}}'
 const document = {
-  resources: [{ table: 'items', joins: [{ name: 'label', column: 'label_id', table: 'labels' }] }],
+  cacheStore: 'shared',
+  revisionSource: 'db',
+  cacheTables: ['items'],
+  resources: [{ table: 'items', cacheSeconds: 60, joins: [{ name: 'label', column: 'label_id', table: 'labels' }] }],
 }
 const catalog =
   '{engineNamespace(module:"shop"){module tableCount} engineCatalog(module:"shop",search:"items"){name columns{name} foreignKeys{column table target}}}'
@@ -36,10 +39,27 @@ assert.deepEqual(await run(catalog), {
   ],
 })
 await revisions('0')
+const bindings = '{engineConfig(module:"shop"){bindings{cacheStores revisionSources cacheTables}}}'
+assert.deepEqual(await run(bindings), {
+  engineConfig: { bindings: { cacheStores: ['shared'], revisionSources: ['db'], cacheTables: ['items'] } },
+})
+for (const override of [
+  { cacheStore: 'unregistered' },
+  { revisionSource: 'unregistered' },
+  { cacheTables: ['labels'] },
+  { resources: [{ table: 'items', cacheSeconds: -1 }] },
+]) {
+  const args = { input: { module, document: override } }
+  checked(schema, preview, args)
+  const { data, errors } = await send(preview, args)
+  assert.deepEqual(data, { previewEngineConfig: null })
+  assert.deepEqual(errors.map((e) => e.path), [['previewEngineConfig']])
+}
 for (const [doc, vars, fields] of [
   [catalog, {}, ['engineCatalog', 'engineNamespace']],
   [save, draft, ['saveEngineConfigDraft']],
   [state, {}, ['engineConfig']],
+  [bindings, {}, ['engineConfig']],
 ]) {
   checked(schema, doc, vars)
   const { data, errors } = await send(doc, vars, 'B')

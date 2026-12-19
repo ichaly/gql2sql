@@ -68,7 +68,9 @@ func checkAssembly(t *testing.T, db *sql.DB, d database, cases inventory) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := openapi.Source{Document: spec, BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"getPartBySku": {Name: "supplierPart", Envelope: "data", Join: &openapi.Join{Table: "mfg_bom_items", Column: "sku", Param: "sku"}}}, Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil }}
+	source := openapi.Source{Document: spec, BaseURL: srv.URL, Transport: srv.Client().Transport, Queries: map[string]openapi.Query{"getPartBySku": {Name: "supplierPart", Envelope: "data", Join: &openapi.Join{Table: "mfg_bom_items", Column: "sku", Param: "sku"}}}, Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+		return openapi.Authorization{}, nil
+	}}
 	cfg.Extensions = []engine.Extension{source.Register}
 	check := exampleCheck(t, db, d, cfg, cases)
 	const links = `mfg_fab_orders r

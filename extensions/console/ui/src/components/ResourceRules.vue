@@ -83,6 +83,22 @@ const caps: Record<Lists, { label: string; icon: string; usage: string; example:
         @update:model-value="emit('patch', { tenant: typeof $event === 'string' ? $event : '' })" />
     </label>
   </div>
+  <div v-if="current.viewKey == null" class="rule">
+    <FieldHelp
+      label="缓存有效期（秒）"
+      icon="i-lucide-clock"
+      usage="未配置版本源时，正数允许在期限内读取旧数据，零表示直读。租户和行权限查询必须有版本源。"
+      note="已配置版本源时，每次仍检查版本，有效期只控制回收。留空沿用宿主配置。" />
+    <UInputNumber
+      aria-label="缓存有效期（秒）"
+      :min="0"
+      :max="2147483647"
+      :format-options="{ useGrouping: false }"
+      disable-wheel-change
+      :model-value="resource?.cacheSeconds ?? null"
+      placeholder="默认"
+      @update:model-value="emit('patch', { cacheSeconds: $event ?? undefined })" />
+  </div>
   <div role="group" aria-label="资源规则">
     <div
       v-for="({ label, icon, usage, example }, k) in caps"

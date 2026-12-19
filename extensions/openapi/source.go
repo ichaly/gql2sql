@@ -24,7 +24,6 @@ import (
 	"github.com/ettle/strcase"
 	"github.com/getkin/kin-openapi/openapi3"
 	gql "github.com/gql-go/graphql"
-	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 // Lookup runs the authorized upstream GET and returns its validated, unwrapped
@@ -35,12 +34,12 @@ type Lookup func(context.Context, map[string]any) (any, error)
 type Query struct {
 	Name, Envelope string
 	// CursorKey is a unique non-null public field on the returned object list.
-	// It requires Revision to provide a caller visibility scope.
+	// It requires a nonempty authorization scope.
 	CursorKey string
 	// Counts publishes countRows and counts of non-null scalar fields on a complete root list.
 	Counts bool
 	Join   *Join
-	// Bind receives a lookup during schema construction. Only uncached root
+	// Bind receives a lookup during schema construction. Only non-cursor root
 	// operations are eligible. Do not return raw responses to GraphQL clients.
 	Bind func(Lookup)
 	// Fixed binds scalar query parameters at build time and hides them from clients.
@@ -50,6 +49,13 @@ type Query struct {
 // Join binds the single operation parameter to a physical parent column.
 type Join struct{ Table, Column, Param string }
 
+// Authorization describes one permitted HTTP call. Scope binds pagination
+// to a stable visibility boundary, including the tenant and any row policy.
+type Authorization struct {
+	Headers http.Header
+	Scope   string
+}
+
 type Source struct {
 	Document   []byte
 	BaseURL    string
@@ -58,12 +64,8 @@ type Source struct {
 	OnComplete func(context.Context, Completion)
 	Transport  http.RoundTripper
 	Timeout    time.Duration
-	// Authorize checks the caller and returns headers for this operation only.
-	Authorize func(context.Context, string, map[string]any) (http.Header, error)
-	// Revision optionally supplies the caller's visibility scope and the current
-	// version for a request. Treat args as read-only, as in Authorize.
-	// Empty values bypass caching. Called after authorization.
-	Revision func(ctx context.Context, operation string, args map[string]any) (scope, version string)
+	// Authorize runs on every request, including cursor continuations.
+	Authorize func(context.Context, string, map[string]any) (Authorization, error)
 }
 
 // Register parses a local document once per engine build. Server addresses
@@ -87,13 +89,6 @@ func (my Source) Register(schema *engine.Schema) error {
 		Timeout: cmp.Or(my.Timeout, 10*time.Second), Transport: my.Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	var cache *lru.Cache[[sha256.Size]byte, any]
-	if my.Revision != nil && len(my.Queries) > 0 {
-		cache, err = lru.New[[sha256.Size]byte, any](128)
-		if err != nil {
-			return err
-		}
-	}
 	pending := maps.Clone(my.Queries)
 	writes := maps.Clone(my.Mutations)
 	var bindings []*operation
@@ -114,10 +109,10 @@ func (my Source) Register(schema *engine.Schema) error {
 					return fmt.Errorf("%s: expected a GET without body", op.OperationID)
 				}
 				call.status = http.StatusOK
-				call.query, call.revision, call.cache = q, my.Revision, cache
+				call.query = q
 				if q.Bind != nil {
-					if q.Join != nil || my.Revision != nil {
-						return fmt.Errorf("%s: lookup requires an uncached root operation", op.OperationID)
+					if q.Join != nil || q.CursorKey != "" {
+						return fmt.Errorf("%s: lookup requires a non-cursor root operation", op.OperationID)
 					}
 					bindings = append(bindings, &call)
 				}
@@ -167,9 +162,7 @@ type operation struct {
 	status                      int
 	write                       *mutation
 	client                      *http.Client
-	authorize                   func(context.Context, string, map[string]any) (http.Header, error)
-	revision                    func(context.Context, string, map[string]any) (string, string)
-	cache                       *lru.Cache[[sha256.Size]byte, any]
+	authorize                   func(context.Context, string, map[string]any) (Authorization, error)
 	query                       Query
 	params                      map[string]*openapi3.Parameter
 	response                    *openapi3.Schema
@@ -381,7 +374,7 @@ func (my *operation) register(schema *engine.Schema, inherited openapi3.Paramete
 	}
 	if key := my.query.CursorKey; key != "" {
 		col := my.columns[key]
-		if !list || parent != nil || my.revision == nil || col.key == "" || col.typ != gql.String && col.typ != gql.Int || fields["cursor"] != nil {
+		if !list || parent != nil || col.key == "" || col.typ != gql.String && col.typ != gql.Int || fields["cursor"] != nil {
 			return errors.New("cursor requires a scoped root list with a unique string or integer field and no cursor property")
 		}
 		my.cursors = schema.Cursors(my.query.Name)
@@ -462,7 +455,7 @@ func (my *operation) resolve(p gql.ResolveParams, _ engine.Runner) (any, error) 
 		if len(metrics) > 0 {
 			return page.count(rows, metrics), nil
 		}
-		return page.apply(rows, my.cache != nil), nil
+		return page.apply(rows, false), nil
 	}
 	return result, err
 }
@@ -507,7 +500,7 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 	if payload != nil {
 		body = bytes.NewReader(payload)
 	}
-	headers, err := my.authorize(ctx, my.id, args)
+	auth, err := my.authorize(ctx, my.id, args)
 	if err != nil {
 		return nil, err
 	}
@@ -516,8 +509,8 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 		return nil, err
 	}
 	req.URL.RawQuery = query.Encode()
-	if headers != nil {
-		req.Header = headers.Clone()
+	if auth.Headers != nil {
+		req.Header = auth.Headers.Clone()
 	}
 	if my.media != "" {
 		req.Header.Set("Accept", my.media)
@@ -535,13 +528,17 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 			defer func() { w.complete(ctx, event) }()
 		}
 	}
-	cacheKey, cacheable, err := my.bindRequest(req, args, p)
-	if err != nil {
-		return nil, err
-	}
-	if cacheable {
-		if v, hit := my.cache.Get(cacheKey); hit {
-			return v, nil
+	if my.cursors != nil {
+		if auth.Scope == "" {
+			return nil, errors.New("missing cursor visibility scope")
+		}
+		h := sha256.New()
+		fmt.Fprintf(h, "%q%q%q", my.id, auth.Scope, req.URL.String())
+		if err := req.Header.Write(h); err != nil {
+			return nil, err
+		}
+		if err := p.bind(my, h.Sum(nil), args); err != nil {
+			return nil, err
 		}
 	}
 	resp, err := my.client.Do(req)
@@ -594,53 +591,5 @@ func (my *operation) fetch(ctx context.Context, args map[string]any, p *page) (a
 			return nil, err
 		}
 	}
-	// Cache only small, validated results without upstream cache restrictions.
-	if cacheable && len(data) <= 64<<10 && allowsReuse(resp.Header) {
-		my.cache.Add(cacheKey, result)
-	}
 	return result, nil
-}
-
-// Cursor and cache share the authorized request identity. A data revision
-// changes only the cache key, allowing a seek past a deleted boundary row.
-func (my *operation) bindRequest(req *http.Request, args map[string]any, p *page) (key [sha256.Size]byte, cacheable bool, err error) {
-	cacheable = my.cache != nil && allowsReuse(req.Header)
-	if my.cursors == nil && !cacheable {
-		return key, false, nil
-	}
-	scope, version := my.revision(req.Context(), my.id, args)
-	if err := req.Context().Err(); err != nil {
-		return key, false, err
-	}
-	if my.cursors != nil && scope == "" {
-		return key, false, errors.New("missing cursor visibility scope")
-	}
-	cacheable = cacheable && scope != "" && version != ""
-	if !cacheable && my.cursors == nil {
-		return key, false, nil
-	}
-	h := sha256.New()
-	fmt.Fprintf(h, "%q%q%q", my.id, scope, req.URL.String())
-	if err := req.Header.Write(h); err != nil {
-		return key, false, err
-	}
-	if my.cursors != nil {
-		if err := p.bind(my, h.Sum(nil), args); err != nil {
-			return key, false, err
-		}
-	}
-	if cacheable {
-		fmt.Fprintf(h, "%q", version)
-		h.Sum(key[:0])
-	}
-	return key, cacheable, nil
-}
-
-func allowsReuse(headers http.Header) bool {
-	for _, key := range []string{"Cache-Control", "Pragma", "Expires", "Vary", "Set-Cookie"} {
-		if _, ok := headers[key]; ok {
-			return false
-		}
-	}
-	return true
 }

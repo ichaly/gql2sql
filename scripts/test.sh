@@ -4,16 +4,21 @@ set -eu
 (cd extensions/console/ui && pnpm install --frozen-lockfile && pnpm build)
 pg=''
 mysql=''
+redis=''
 cleanup() {
+  if [ -n "$redis" ]; then docker rm -fv "$redis" >/dev/null; fi
   if [ -n "$pg" ]; then docker rm -fv "$pg" >/dev/null; fi
   if [ -n "$mysql" ]; then docker rm -fv "$mysql" >/dev/null; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+redis=$(docker run -d -p 127.0.0.1::6379 redis:alpine redis-server --save '' --appendonly no)
+export GQL2SQL_TEST_REDIS="$(docker port "$redis" 6379/tcp)"
 pg=$(docker run -d -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1::5432 postgres:18-alpine)
 mysql=$(docker run -d -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=engine -p 127.0.0.1::3306 mysql:8.4.2 --max-allowed-packet=128M)
 tries=0
-until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 &&
+until docker exec "$redis" redis-cli ping 2>/dev/null | grep -q PONG &&
+      docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 &&
       docker exec "$mysql" mysql -h127.0.0.1 -uroot engine -e 'SELECT 1' >/dev/null 2>&1; do
   tries=$((tries+1))
   [ "$tries" -lt 90 ] || { echo '测试数据库未就绪' >&2; exit 1; }
@@ -44,6 +49,12 @@ go test -tags sqlite_fts5 -p 1 -race -count=1 ./...
 (
   cd tests/graphjin
   go test -race -count=1 -run "^Test(WorkspaceComposition|OpenAPIWrites)$" .
+)
+(
+  cd extensions/cache
+  go test -race -count=1 ./...
+  go vet ./...
+  go build ./...
 )
 (
   cd extensions/trigger

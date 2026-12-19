@@ -89,12 +89,11 @@ func checkWrites(t *testing.T, spec []byte, extended bool) {
 	var events []openapi.Completion
 	src := openapi.Source{Document: spec, BaseURL: srv.URL, Transport: srv.Client().Transport,
 		Mutations: map[string]string{"createWidget": "createWidget", "replaceWidget": "replaceWidget", "patchWidget": "patchWidget", "deleteWidget": "deleteWidget"},
-		Revision:  func(context.Context, string, map[string]any) (string, string) { return "same", "1" },
-		Authorize: func(ctx context.Context, id string, args map[string]any) (http.Header, error) {
+		Authorize: func(ctx context.Context, id string, args map[string]any) (openapi.Authorization, error) {
 			if ctx.Value(writer{}) == nil {
-				return nil, errors.New("denied")
+				return openapi.Authorization{}, errors.New("denied")
 			}
-			return http.Header{"X-Scope": {"writer"}}, nil
+			return openapi.Authorization{Headers: http.Header{"X-Scope": {"writer"}}}, nil
 		}, OnComplete: func(_ context.Context, c openapi.Completion) { events = append(events, c) }}
 	build := func(readonly bool) *engine.Engine {
 		e, err := engine.New(ctx, db, sqlite.Dialect{}, engine.Config{ReadOnly: readonly, Extensions: []engine.Extension{src.Register}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }})

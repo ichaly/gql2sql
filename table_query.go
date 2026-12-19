@@ -3,7 +3,6 @@ package gql2sql
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,31 +144,34 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 		return r.projection.complete(c.engine, ctx, runner)
 	}
 	expressions := make([]string, len(my.roots))
-	raw, dest := scanDestinations[string](len(my.roots))
 	for i, root := range my.roots {
 		expressions[i] = root.render(false)
 	}
 	var probe any
 	if c.probe != "" {
 		expressions = append(expressions, c.probe)
-		dest = append(dest, &probe)
 	}
 	query := "SELECT " + strings.Join(expressions, ",")
-	var key [sha256.Size]byte
-	var entry cachedRows
-	if cache != nil {
-		key, entry = cache.lookup(ctx, c, runner, query)
-	}
-	if entry.rows != nil {
-		raw = entry.rows
-	} else {
+	load := func() ([]string, error) {
+		raw, dest := scanDestinations[string](len(my.roots))
+		if c.probe != "" {
+			dest = append(dest, &probe)
+		}
 		found, err := scanOne(ctx, runner, query, c.args, dest...)
-		if err != nil {
-			return c.engine.failed(ctx, err)
+		if err == nil && !found {
+			err = errors.New("missing compiled result")
 		}
-		if !found {
-			return errors.New("missing compiled result")
-		}
+		return raw, err
+	}
+	var raw []string
+	var err error
+	if cache != nil {
+		raw, err = cache.read(ctx, c, runner, query, len(my.roots), load)
+	} else {
+		raw, err = load()
+	}
+	if err != nil {
+		return c.engine.failed(ctx, err)
 	}
 	for i, data := range raw {
 		dec := json.NewDecoder(strings.NewReader(data))
@@ -188,9 +190,6 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 		if err := projection.complete(c.engine, ctx, runner); err != nil {
 			return err
 		}
-	}
-	if entry.rows == nil && key != ([sha256.Size]byte{}) {
-		entry.store(c.engine, key, raw)
 	}
 	return nil
 }

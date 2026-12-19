@@ -8,7 +8,6 @@ require (
 	github.com/getkin/kin-openapi v0.138.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/gql-go/graphql v0.17.0
-	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mattn/go-sqlite3 v1.14.53
 	golang.org/x/sync v0.23.0
@@ -19,6 +18,7 @@ require (
 	github.com/coder/websocket v1.8.14 // indirect
 	github.com/go-openapi/jsonpointer v0.21.0 // indirect
 	github.com/go-openapi/swag v0.23.0 // indirect
+	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.3 // indirect

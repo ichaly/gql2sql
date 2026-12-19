@@ -112,9 +112,10 @@ paths:
 			}))
 			defer srv.Close()
 			source := openapi.Source{Document: []byte(doc), BaseURL: srv.URL, Transport: srv.Client().Transport,
-				Queries:   map[string]openapi.Query{"project": {Name: "live", Join: &openapi.Join{Table: "users", Column: "id", Param: "id"}}, "version": {Name: "magentoVersion"}},
-				Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil },
-				Revision:  func(context.Context, string, map[string]any) (string, string) { return "public", "1" },
+				Queries: map[string]openapi.Query{"project": {Name: "live", Join: &openapi.Join{Table: "users", Column: "id", Param: "id"}}, "version": {Name: "magentoVersion"}},
+				Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+					return openapi.Authorization{}, nil
+				},
 			}
 			run(t, db, tc.dialect, source, id, &calls)
 		})
@@ -138,14 +139,14 @@ func TestObjectProjection(t *testing.T) {
 		const query = `query($min:Int!){users(limit:1,orderBy:{id:asc}){id live(where:{warningCount:{gt:$min}}){id warningCount} full:live{id warningCount owner{label:userName badges} members{userName active}}} magentoVersion{value}}`
 		const project = `{"id":"project","warningCount":2}`
 		const detailed = `{"id":"project","members":[{"active":false,"userName":"Bo"},{"active":null,"userName":"Ana"}],"owner":{"badges":["author","editor"],"label":"Ana"},"warningCount":2}`
-		for _, tc := range []struct {
+		for i, tc := range []struct {
 			min  int
 			want string
 		}{{999, "null"}, {1, project}, {2, "null"}} {
 			r := api.Execute(t.Context(), query, "", map[string]any{"min": tc.min})
 			got, _ := json.Marshal(r.Data)
 			want := fmt.Sprintf(`{"magentoVersion":{"value":"Magento/2.4 (Community)"},"users":[{"full":%s,"id":%q,"live":%s}]}`, detailed, id, tc.want)
-			if len(r.Errors) != 0 || string(got) != want || calls.Load() != 2 {
+			if len(r.Errors) != 0 || string(got) != want || calls.Load() != 2*int32(i+1) {
 				t.Fatal(r.Errors, string(got), calls.Load())
 			}
 		}
@@ -153,7 +154,7 @@ func TestObjectProjection(t *testing.T) {
 }
 
 // GraphJin core/openapi/text_response_test.go. Only the host-selected GET
-// is exposed. A failed response must not populate the revision cache.
+// is exposed. Each read validates the fresh response.
 func TestTextProjection(t *testing.T) {
 	const spec = `openapi: 3.0.3
 info: {title: Notes, version: '1'}
@@ -214,9 +215,10 @@ paths:
 	defer srv.Close()
 	build := func(content string) (*engine.Engine, error) {
 		src := openapi.Source{BaseURL: srv.URL, Document: []byte(fmt.Sprintf(spec, content)), Transport: srv.Client().Transport,
-			Queries:   map[string]openapi.Query{"note": {Name: "note"}},
-			Authorize: func(context.Context, string, map[string]any) (http.Header, error) { return nil, nil },
-			Revision:  func(context.Context, string, map[string]any) (string, string) { return "notes", "v1" }}
+			Queries: map[string]openapi.Query{"note": {Name: "note"}},
+			Authorize: func(context.Context, string, map[string]any) (openapi.Authorization, error) {
+				return openapi.Authorization{}, nil
+			}}
 		return engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Extensions: []engine.Extension{src.Register}})
 	}
 	const plain = "text/plain: {schema: {type: string}}"
@@ -252,10 +254,10 @@ paths:
 				t.Fatal(string(data), intro.Errors)
 			}
 			value, _ := json.Marshal(tc.want)
-			for range 2 {
+			for i := range 2 {
 				r := api.Execute(t.Context(), q, "", map[string]any{"id": tc.key})
 				got, _ := json.Marshal(r.Data)
-				if len(r.Errors) != 0 || string(got) != `{"body":{"value":`+string(value)+`},"tickets":[{"id":"1"}]}` || calls.Load() != before+1 {
+				if len(r.Errors) != 0 || string(got) != `{"body":{"value":`+string(value)+`},"tickets":[{"id":"1"}]}` || calls.Load() != before+int32(i)+1 {
 					t.Fatal(string(got), r.Errors, calls.Load()-before)
 				}
 			}

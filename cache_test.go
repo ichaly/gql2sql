@@ -138,3 +138,80 @@ func TestRevisionBatch(t *testing.T) {
 	check(`{products(where:{brand:{name:{eq:"b"}}}){name}}`, `{"products":[{"name":"x"}]}`, 7)
 	check(`{products(id:1){brand{name}}}`, `{"products":[{"brand":{"name":"b"}}]}`, 8)
 }
+
+type sharedResults struct {
+	data           map[string]string
+	getErr, setErr error
+	ttl            time.Duration
+	gets, sets     int
+}
+
+func (my *sharedResults) Get(_ context.Context, key string) (string, error) {
+	my.gets++
+	return my.data[key], my.getErr
+}
+func (my *sharedResults) Set(_ context.Context, key, v string, ttl time.Duration) error {
+	my.sets++
+	my.ttl = ttl
+	if my.setErr == nil {
+		my.data[key] = v
+	}
+	return my.setErr
+}
+func TestSharedResults(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, "CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO items VALUES(1,'one')")
+	s := &sharedResults{data: map[string]string{}}
+	reports := 0
+	c := engine.Config{Cache: s, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, OnError: func(context.Context, error) { reports++ },
+		Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "items", CacheTTL: time.Minute}}}}
+	d := sqlite.Dialect{}
+	if _, err := engine.New(t.Context(), db, d, c); err == nil {
+		t.Fatal("missing namespace accepted")
+	}
+	c.CacheNamespace = "env1"
+	c.CacheBytes = 10
+	if _, err := engine.New(t.Context(), db, d, c); err == nil {
+		t.Fatal("local limits on shared cache accepted")
+	}
+	c.CacheBytes = 0
+	a, b := setup(t, db, d, &c), setup(t, db, d, &c)
+	check := func(api *engine.Engine, want string, gets, sets, failures int) {
+		t.Helper()
+		r := success(t, api.Execute(t.Context(), "{items{name} other:items{id}}", "", nil))
+		data, err := json.Marshal(r)
+		if err != nil || string(data) != `{"items":[{"name":"`+want+`"}],"other":[{"id":"1"}]}` {
+			t.Fatalf("got %s, want %s (%v)", data, want, err)
+		}
+		if s.gets != gets || s.sets != sets || reports != failures {
+			t.Fatalf("counts get=%d set=%d reports=%d", s.gets, s.sets, reports)
+		}
+	}
+	check(a, "one", 1, 1, 0)
+	if s.ttl <= 0 || s.ttl > time.Minute {
+		t.Fatal(s.ttl)
+	}
+	exec(t, db, "UPDATE items SET name='two'")
+	check(b, "one", 2, 1, 0)
+	c.CacheNamespace = "env2"
+	check(setup(t, db, d, &c), "two", 3, 2, 0)
+	s.getErr = errors.New("read offline")
+	check(b, "two", 4, 2, 1)
+	s.getErr = nil
+	for key := range s.data {
+		s.data[key] = "malformed"
+	}
+	check(b, "two", 5, 2, 2)
+	clear(s.data)
+	s.setErr = errors.New("write offline")
+	check(b, "two", 6, 3, 3)
+	s.setErr = nil
+	c.Revision = func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return "stable", nil }
+	c.Discovery.Overrides[0].CacheTTL = 0
+	check(setup(t, db, d, &c), "two", 7, 4, 3)
+	if s.ttl <= 59*time.Minute || s.ttl > time.Hour {
+		t.Fatal(s.ttl)
+	}
+	c.CacheTables = []string{}
+	check(setup(t, db, d, &c), "two", 7, 4, 3)
+}

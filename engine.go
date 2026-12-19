@@ -83,6 +83,7 @@ type Search struct {
 
 type Resource struct {
 	// CacheTTL opts ordinary unscoped reads into bounded staleness without a Revision source.
+	// With a Revision it limits retention (default one hour).
 	CacheTTL time.Duration
 	// Acyclic lists writable self-reference columns checked independently at commit.
 	Acyclic []string
@@ -227,6 +228,12 @@ type Config struct {
 	// Revision covers all dependencies including external writes. An empty
 	// version or error bypasses caching, even when CacheTTL is set.
 	Revision Revision
+	// Cache supplies the host-owned result store. Nil uses bounded process-local memory.
+	Cache Cache
+	// CacheNamespace must identify the environment, database, schema and policy generation of a shared store.
+	CacheNamespace string
+	// CacheBytes bounds local result payloads. Zero selects 32 MiB.
+	CacheBytes int
 	// CacheTables limits cacheable roots by physical table. Dependencies still contribute versions.
 	// Nil allows all eligible roots.
 	CacheTables []string
@@ -259,7 +266,7 @@ type Engine struct {
 	persisted                *lru.Cache[[sha256.Size]byte, string]
 	parsed                   *lru.Cache[string, *ast.Document]
 	rejected                 *lru.Cache[[sha256.Size]byte, fieldIssue]
-	results                  *lru.Cache[[sha256.Size]byte, cachedRows]
+	results                  *resultCache
 	maxRegisteredDefinitions int
 	documents                map[string]bool
 	named                    map[string]string
@@ -319,6 +326,10 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	switch {
 	case db == nil || dialect == nil || c.Policy == nil:
 		return nil, errors.New("database, dialect and policy are required")
+	case c.Cache != nil && strings.TrimSpace(c.CacheNamespace) == "":
+		return nil, errors.New("external cache requires a cache namespace")
+	case c.CacheBytes < 0 || c.Cache != nil && c.CacheBytes != 0:
+		return nil, errors.New("cache bytes apply only to the local cache and must be nonnegative")
 	case c.MaxRegisteredDefinitions < 0:
 		return nil, errors.New("maximum registered definitions cannot be negative")
 	case c.Analytics && (c.DefaultLimit != 0 || c.MaxLimit != 0):
@@ -370,8 +381,8 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		if r.CacheTTL < 0 {
 			return nil, fmt.Errorf("%s: negative cache TTL", r.Table)
 		}
-		if e.results == nil && (e.revision != nil || r.CacheTTL > 0) {
-			e.results, _ = lru.New[[sha256.Size]byte, cachedRows](256)
+		if e.results == nil && (c.CacheTables == nil || len(c.CacheTables) > 0) && (e.revision != nil || r.CacheTTL > 0) {
+			e.results = newResultCache(c, dialect)
 		}
 		if r.PublicName == "" {
 			prefix := ""

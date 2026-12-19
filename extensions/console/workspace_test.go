@@ -843,6 +843,28 @@ func TestHostLimits(t *testing.T) {
 	}
 }
 
+func TestCacheLimits(t *testing.T) {
+	base := engine.Config{Resources: []engine.Resource{{Table: "items", CacheTTL: time.Minute}}, CacheTables: []string{"items"}}
+	registry := Registry{Revisions: map[string]engine.Revision{"db": func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return "1", nil }}}
+	for _, tc := range []struct {
+		seconds int
+		version string
+		valid   bool
+	}{
+		{-1, "", false}, {0, "", true}, {30, "", true}, {60, "db", true}, {61, "db", false}, {0, "db", false},
+	} {
+		doc := Document{RevisionSource: tc.version, Resources: []Resource{{Table: "items", CacheSeconds: &tc.seconds}}}
+		cfg, err := doc.apply(base, registry)
+		if (err == nil) != tc.valid || err == nil && cfg.Resources[0].CacheTTL != time.Duration(tc.seconds)*time.Second {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+	cfg, err := (Document{CacheTables: []string{}}).apply(base, registry)
+	if err != nil || cfg.CacheTables == nil || len(cfg.CacheTables) != 0 || base.Resources[0].CacheTTL != time.Minute || !slices.Equal(base.CacheTables, []string{"items"}) {
+		t.Fatal("cache restriction changed host configuration", err)
+	}
+}
+
 func TestConfigurationFieldBounds(t *testing.T) {
 	indexed := engine.Config{Resources: []engine.Resource{{Table: "notes", Fields: []string{"body"}, Search: engine.Search{Columns: []string{"body"}, Config: "words"}}}}
 	if _, err := (Document{Resources: []Resource{{Table: "notes", Search: []string{"body"}}}}).apply(indexed, Registry{}); err == nil {

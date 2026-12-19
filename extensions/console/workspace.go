@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -176,7 +177,9 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 	baseConfig := my.options.Base
 	baseConfig.Catalog = snapshot
 	var doc Document
-	if err := json.Unmarshal(data, &doc); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
 		return nil, err
 	}
 	if doc.Tables != nil {
@@ -229,6 +232,9 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 	cfg, err := doc.apply(baseConfig, my.options.Registry)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Cache != nil && strings.TrimSpace(cfg.CacheNamespace) != "" {
+		cfg.CacheNamespace = fmt.Sprintf("%q%q%x", cfg.CacheNamespace, my.options.Module, sha256.Sum256(data))
 	}
 	cfg.Management = my.api
 	e, err := engine.New(ctx, my.store.db, my.store.d, cfg)
@@ -393,7 +399,18 @@ func (my *Workspace) resolve(name string, p gql.ResolveParams) (any, error) {
 		data["locked"] = cmp.Or(my.options.Base.Discovery, &engine.Discovery{}).Exclude
 		if selected("bindings") {
 			reg := my.options.Registry
-			data["bindings"] = map[string]any{"policies": slices.Sorted(maps.Keys(reg.Policies)), "caches": slices.Sorted(maps.Keys(reg.Revisions)), "actions": slices.Sorted(maps.Keys(reg.Actions)), "services": my.services, "errors": slices.Sorted(maps.Keys(reg.Errors))}
+			bindings := map[string]any{
+				"policies":        slices.Sorted(maps.Keys(reg.Policies)),
+				"cacheStores":     slices.Sorted(maps.Keys(reg.Caches)),
+				"revisionSources": slices.Sorted(maps.Keys(reg.Revisions)),
+				"actions":         slices.Sorted(maps.Keys(reg.Actions)),
+				"services":        my.services,
+				"errors":          slices.Sorted(maps.Keys(reg.Errors)),
+			}
+			if tables := my.options.Base.CacheTables; tables != nil {
+				bindings["cacheTables"] = tables
+			}
+			data["bindings"] = bindings
 		}
 		return data, nil
 	case "engineCatalog", "engineNamespace":
