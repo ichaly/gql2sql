@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && vue-tsc --noEmit",
-    "test": "playwright test"
+    "test": "node --test tests/search.mjs"
   },
   "dependencies": {
     "@iconify/vue": "^5.0.6",
@@ -27,17 +27,13 @@
   },
   "devDependencies": {
     "@iconify-json/lucide": "^1.2.165",
-    "@playwright/test": "1.61.1",
     "@types/d3-shape": "^3.2.0",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^22.20.7",
     "@types/papaparse": "^5.5.2",
     "@types/semver": "^7.8.0",
-    "@types/smtp-server": "^3.5.13",
     "@vitejs/plugin-vue": "^6.0.0",
-    "otpauth": "^9.6.0",
     "prettier": "^3.10.2",
-    "smtp-server": "^3.21.11",
     "typescript": "~5.9.0",
     "vite": "^8.4.2",
     "vue-tsc": "^3.0.0"

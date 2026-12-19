@@ -25,7 +25,7 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 | 查询结果缓存与版本 | [依赖收集和缓存](../cache.go) · [触发器扩展](../extensions/trigger/trigger.go) |
 | 可选扩展 | [结构迁移](../extensions/migrate/migrate.go) · [OpenAPI](../extensions/openapi/source.go) |
 | 示例包 | [集合展示元数据](../examples/cmsmeta/cms.go) · [文件分段读取](../examples/files/chunks.go) |
-| 业务实现示例 | [CMS 宿主](../examples/cms/main.go) 配置资源、角色和动作，[前端](../cms/src/App.vue) 消费公开 GraphQL 接口 |
+| 业务实现示例 | [CMS 宿主](../examples/cms/main.go) 配置资源、角色和动作，[前端](../examples/cms/ui/src/App.vue) 消费公开 GraphQL 接口 |
 | 三种数据库的 SQL 差异 | [PostgreSQL](../dialect/postgres/postgres.go) · [MySQL](../dialect/mysql/mysql.go) · [SQLite](../dialect/sqlite/sqlite.go) |
 | 网络请求与业务网关 | [HTTP](../http.go) · [WebSocket](../websocket.go) · [跨服务关联](../extensions/gateway/relation.go) |
 

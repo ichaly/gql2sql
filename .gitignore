@@ -92,33 +92,44 @@ go.work.sum
 !/.agents/skills/lucide-icons/agents/openai.yaml
 !/.agents/skills/lucide-icons/scripts/check_svg.py
 
+# 标准客户端与浏览器验收
+!/scripts/test-client.sh
+!/tests/package.json
+!/tests/pnpm-lock.yaml
+!/tests/playwright.config.ts
+!/tests/client/*.mjs
+!/tests/cms/*.ts
+/tests/node_modules/
+/tests/.cache/
+/tests/test-results/
+/tests/playwright-report/
+
 # GraphJin 官方 SQL 用例对照
-!/internal/graphjintest/*.py
-!/internal/graphjintest/baseline.tsv
-!/internal/graphjintest/contracts.tsv
+!/tests/graphjin/*.py
+!/tests/graphjin/baseline.tsv
+!/tests/graphjin/contracts.tsv
 !/scripts/test-graphjin.sh
-!/internal/graphjintest/testdata/adventureworks/queries.graphql
-!/internal/graphjintest/testdata/adventureworks/NOTICE
-!/internal/graphjintest/catalog.html
-!/internal/graphjintest/validate.cjs
+!/tests/graphjin/testdata/adventureworks/queries.graphql
+!/tests/graphjin/testdata/adventureworks/NOTICE
+!/tests/graphjin/catalog.html
+!/tests/graphjin/validate.cjs
 
 # 独立无头 CMS
 !/examples/cms/registry.yaml
-!/cms/package.json
-!/cms/pnpm-lock.yaml
-!/cms/pnpm-workspace.yaml
-!/cms/tsconfig.json
-!/cms/*.ts
-!/cms/index.html
-!/cms/src/**/*.vue
-!/cms/src/**/*.ts
-!/cms/src/**/*.css
-!/cms/tests/*.ts
-!/cms/tests/*.mjs
-/cms/components.d.ts
-/cms/auto-imports.d.ts
-/cms/node_modules/
-/cms/dist/
+!/examples/cms/ui/package.json
+!/examples/cms/ui/pnpm-lock.yaml
+!/examples/cms/ui/pnpm-workspace.yaml
+!/examples/cms/ui/tsconfig.json
+!/examples/cms/ui/*.ts
+!/examples/cms/ui/index.html
+!/examples/cms/ui/src/**/*.vue
+!/examples/cms/ui/src/**/*.ts
+!/examples/cms/ui/src/**/*.css
+!/examples/cms/ui/tests/*.mjs
+/examples/cms/ui/components.d.ts
+/examples/cms/ui/auto-imports.d.ts
+/examples/cms/ui/node_modules/
+/examples/cms/ui/dist/
 !/scripts/test-cms.sh
 !/scripts/test-s3.sh
 !/scripts/test-postgis.sh

@@ -19,7 +19,7 @@
 
 ### GraphJin 标量函数对照 {#scalar-fixture}
 
-[原生读取测试](../../internal/graphjintest/replay_test.go)在无租户的公开种子库中区分当前行编号和参数编号。PostgreSQL 直接调用固定 DDL 的 `is_hot_product`，SQLite 和 MySQL 通过 `hot_products` 检验同一条件。该投影由测试宿主显式登记，生产环境仍需审查函数、底层数据可见范围和缓存依赖。
+[原生读取测试](../../tests/graphjin/replay_test.go)在无租户的公开种子库中区分当前行编号和参数编号。PostgreSQL 直接调用固定 DDL 的 `is_hot_product`，SQLite 和 MySQL 通过 `hot_products` 检验同一条件。该投影由测试宿主显式登记，生产环境仍需审查函数、底层数据可见范围和缓存依赖。
 
 查询商品 50 和 51 时，当前行的热门状态依次是 false 和 true，传入固定编号 51 的结果应始终为 true。条件不匹配时保留键，值为 null。自省核对参数类型和 `where`，同一条查询合并读取复合键、统计、游标及标量投影。独立 SQL 对照两个编号，防止把常量误作当前行编号。
 
@@ -69,13 +69,13 @@ PostgreSQL · [表行集合主场景已接入回归](22-compatibility.md#三库�
 
 [测试脚本](../../scripts/test-graphjin.sh) 从固定数据创建独立 PostgreSQL 副本，只把已核对函数体的七个只读函数标记为 STABLE。未修改函数体、参数、表数据、上游源码或严格重放库。生产引擎继续拒绝 VOLATILE 和 SECURITY DEFINER。
 
-[TestReplay/postgres/table_functions](../../internal/graphjintest/functions_test.go) 从固定源码取出原请求、变量与完整输出。按登记的函数签名展开位置和命名参数，复用自省转换处理列名、变量和数组包含。七个读取分别覆盖前三个商品、两种用户参数写法、复合类型、LIKE users、带数组筛选的 SETOF products 及单行 users。每例仅一条数据 SQL，完整响应与上游 Output 相同。另验原例被禁的 email 字段，策略拒绝时零条数据 SQL。错误文本未对齐。副本结果不计入上游严格通过数。项目通道另验原 VOLATILE 注册被拒、STABLE 副本函数体相同和独立 SQL 结果。三个标量函数场景也核对直接 SQL 与字段遮罩。
+[TestReplay/postgres/table_functions](../../tests/graphjin/functions_test.go) 从固定源码取出原请求、变量与完整输出。按登记的函数签名展开位置和命名参数，复用自省转换处理列名、变量和数组包含。七个读取分别覆盖前三个商品、两种用户参数写法、复合类型、LIKE users、带数组筛选的 SETOF products 及单行 users。每例仅一条数据 SQL，完整响应与上游 Output 相同。另验原例被禁的 email 字段，策略拒绝时零条数据 SQL。错误文本未对齐。副本结果不计入上游严格通过数。项目通道另验原 VOLATILE 注册被拒、STABLE 副本函数体相同和独立 SQL 结果。三个标量函数场景也核对直接 SQL 与字段遮罩。
 
 同一副本另测全局排除列。通过 `Discovery.Exclude` 排除 `*.email` 后，对比配置前后的自省，`users`、`getUsersUpTo`、`getUserRow` 均保留 id 并移除 email。别名读取、按 email 过滤和排序都在数据 SQL 前拒绝。按 id 排序读取仅执行一条数据 SQL，结果与独立查询 users 表一致。另用 `*.tag_name` 检查独立结果列与显式公开配置冲突，构建直接失败。该验证不计为默认 VOLATILE 函数的原断言通过。
 
 [JSONB 参数用例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L2313)没有上游输出断言。只读副本上的 `process_user_data(bigint,jsonb)` 直接回传编号和 JSONB 参数。测试从原文读取变量，按自省补齐输入对象声明，完整结果与独立 SQL 构造的 JSON 对照。另用[独立结果列的 JSON 成员](../operations.md#函数结果中的-json-成员)检验 `value > 100` 时返回 Alex 和整数 123。两次各执行一条数据 SQL。原库仍保留默认 VOLATILE，不计入严格通过项。
 
-[JSON 参数专项](../../internal/graphjintest/data_function_test.go)在三库执行同一原始请求。PostgreSQL 读取已审查的 STABLE 副本。MySQL 和 SQLite 由测试宿主通过 catalog.TableFunctions 登记同签名的真实 JSON 函数，分别使用 JSON_TABLE 和 json_each 展开返回值。只验证宿主显式适配能力。原请求与各库独立 JSON 构造 SQL 对照，另以 100 和 123 为下界验证严格大于，前者返回 Alex 和 123，后者为空列表。每次一条数据 SQL。
+[JSON 参数专项](../../tests/graphjin/data_function_test.go)在三库执行同一原始请求。PostgreSQL 读取已审查的 STABLE 副本。MySQL 和 SQLite 由测试宿主通过 catalog.TableFunctions 登记同签名的真实 JSON 函数，分别使用 JSON_TABLE 和 json_each 展开返回值。只验证宿主显式适配能力。原请求与各库独立 JSON 构造 SQL 对照，另以 100 和 123 为下界验证严格大于，前者返回 Alex 和 123，后者为空列表。每次一条数据 SQL。
 
 该专项复现了位置参数驱动把 WHERE 的阈值绑定到 FROM 参数位置的错误。表函数参数现在在投影之后、关联与筛选之前绑定。函数调用仍在授权检查之后生成。
 

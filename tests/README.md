@@ -1,0 +1,36 @@
+# 测试目录
+
+从仓库根目录执行以下命令。引擎、扩展和示例可以独立构建，运行时无需加载本目录。
+
+| 目录 | 职责 |
+|---|---|
+| `client/` | Go 测试通过 `graphql_client` 构建标签启动临时 HTTP 服务，Node 用实际自省重建 schema 并执行文档 |
+| `cms/` | Playwright 启动独立的 [CMS 宿主](../examples/cms/main.go)，校验真实界面和数据库结果 |
+| `graphjin/` | 独立 Go 模块，保存上游基线、项目契约和组合测试。用例通过公开接口执行 |
+
+## 标准客户端
+
+```sh
+sh scripts/test-client.sh
+```
+
+脚本安装测试依赖并校验根引擎和扩展，无需安装 CMS 前端。未提供临时数据库时只验 SQLite。三库运行见下文。
+
+## CMS
+
+[前端](../examples/cms/ui/src/App.vue)及搜索单元测试随示例维护。独立启动 CMS 的方法见[本机体验](../docs/cms.md#本机体验)。
+
+```sh
+sh scripts/test-cms.sh
+```
+
+脚本分别安装前端与测试依赖，构建前端，执行搜索、标准客户端和 SQLite 浏览器验收。已完成上述构建时可在 `tests/` 执行 `pnpm test --list` 查看用例，再用 `pnpm test --grep '自省示例'` 单独验证。构建的临时服务放在 `tests/.cache/`。
+
+## 三库回归
+
+```sh
+GQL2SQL_CMS_E2E=1 sh scripts/test.sh
+sh scripts/test-graphjin.sh --require-all
+```
+
+两条命令分别创建隔离数据库，要求本机可用 Docker。前者覆盖引擎、扩展、宿主、浏览器与基准。后者运行 [GraphJin 固定基线与项目契约](../docs/graphjin-compatibility.md)。默认报告在 `tests/.cache/graphjin/`，AdventureWorks 夹具在 `tests/.cache/fixtures/`。目录可按需重新生成。

@@ -8,7 +8,7 @@
 
 [SQLite 扩展回归](../../sqlite_point_test.go)在两个连接上验证函数注册。用赤道一度的弧长校验 111319.490 和 111319.491 米两个边界，并验证零距离、矩形边界、非法点、租户及筛选授权。JSON 整数坐标显式转为 REAL 以符合驱动回调签名。用法见[空间筛选](../operations.md#wgs84-矩形与半径筛选)。
 
-[上游三库对照](../../internal/graphjintest/point_test.go)保留五座城市的编号、名称与坐标，将 SQLite 的 MakePoint 输入转为 GeoJSON Point。原始上游库在缺少 SpatiaLite 时直接打印结果，项目验收实际执行两次查询。每次一条数据 SQL，核对完整有序列表、上游 Output 及 PostGIS 的 ST_Within 或 ST_Distance 独立结果。
+[上游三库对照](../../tests/graphjin/point_test.go)保留五座城市的编号、名称与坐标，将 SQLite 的 MakePoint 输入转为 GeoJSON Point。原始上游库在缺少 SpatiaLite 时直接打印结果，项目验收实际执行两次查询。每次一条数据 SQL，核对完整有序列表、上游 Output 及 PostGIS 的 ST_Within 或 ST_Distance 独立结果。
 
 MySQL 8 · `sh scripts/test.sh`。PostgreSQL + PostGIS · [独立临时库回归](../../scripts/test-postgis.sh)，运行 `sh scripts/test-postgis.sh`
 

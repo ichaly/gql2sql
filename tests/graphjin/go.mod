@@ -1,4 +1,4 @@
-module gitee.com/ichaly/gql2sql/internal/graphjintest
+module gitee.com/ichaly/gql2sql/tests/graphjin
 
 go 1.27.4
 

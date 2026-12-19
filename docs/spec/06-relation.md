@@ -27,7 +27,7 @@
 
 ### 复合外键的完整匹配
 
-[编译器样本](../../internal/graphjintest/compiler_test.go)对应 GraphJin 的 TestCompositeFK_ThroughColumn_EmitsFullJoinCondition。上游用第二列 course_id 指定关系，再检查生成的 SQL 是否包含两列。项目用自省字段 courseOffering 选择整组约束，避免让调用方猜测一个列名。种子中学期和课程编号各自重复，两条选课记录各缺少一列。三库独立 LEFT JOIN 核对五条有序结果，残缺键保留父行并返回 null。反查按完整复合键定位单个开课记录，根字段和选课集合均为列表。正反向请求各一条业务 SQL。
+[编译器样本](../../tests/graphjin/compiler_test.go)对应 GraphJin 的 TestCompositeFK_ThroughColumn_EmitsFullJoinCondition。上游用第二列 course_id 指定关系，再检查生成的 SQL 是否包含两列。项目用自省字段 courseOffering 选择整组约束，避免让调用方猜测一个列名。种子中学期和课程编号各自重复，两条选课记录各缺少一列。三库独立 LEFT JOIN 核对五条有序结果，残缺键保留父行并返回 null。反查按完整复合键定位单个开课记录，根字段和选课集合均为列表。正反向请求各一条业务 SQL。
 
 ## R02 反向集合与多分支 {#r02}
 
@@ -57,7 +57,7 @@
 - 执行检查　同时限制中间表和目标表，禁止绕过成员权限。
 - 原文与断言　[TestAdventureWorksSalesReasonAttribution](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/adventureworks_test.go#L1225) · [Example_queryManyToManyViaJoinTable1](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L726) · [Example_queryManyToManyViaJoinTable2](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L755) · [Example_queryManyToManyViaJoinTable3](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L782)
 
-[上游测试宿主](../../internal/graphjintest/candidate_test.go)在 purchases 上按 product_id 和 customer_id 配置只读多对多，在 graph_edge 上显式命名 srcNode 和 dstNode 两个方向。这些表没有唯一列对，不能据此推断可写关系。重复边由成员存在性查询去重。自关联和双向授权见[关系回归](../../many_test.go)。
+[上游测试宿主](../../tests/graphjin/candidate_test.go)在 purchases 上按 product_id 和 customer_id 配置只读多对多，在 graph_edge 上显式命名 srcNode 和 dstNode 两个方向。这些表没有唯一列对，不能据此推断可写关系。重复边由成员存在性查询去重。自关联和双向授权见[关系回归](../../many_test.go)。
 
 [独立主键和附加字段](../many.md#关联记录的附加字段)在三库用 [TestMembershipIdentity](../../many_test.go) 验证。独立主键不参与关联对唯一性判断。用独立 SQL 检查保留、移除、再加入、租户和回滚后的标识及优先级。SQLite 的 WITHOUT ROWID 与降序 INTEGER 主键需要显式默认值，不能作为自动行号处理。
 

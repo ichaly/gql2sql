@@ -40,20 +40,20 @@
 work=$(mktemp -d)
 GIT_LFS_SKIP_SMUDGE=1 git clone --depth=1 --branch v3.28.38 https://github.com/dosco/deeporg.git "$work/upstream"
 (
-  cd internal/graphjintest
-  GOWORK=off GRAPHJIN_UPSTREAM="$work/upstream" GRAPHJIN_CATALOG=../../out/graphjin \
+  cd tests/graphjin
+  GOWORK=off GRAPHJIN_UPSTREAM="$work/upstream" GRAPHJIN_CATALOG=../.cache/graphjin \
     go test -count=1 -run '^TestOperationCatalog' .
 )
 ```
 
-打开 `out/graphjin/operations.html`。同目录的 `operations.jsonl` 每行包含位置、函数、范围、文档、缺失原因、操作种类及基线结果。结果依次为 PostgreSQL、MySQL、SQLite 的原文和显式状态。原文仅供本地分析，包含负例和写入，避免对业务库批量执行。
+打开 `tests/.cache/graphjin/operations.html`。同目录的 `operations.jsonl` 每行包含位置、函数、范围、文档、缺失原因、操作种类及基线结果。结果依次为 PostgreSQL、MySQL、SQLite 的原文和显式状态。原文仅供本地分析，包含负例和写入，避免对业务库批量执行。
 
-以下可选检查在临时目录安装 GraphQL.js，诊断写入 JSONL，汇总打印到标准错误。工具用于盘点，有诊断也会正常退出。
+以下可选检查复用测试目录锁定的 GraphQL.js，诊断写入 JSONL，汇总打印到标准错误。工具用于盘点，有诊断也会正常退出。
 
 ```sh
-npm install --prefix "$work" --ignore-scripts graphql@16.15.0
-NODE_PATH="$work/node_modules" node internal/graphjintest/validate.cjs \
-  out/graphjin/operations.jsonl > out/graphjin/validation.jsonl
+(cd tests && pnpm install --frozen-lockfile)
+node tests/graphjin/validate.cjs \
+  tests/.cache/graphjin/operations.jsonl > tests/.cache/graphjin/validation.jsonl
 ```
 
 传入第二个参数指定标准自省响应文件，可启用完整规则。请先按测试环境筛选 JSONL，同一份 Webshop schema 无法校验 AdventureWorks 或其他角色的文档。校验只读取 Scope 为 sql 的记录，不执行请求。

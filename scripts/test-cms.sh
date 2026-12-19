@@ -1,19 +1,9 @@
 #!/bin/sh
 # 复用三库测试脚本创建的隔离容器。独立运行时只使用临时 SQLite。
 set -eu
-cd "$(dirname "$0")/../cms"
-pnpm install --frozen-lockfile
-pnpm build
-node --test tests/search.mjs tests/contract.mjs
-(cd .. && go test -tags graphql_client -race -count=1 -run "^(TestWatch(History|ActionReview|FlowReview|Snooze)|TestSpecification|TestGuideClient|TestWriteGuideClient|TestProductGuideClient|TestProjectionGuideClient|TestGraphQLClient|TestFileClient|TestCMSClient|TestServicesClient)$" .)
-(cd .. && go test -tags graphql_client,sqlite_fts5 -race -count=1 -run '^(TestPolygon|TestMultiColumnSearch)$' .)
-if [ -n "${GQL2SQL_TEST_POSTGRES:-}" ]; then
-  (cd .. && go test -tags graphql_client -race -count=1 -run '^Test(FunctionResult|SingleColumnFunction)$/^pgx$' .)
-fi
-(cd ../extensions/console && go test -tags graphql_client -race -count=1 -run "^TestManagementClient$" .)
-(cd ../extensions/gateway && go test -tags graphql_client,sqlite_fts5 -race -count=1 -run "^Test(GatewayClient|JoinedCollection|JoinedSearch|Subgraph|MultiDBDashboard|ServiceMutations)$" .)
-(cd ../extensions/openapi && go test -tags graphql_client -race -count=1 -run "^TestOpenAPIClient$" .)
-(cd ../extensions/migrate && go test -tags graphql_client -race -count=1 -run "^TestMigrationClient$" .)
+cd "$(dirname "$0")/../tests"
+(cd ../examples/cms/ui && pnpm install --frozen-lockfile && pnpm build && pnpm test)
+../scripts/test-client.sh
 pnpm exec playwright install chromium
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

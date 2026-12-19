@@ -144,4 +144,4 @@ go test -run '^$' -bench '^BenchmarkSQLiteBatch$' -benchtime=31x -count=1 .
 | 缓存与授权 | 用实际读表次数及独立业务 SQL 核对命中、未命中、空结果、关联筛选、仅中间表变化、撤权、权限分区、版本缺失和读版本失败 |
 | 迁移与恢复 | 三库核对首次安装、重复调用无 DDL、增量变更、移除配置不删除对象、并发调用、取消和中断重试。旧库升级、重新初始化、手动导入和恢复后均不复用过期结果。未注册扩展时引擎独立工作 |
 | 性能 | 按相同数据和负载分别记录无缓存、独立版本表、共享版本表的查询次数、批量写入、并发热点、延迟和分配。复核无租户写入回退，沿用[性能基准](v1-performance.md)的稳定退化不超过 5% 标准 |
-| 宿主与回归 | 保留[观察规则级联](../../extensions/trigger/integration_test.go)、[缓存隔离](../../internal/graphjintest/cache_scope_test.go)和 CMS 翻译、语言刷新测试。运行三库回归、受影响模块的测试、竞态、静态检查和构建 |
+| 宿主与回归 | 保留[观察规则级联](../../extensions/trigger/integration_test.go)、[缓存隔离](../../tests/graphjin/cache_scope_test.go)和 CMS 翻译、语言刷新测试。运行三库回归、受影响模块的测试、竞态、静态检查和构建 |

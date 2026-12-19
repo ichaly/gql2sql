@@ -19,7 +19,7 @@ subscription Watch($id: ID!) { products(id: $id) { id price } }
 - 执行检查　每轮一条查询，无变化不发消息，取消后停止。[执行中取消](../../cursor_test.go)在认证期间取消上下文，丢弃被打断的快照，关闭通道，不发送取消错误帧。复用 get 权限。开始订阅时保存本次操作声明的 JSON 变量，包含筛选中的嵌套对象和列表。调用方之后再修改原始参数，首帧和后续帧都沿用订阅时的条件。每轮重新鉴权。
 - 原文与断言　[Example_subscription](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/subs_test.go#L40)
 
-[TestReplay/phone_snapshots](../../internal/graphjintest/replay_test.go) 用上游原订阅和变量，自省后补齐变量声明。三库各取 10 帧，首帧 phone 为空，随后按上游顺序在数据库直接修改 9 次，每次独立读取用户编号、邮箱和电话与整个列表响应对照。最后取消并确认通道关闭，清理种子数据。原断言要求单个对象，这项独立验证未计入原断言通过数。
+[TestReplay/phone_snapshots](../../tests/graphjin/replay_test.go) 用上游原订阅和变量，自省后补齐变量声明。三库各取 10 帧，首帧 phone 为空，随后按上游顺序在数据库直接修改 9 次，每次独立读取用户编号、邮箱和电话与整个列表响应对照。最后取消并确认通道关闭，清理种子数据。原断言要求单个对象，这项独立验证未计入原断言通过数。
 
 ## L02 游标续读 {#l02}
 
@@ -80,18 +80,18 @@ subscription Watch($watch: String!, $pos: ID) {
 
 ## 系统订阅与身份隔离
 
-2026-12-17，[三库竞态专项](../../internal/graphjintest/system_subs_test.go)对照 [system_subs_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/system_subs_test.go) 的六个源码位置。包含角色过滤片段和同一份文档的两次调用，不按六项功能计数。
+2026-12-17，[三库竞态专项](../../tests/graphjin/system_subs_test.go)对照 [system_subs_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/system_subs_test.go) 的六个源码位置。包含角色过滤片段和同一份文档的两次调用，不按六项功能计数。
 
 | 上游 | 项目契约与证据 |
 |---|---|
 | 同一查询按 user_ref 区分两个客户端 | 从调用上下文取得身份。独立 SQL 按 owner_ref 过滤并按 id 排序。两名用户首帧分别为 a、b，追加后快照为 a/c、b/d，逐项核对标题。SQL 表只替代数据源，不证明 NanoDB 兼容 |
 | 每次轮询自动推进根游标 | 明确指定 follow，游标随行返回。每位用户增量只返回 c 或 d。用首帧游标重新订阅、查询下一页和连续订阅三者一致。另一身份使用该游标在 SQL 前被拒绝 |
 | 单份订阅携带两个命名根及两个游标 | 项目按标准 GraphQL 只允许一个根，两个别名在订阅建立时即被拒绝。独立订阅各自维护位置。宿主通过 [PrepareSubscription](../extensions.md#事件订阅依赖) 读取真实根字段和筛选参数 |
-| 受管来源按 rank 轮询 | [外部来源专项](../../internal/graphjintest/remote_test.go)在三库以回环 HTTPS 将 a 扩充为 a、b。按 rank 升序分别交付一行，与独立 SQL、查询游标一致。可见范围变化后收到一帧错误并关闭 |
+| 受管来源按 rank 轮询 | [外部来源专项](../../tests/graphjin/remote_test.go)在三库以回环 HTTPS 将 a 扩充为 a、b。按 rank 升序分别交付一行，与独立 SQL、查询游标一致。可见范围变化后收到一帧错误并关闭 |
 
 ### 积压消息、变量与关闭
 
-[repro_sub_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/repro_sub_test.go) 要求连续四帧有游标、未传请求配置时可建立角色订阅、整组 where 变量被拒绝、取消后 Done 关闭。[三库专项](../../internal/graphjintest/role_lookup_test.go)按项目约定显式声明变量、使用 follow 和行游标。先读五条存量，再逐次插入四条，每帧严格比对独立 SQL，九个游标均非空且不重复。角色订阅验证首帧和取消后的结果通道关闭。
+[repro_sub_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/repro_sub_test.go) 要求连续四帧有游标、未传请求配置时可建立角色订阅、整组 where 变量被拒绝、取消后 Done 关闭。[三库专项](../../tests/graphjin/role_lookup_test.go)按项目约定显式声明变量、使用 follow 和行游标。先读五条存量，再逐次插入四条，每帧严格比对独立 SQL，九个游标均非空且不重复。角色订阅验证首帧和取消后的结果通道关闭。
 
 项目自省已公开 UsersWhere，整组筛选变量合法。订阅建立后将传入对象的 id 从 1 改为 20，仍须返回最初的 1 号完整记录。上游只接受内联对象的限制不引入项目。取消用上下文和结果通道完成，不引入第二套生命周期接口。
 
@@ -108,4 +108,4 @@ subscription Pair($ids: [ID!]!) { products(where: {id: {in: $ids}}) { id } }
 - 执行检查　禁止多根订阅，独立维护上下文和取消，不能跨身份共享结果。删除上游重复键和对象指令。
 - 原文与断言　[TestSubscription](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/subs_test.go#L229)
 
-[TestReplay/user_pairs](../../internal/graphjintest/replay_test.go) 在上游三库种子上同时保留 99 个订阅，连接池最多使用 8 条连接。直接读取上游 `TestSubscription`，显式回放将重复条件展开为 `or` 列表，按 `@object` 限制一行，仍返回列表。交替交换两个变量的位置，每个订阅使用一个不存在的编号 101–199 和一个存在的编号 1–99。用固定的一一配对取代随机抽样，让每个客户端都应得到不同的邮箱。复用同一份变量映射，按自省生成声明，逐个对照独立 SQL 的行数、编号与邮箱。用一条 UPDATE 同时修改 99 个邮箱，逐个对照后续帧并关闭前 98 个客户端。单独还原最后一个用户的邮箱，核对第三帧，取消并恢复其余数据。这里验证变量与生命周期隔离，跨租户授权另由 L03 主场景验证。上游原文仍含重复输入字段和 `@object`，不计作原断言通过。
+[TestReplay/user_pairs](../../tests/graphjin/replay_test.go) 在上游三库种子上同时保留 99 个订阅，连接池最多使用 8 条连接。直接读取上游 `TestSubscription`，显式回放将重复条件展开为 `or` 列表，按 `@object` 限制一行，仍返回列表。交替交换两个变量的位置，每个订阅使用一个不存在的编号 101–199 和一个存在的编号 1–99。用固定的一一配对取代随机抽样，让每个客户端都应得到不同的邮箱。复用同一份变量映射，按自省生成声明，逐个对照独立 SQL 的行数、编号与邮箱。用一条 UPDATE 同时修改 99 个邮箱，逐个对照后续帧并关闭前 98 个客户端。单独还原最后一个用户的邮箱，核对第三帧，取消并恢复其余数据。这里验证变量与生命周期隔离，跨租户授权另由 L03 主场景验证。上游原文仍含重复输入字段和 `@object`，不计作原断言通过。

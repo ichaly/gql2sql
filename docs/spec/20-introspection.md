@@ -12,9 +12,9 @@
 
 GraphJin 的部分测试要求按请求角色隐藏操作。项目的自省描述实例固定发布的能力，角色授权在执行时生效。需要隐藏操作的宿主按公开范围构建实例，按当前身份选择。角色变化不能复用旧范围的实例选择结果。撤销操作时先构建新实例，成功后再切换。重载失败仍使用旧实例，此时撤权必须由执行授权保证。
 
-[OpenAPI 写入测试](../../internal/graphjintest/console_openapi_test.go)通过 HTTP 核对只读与可写两份自省，重载失败仍可调用旧操作。成功撤销后原操作不可见且无法调用，不新增外部请求和事件，未撤销操作仍可见。
+[OpenAPI 写入测试](../../tests/graphjin/console_openapi_test.go)通过 HTTP 核对只读与可写两份自省，重载失败仍可调用旧操作。成功撤销后原操作不可见且无法调用，不新增外部请求和事件，未撤销操作仍可见。
 
-管理操作名只在相应根类型占用名称。业务字段 `Profiles.engineConfig` 可与控制台根 `Query.engineConfig` 同名。字段处于公开范围内时，其坐标及参数必须出现在配置预览和目录摘要的输入中。未挂载管理接口的业务实例在未知字段提示中也应列出该列。验证见[工作区](../../extensions/console/workspace_test.go)、[网关](../../internal/graphjintest/console_gateway_test.go)和[校验缓存](../../operation_test.go)。
+管理操作名只在相应根类型占用名称。业务字段 `Profiles.engineConfig` 可与控制台根 `Query.engineConfig` 同名。字段处于公开范围内时，其坐标及参数必须出现在配置预览和目录摘要的输入中。未挂载管理接口的业务实例在未知字段提示中也应列出该列。验证见[工作区](../../extensions/console/workspace_test.go)、[网关](../../tests/graphjin/console_gateway_test.go)和[校验缓存](../../operation_test.go)。
 
 ## 查询示例
 
@@ -22,13 +22,13 @@ GraphJin 的部分测试要求按请求角色隐藏操作。项目的自省描�
 
 [生成逻辑](../../query_examples.go)在扩展注册显示列后运行。复用已公开的名称、列、关系和聚合定义。列表最多示范四个字段，根和子列表页长分别不超过 10 和 5，服从实例上限。仅对登记过显示列的父级示范名称。递归、同一目标的多条路径、复合关联和需要分区条件的表不推测关联示例。统计选用实际存在的主键计数或行数，再选择一个非主外键的求和指标。未开启的操作不生成。
 
-[上游目录示例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/catalog/table_links_test.go#L96-L155)通过目录卡片提供查询。项目用标准自省字段说明，按命名规约替换下划线，保留根列表、单个父对象与子列表。[五份文档](../../internal/graphjintest/table_links_test.go)分别在对应根或关联字段的说明中逐字匹配，随后三库各执行一条 SQL，独立核对账户、七条订阅、统计和每个父级的子项上限。[边界测试](../../query_examples_test.go)检查同表两条外键、自关联、隐藏列、禁用聚合和页长 2。自省零业务 SQL。CMS [客户端验收](../../cms/tests/content.spec.ts)从 GraphQL.js 重建 schema，校验生成的文档，再执行商品列表、分类和统计，通过独立 SQL 比较全部值与顺序。SQLite 示例库实测 138 份，其中关联 60 份。
+[上游目录示例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/catalog/table_links_test.go#L96-L155)通过目录卡片提供查询。项目用标准自省字段说明，按命名规约替换下划线，保留根列表、单个父对象与子列表。[五份文档](../../tests/graphjin/table_links_test.go)分别在对应根或关联字段的说明中逐字匹配，随后三库各执行一条 SQL，独立核对账户、七条订阅、统计和每个父级的子项上限。[边界测试](../../query_examples_test.go)检查同表两条外键、自关联、隐藏列、禁用聚合和页长 2。自省零业务 SQL。CMS [客户端验收](../../tests/cms/content.spec.ts)从 GraphQL.js 重建 schema，校验生成的文档，再执行商品列表、分类和统计，通过独立 SQL 比较全部值与顺序。SQLite 示例库实测 138 份，其中关联 60 份。
 
 [商品示例契约测试](v1.md#自省生成查询与真实执行)从标准自省构造两个租户的比较、值列表及排序查询。
 
 ## 查询结果列
 
-[使用方法](../operations.md#查询结果列) · [引擎测试](../../result_columns_test.go) · [GraphJin 三库对照](../../internal/graphjintest/result_columns_test.go)
+[使用方法](../operations.md#查询结果列) · [引擎测试](../../result_columns_test.go) · [GraphJin 三库对照](../../tests/graphjin/result_columns_test.go)
 
 [上游 result_columns](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/result_columns_test.go)通过结果对象读取列角色。项目通过可自省的 `@columns` 选择此能力，响应使用标准 extensions。只有执行成功才遍历已授权投影，复用分页观察器的路径，无须重新解析文档、扫描返回行或访问物理目录。
 
@@ -53,11 +53,11 @@ Apple M1 Max、SQLite 临时库、50 行两列，执行 `go test -run '^$' -benc
 
 [工作区](../../extensions/console/workspace.go)把目录快照与运行实例一起发布。普通刷新、预览、配置发布沿用当前目录。使用快照后，主动重载须显式传入新快照，不能静默退回实时发现。轮询只引用工作区选项，旧快照可随旧实例释放。
 
-[三库重载测试](../../internal/graphjintest/dynamic_test.go)保持公开字段 `name` 不变，把物理列从 `Name` 改为 `name`。占用唯一连接时完成初始化和切换，核对无连接等待、代次变化、结果列表和实际 SQL 引用。损坏快照或不匹配的绑定不能替换已发布版本。
+[三库重载测试](../../tests/graphjin/dynamic_test.go)保持公开字段 `name` 不变，把物理列从 `Name` 改为 `name`。占用唯一连接时完成初始化和切换，核对无连接等待、代次变化、结果列表和实际 SQL 引用。损坏快照或不匹配的绑定不能替换已发布版本。
 
 [宿主恢复流程](../discovery.md#catalog)支持普通表、显式视图、列与主键、单列和复合外键、唯一约束与注释。[三库测试](../../catalog_snapshot_test.go)占用唯一连接，核对恢复与普通资源构建没有额外连接等待，自省与实时发现一致。插入新数据后，同一请求的表和视图只发一条数据 SQL，租户条件按当前请求生效。
 
-[上游数据回放](../../internal/graphjintest/replay_test.go)的 native_reads/catalog 先用实时发现执行首份文档，再用恢复实例执行第二份。三库均经显式翻译，各执行一条 SQL，与独立查询的商品编号和名称一致。上游要求单对象，项目固定返回列表，严格断言保留差异。文件使用项目自己的格式。
+[上游数据回放](../../tests/graphjin/replay_test.go)的 native_reads/catalog 先用实时发现执行首份文档，再用恢复实例执行第二份。三库均经显式翻译，各执行一条 SQL，与独立查询的商品编号和名称一致。上游要求单对象，项目固定返回列表，严格断言保留差异。文件使用项目自己的格式。
 
 Apple M1 Max、SQLite 临时文件、12 张含自引用外键与唯一约束的表，`go test -run '^$' -bench '^BenchmarkCatalog$' -benchtime=500ms -count=3 .` 中位数。实时构建 2.019 ms、877489 B、15380 次分配。校验并恢复内存中的文件再构建 1.412 ms、840760 B、14463 次分配。未计入采集和文件读取时间。
 

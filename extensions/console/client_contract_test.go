@@ -11,7 +11,7 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
-	"gitee.com/ichaly/gql2sql/internal/testclient"
+	"gitee.com/ichaly/gql2sql/tests/client"
 )
 
 func TestManagementClient(t *testing.T) {
@@ -63,14 +63,14 @@ func TestManagementClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer exec("DROP TABLE __gql2sql_config")
-			testclient.Run(t, http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+			client.Run(t, http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 				tenant := r.Header.Get("X-Tenant")
 				if r.URL.Path != "/graphql" || tenant != "A" && tenant != "B" {
 					http.NotFound(out, r)
 					return
 				}
 				w.ServeHTTP(out, r.WithContext(context.WithValue(r.Context(), identity{}, tenant)))
-			}), "../../cms/tests/management.mjs")
+			}), "management")
 			var total, matched int
 			err = db.QueryRow(`SELECT COUNT(*),COUNT(CASE WHEN actor='editor' AND module='shop' AND (
  (kind='draft' AND revision IN (1,3) AND source_revision IS NULL) OR

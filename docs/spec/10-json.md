@@ -14,7 +14,7 @@
 
 [TestWriteJSONRows](../../json_rows_test.go) 在 JSON 和文本列上验证显式开放的整列写入、成员名映射、顺序、重复引用、空数组与 SQL NULL、受限成员、关联目标和多根回滚。结构化输入来自相同的成员声明。数组元素按位置读取，不提供逐项补丁。
 
-[上游样例对照](../../internal/graphjintest/replay_test.go) 从自省生成 `TestQueryWithJsonColumn` 的显式字段和别名，按原配置关联分类。在三库分别用 json_each、json_array_elements、JSON_TABLE 展开原始种子并连接分类表，按分类编号对照两组数量与名称。引擎使用一条数据 SQL。上游根字段预期单对象，本项目仍返回列表，不计入原断言通过数。
+[上游样例对照](../../tests/graphjin/replay_test.go) 从自省生成 `TestQueryWithJsonColumn` 的显式字段和别名，按原配置关联分类。在三库分别用 json_each、json_array_elements、JSON_TABLE 展开原始种子并连接分类表，按分类编号对照两组数量与名称。引擎使用一条数据 SQL。上游根字段预期单对象，本项目仍返回列表，不计入原断言通过数。
 
 三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
@@ -59,7 +59,7 @@
 
 ## J04 键聚合 {#j04}
 
-[JSON 专项](../../internal/graphjintest/json_test.go)覆盖八个场景，以独立类型列核对数字、缺键、含逗号标题的分页和聚合，另验非法排序零 SQL 与合并后数据库实际文档。
+[JSON 专项](../../tests/graphjin/json_test.go)覆盖八个场景，以独立类型列核对数字、缺键、含逗号标题的分页和聚合，另验非法排序零 SQL 与合并后数据库实际文档。
 
 三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)
 

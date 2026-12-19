@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 const env = process.env
 const port = 18750
 // 两个进程使用同一份构建产物，避免测试途中重新编译。
-const binary = (env.CMS_TEST_BINARY = `../../out/cms-e2e-${port}`)
+const binary = (env.CMS_TEST_BINARY = `../../tests/.cache/cms-e2e-${port}`)
 env.CMS_SMTP_PORT = String(port + 1)
 env.CMS_IMPORT_ORIGINS = 'http://127.0.0.1:' + (port + 2)
 const origin = 'http://127.0.0.1:' + port
@@ -25,7 +25,7 @@ for (const key of [
 ])
   env[key] ??= randomUUID()
 export default defineConfig({
-  testDir: 'tests',
+  testDir: 'cms',
   workers: 1,
   reporter: 'list',
   use: {

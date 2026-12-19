@@ -2,6 +2,14 @@
 
 上游语法兼容性使用独立的三库用例矩阵。[GraphJin 官方用例对照](graphjin-compatibility.md) · [AdventureWorks 的 22 个查询及开发清单](adventureworks.md)
 
+## 示例与测试目录迁移 {#test-layout}
+
+2026-12-19，逐项核对 170 个原文件的归属。用迁移后的源码单独导出干净目录，先运行[标准客户端](../scripts/test-client.sh)，再按锁文件离线安装 CMS 前端。构建、类型检查及 3 个搜索单元测试通过。引擎、扩展和 CMS 宿主的生产依赖均未引入测试包，仓库根目录无需 `node_modules` 或 `out`。
+
+- [GraphJin 项目契约](graphjin-compatibility.md)三库分别通过 202、162、162 条。迁移前后的 `project.tsv` 完全一致，新增 0、回退 0。
+- 标准客户端的三库专项通过。Playwright 可发现 209 个用例。本次在 SQLite、PostgreSQL 和 MySQL 各执行 9 个受影响的浏览器用例，覆盖登录、内容管理、翻译和双进程上传等，合计 27/27。未重跑全量浏览器矩阵。
+- 根模块、CMS 宿主、GraphJin 测试模块及改动的扩展通过 Go 测试、竞态检查、静态检查和构建。复现步骤见[测试说明](../tests/README.md)。
+
 ## 共享版本与缓存
 
 [迁移专项](../extensions/trigger/migration_test.go)检查三库增量安装、修复、重复调用、并发安装、错误作用域、批量版本读取和仅中间表变化，另在 PostgreSQL 检查跨模式同名表。运行 `sh scripts/test.sh` 会使用临时数据库执行这些测试。只运行 `go test ./...` 不包含独立的扩展模块。

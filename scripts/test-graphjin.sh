@@ -2,8 +2,8 @@
 # 固定上游版本，在一次性容器和数据库副本中运行三库兼容性对照。
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-module="$root/internal/graphjintest"
-report=${GRAPHJIN_REPORT:-"$root/out/graphjin"}
+module="$root/tests/graphjin"
+report=${GRAPHJIN_REPORT:-"$root/tests/.cache/graphjin"}
 mkdir -p "$report"
 export GRAPHJIN_REPORT=$(cd "$report" && pwd)
 work=$(mktemp -d)

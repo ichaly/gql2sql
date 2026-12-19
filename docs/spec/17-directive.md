@@ -17,7 +17,7 @@ query Visible($show: Boolean!) { products { id price @include(if: $show) name @s
 - 执行检查　投影只含需要的列。变量缺失、传字符串或数字均在执行 SQL 前拒绝。跳过整个根字段时也不访问数据库。片段中被省略的列不进入 SQL 投影。
 - 原文与断言　[Example_queryWithSkipAndIncludeDirective1](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1319) · [Example_queryWithSkipAndIncludeDirective2](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1347) · [Example_queryWithSkipAndIncludeDirective3](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1376) · [Example_queryWithSkipAndIncludeDirective4](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1414) · [Example_queryWithSkipAndIncludeIfArg](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1291)
 
-[上游四份条件文档](../../internal/graphjintest/replay_test.go)在 `TestReplay/native_reads/directives` 各核对正反两种条件。角色由对照宿主指定，布尔变量由请求提供。分别覆盖根、字段、所有字段被省略后保留空对象的列表。SQLite、PostgreSQL 和 MySQL 共 24 次执行，每次一条数据 SQL，商品编号、名称和账号编号与独立 SQL 一致。上游断言要求被跳过的键为 null，标准指令省略键，因此严格对照仍失败。
+[上游四份条件文档](../../tests/graphjin/replay_test.go)在 `TestReplay/native_reads/directives` 各核对正反两种条件。角色由对照宿主指定，布尔变量由请求提供。分别覆盖根、字段、所有字段被省略后保留空对象的列表。SQLite、PostgreSQL 和 MySQL 共 24 次执行，每次一条数据 SQL，商品编号、名称和账号编号与独立 SQL 一致。上游断言要求被跳过的键为 null，标准指令省略键，因此严格对照仍失败。
 
 ### 逐行条件投影
 
@@ -44,13 +44,13 @@ query Visible($show: Boolean!) { products { id price @include(if: $show) name @s
 
 ### 账号停用与动态授权
 
-[checkAccountBlock](../../internal/graphjintest/replay_test.go)在 GraphJin 的三库种子上对照 `Example_queryBlockWithRoles` 和 `Example_queryBlockWithGraphQLRoles`。测试宿主只从可信上下文取账号，用单独的内部 GraphQL 查询读取 disabled。独立 SQL 核对同一事务的判断结果。账号 50 已停用，9999 不存在，两者均拒绝。账号 1 可读，在事务内停用后重用相同查询立即拒绝。每次只查一次身份，拒绝时不再查询用户列表。请求额外传入的 role 和 user_id 不能改变身份。
+[checkAccountBlock](../../tests/graphjin/replay_test.go)在 GraphJin 的三库种子上对照 `Example_queryBlockWithRoles` 和 `Example_queryBlockWithGraphQLRoles`。测试宿主只从可信上下文取账号，用单独的内部 GraphQL 查询读取 disabled。独立 SQL 核对同一事务的判断结果。账号 50 已停用，9999 不存在，两者均拒绝。账号 1 可读，在事务内停用后重用相同查询立即拒绝。每次只查一次身份，拒绝时不再查询用户列表。请求额外传入的 role 和 user_id 不能改变身份。
 
 这里验证的是策略回调与引擎组合的行为。上游要求返回 `{"users":null}`，本项目拒绝访问时返回 GraphQL 错误，不把这两条记为原断言通过。内部查询使用独立的测试引擎，生产宿主须自行授权身份数据读取，不能将该入口暴露给客户端。
 
 ### 对照中的角色与空值
 
-[对照工具](../../internal/graphjintest/candidate_test.go)只在取得请求上下文后判断固定样例中的 `anon` 与 `user`。请求携带的 `role` 变量不能切换身份。无上下文的静态扫描不会推断角色。
+[对照工具](../../tests/graphjin/candidate_test.go)只在取得请求上下文后判断固定样例中的 `anon` 与 `user`。请求携带的 `role` 变量不能切换身份。无上下文的静态扫描不会推断角色。
 
 - 显式重放时，`@add` 和 `@remove` 按宿主判断结果转为标准 `@include` 和 `@skip`。即使一个对象的全部字段都被省略，仍保留空对象和列表长度。
 - 四个 `Example_queryWithSkipAndIncludeDirective` 用例要求保留键并输出 null。标准指令直接省略键。对照保留原断言，不补写响应键。

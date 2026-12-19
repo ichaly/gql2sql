@@ -2,7 +2,7 @@
 
 在 PostgreSQL 15、五个业务 schema 和 121,317 行销售明细上，**上游原文通过 1/22，显式写法通过 22/22**。每个通过的操作都执行原来的 Go 断言，并由计数 Runner 验证只发出一条业务数据 SQL。建 schema、自省和上游用于核对结果的 SQL 单独执行。
 
-22 个可直接复制的命名操作已随仓保存，四个有变量的操作在下文附有示例值。[查看完整 GraphQL 查询文件](../internal/graphjintest/testdata/adventureworks/queries.graphql)
+22 个可直接复制的命名操作已随仓保存，四个有变量的操作在下文附有示例值。[查看完整 GraphQL 查询文件](../tests/graphjin/testdata/adventureworks/queries.graphql)
 
 固定版本为 GraphJin v3.28.38。测试文件里有 24 个 `TestAdventureWorks*` 函数，其中 2 个检查建库与发现，另外 22 个执行业务查询。上游 Markdown 还列出了按地区统计热销商品的 `TopProductsByTerritory`，此版本的 Go 测试文件中没有该函数。[上游 Go 测试](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/adventureworks_test.go) · [上游清单](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests-large/ADVENTUREWORKS_TESTS.md)
 
@@ -39,7 +39,7 @@
 
 使用 Go 1.27.4 或更高兼容版本、C 编译器、Docker、Git、curl 和 Python 3.10+。在仓库根目录执行下列命令。首次运行会下载固定版本的源码和经过 SHA-256 校验的数据备份，建临时 PostgreSQL，恢复原版约束，并在退出时清理数据库。
 
-数据备份缓存在 `out/fixtures/`，文件名包含固定摘要。每次使用前重新校验 SHA-256，缺失或损坏时重新下载。多个测试进程只会发布校验通过的完整文件。全量显式查询通过后还会逐字节核对仓库中的查询文件，存在差异时检查 `adventureworks.graphql` 并同步更新样例。
+数据备份缓存在 `tests/.cache/fixtures/`，文件名包含固定摘要。每次使用前重新校验 SHA-256，缺失或损坏时重新下载。多个测试进程只会发布校验通过的完整文件。全量显式查询通过后还会逐字节核对仓库中的查询文件，存在差异时检查 `adventureworks.graphql` 并同步更新样例。
 
 ```sh
 git pull --ff-only
@@ -52,7 +52,7 @@ git pull --ff-only
 ./scripts/test-graphjin.sh --adventureworks --case CompositeFKJoin --require-all
 ```
 
-默认产物在 `out/graphjin/`。单例运行写在 `out/graphjin/cases/<用例名>/`，可以与全量报告并存。
+默认产物在 `tests/.cache/graphjin/`。单例运行写在 `tests/.cache/graphjin/cases/<用例名>/`，可以与全量报告并存。
 
 | 产物 | 如何使用 |
 | --- | --- |
@@ -83,7 +83,7 @@ git pull --ff-only
 - `person.businessentityid → salesperson.businessentityid`。销售员上的反向 `person` 字段返回人员列表，与原例的 JSON 形状一致。
 - `businessentityaddress.businessentityid → person.businessentityid`。自然人上的反向字段返回其地址关联，再沿物理外键读取地址。
 
-关系名、列表或对象类型、筛选和排序输入均可通过自省查看。样例使用只读连接与测试策略。上游发布了建表脚本，数据取自固定提交的公开备份，恢复完成后重建上游约束。[宿主配置](../internal/graphjintest/candidate_test.go) · [数据恢复脚本](../internal/graphjintest/adventureworks.py) · [公开备份](https://github.com/timchapman/postgresql-adventureworks/blob/c7569d92771d1f33c764938f50207bb14e3c30ed/AdventureWorksPG.gz)
+关系名、列表或对象类型、筛选和排序输入均可通过自省查看。样例使用只读连接与测试策略。上游发布了建表脚本，数据取自固定提交的公开备份，恢复完成后重建上游约束。[宿主配置](../tests/graphjin/candidate_test.go) · [数据恢复脚本](../tests/graphjin/adventureworks.py) · [公开备份](https://github.com/timchapman/postgresql-adventureworks/blob/c7569d92771d1f33c764938f50207bb14e3c30ed/AdventureWorksPG.gz)
 
 ## 其他测试
 

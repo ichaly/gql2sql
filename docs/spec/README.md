@@ -26,9 +26,11 @@
 
 ## 当前交接
 
+2026-12-19，CMS 前端迁至 `examples/cms/ui/`。标准 GraphQL 客户端及测试脚本位于 `tests/client/`，浏览器矩阵位于 `tests/cms/`，GraphJin 独立模块在 `tests/graphjin/`。浏览器和客户端共用测试目录的锁文件。生产依赖与运行步骤见[测试说明](../../tests/README.md)。迁移前后 526 条项目契约结果逐条一致，CMS 三库浏览器专项 27/27。详见[目录迁移验证](../verification.md#test-layout)。
+
 2026-12-19，[触发器扩展](../change.md)独立维护版本。`__gql2sql_revisions` 与 `__gql2sql_config` 共用内部前缀。宿主显式调用 `trigger.Migrate`，`trigger.Open` 只核验和读版本。[查询缓存](../cache.md)默认关闭。主键点查直读。多表一次取齐所有版本，没有配置版本源时允许普通数据显式设置 `CacheTTL`，版本源出错直接查库。
 
-GraphJin 三库项目契约 526/526，新增 0、回退 0。三库触发器迁移、关联失效和控制台目录验证通过。CMS 语言与翻译三库浏览器专项 9/9。旧版每表独立时钟切换前须按迁移说明核对写入来源。[SQLite 批写实测](24-revisions.md#measurements)超出 5% 目标，已确认接受本次写入开销，保留性能待办。下批按用户要求将 CMS 前端与共享测试工具归入各自的示例和测试目录。
+GraphJin 三库项目契约 526/526，新增 0、回退 0。三库触发器迁移、关联失效和控制台目录验证通过。CMS 语言与翻译三库浏览器专项 9/9。旧版每表独立时钟切换前须按迁移说明核对写入来源。[SQLite 批写实测](24-revisions.md#measurements)超出 5% 目标，已确认接受本次写入开销，保留性能待办。
 
 2026-12-18，[控制台与网关精简](22-compatibility.md#console-gateway-slim)。两个扩展的 Go 生产代码合计从 3,120 行降至 3,088 行。控制台合并目录查询和宿主约束处理。网关统一用 `gateway.Compose` 接入，原 URL 列表调用者见[接入说明](../gateway.md)。核心、方言和 CMS 未改动。
 
@@ -250,7 +252,7 @@ for (const [, id, path, anchor, name, url] of read('../graphjin-cases.md').match
   assert(entry.section.includes('[' + name + '](' + url + ')') && !seen.has(name), name)
   seen.add(name)
 }
-const baseline = read('../../internal/graphjintest/baseline.tsv').split('\n').map(row => row.split('\t'))
+const baseline = read('../../tests/graphjin/baseline.tsv').split('\n').map(row => row.split('\t'))
 assert.deepEqual(seen, new Set(baseline.filter(row => row[2] === 'sql').map(row => row[1])))
 console.log(cases.size, seen.size)
 JS

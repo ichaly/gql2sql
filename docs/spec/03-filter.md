@@ -16,7 +16,7 @@
 
 [三库对照](../../column_compare_test.go)将同表比较与关联比较放入布尔条件，按独立 SQL 检查结果。关联目标缺失、不可见或字段为空时，`not` 保留 SQL 的未知值。续页时更改关联授权拒绝旧令牌。订阅在关联底价变化后重算，条件更新只改三条可见记录。无效字段、类型不匹配、多值路径、访问被拒以及目标缺少必要的分区约束时均不发数据 SQL。
 
-[上游重放](../../internal/graphjintest/compiler_test.go)使用独立小表保留上游编译器用例的 `user_id` 名称。加上[跨方言的两份文档](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/colref_dialects_test.go)，六个成功请求的完整结果分别与普通列比较和相关子查询核对。三个负例核对拒绝与零条数据 SQL。详见[成本与验证](22-compatibility.md#列间比较)。
+[上游重放](../../tests/graphjin/compiler_test.go)使用独立小表保留上游编译器用例的 `user_id` 名称。加上[跨方言的两份文档](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/colref_dialects_test.go)，六个成功请求的完整结果分别与普通列比较和相关子查询核对。三个负例核对拒绝与零条数据 SQL。详见[成本与验证](22-compatibility.md#列间比较)。
 
 [列表变量四份文档](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/in_variable_dialects_test.go)在同一批三库样本中验证文本列与数字列的 `in` 和 `notIn`。使用带加号的邮箱、普通文本、空值及数字主键，按独立 SQL 的主键列表逐项核对。测试层按自省映射上游 `nin`，公开接口只保留 `notIn`。
 
@@ -37,15 +37,15 @@
 
 [筛选编辑器](../cms.md#筛选与排序)的闭区间组合已有的 `gte` 和 `lte`，日期保持字符串，数值沿用该字段的输入转换。空文本判断由 `or`、`eq` 与 `isNull` 组合。两项只作为界面选项，GraphQL 不引入第二套范围或空值参数。
 
-[上游多运算符编译器用例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/multi_operator_filter_test.go#L7-L26)包含七组紧凑条件与显式 `and`。三库[回放](../../internal/graphjintest/compiler_test.go)在独立事务中设置 9、10、15、20、21 等价格，对照字面量、数值变量、计数、开区间与 `or`、关联范围、关联多列及其析取。每份文档执行一条数据 SQL。用户 1 的两件商品分别满足价格和编号条件，没有单件同时命中。用户 5 的两件商品分别超出上界和下界，均不能命中闭区间。
+[上游多运算符编译器用例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/multi_operator_filter_test.go#L7-L26)包含七组紧凑条件与显式 `and`。三库[回放](../../tests/graphjin/compiler_test.go)在独立事务中设置 9、10、15、20、21 等价格，对照字面量、数值变量、计数、开区间与 `or`、关联范围、关联多列及其析取。每份文档执行一条数据 SQL。用户 1 的两件商品分别满足价格和编号条件，没有单件同时命中。用户 5 的两件商品分别超出上界和下界，均不能命中闭区间。
 
 原编译器变量声明为 String。显式回放为上下界提供数字 10、20，按自省改为 Float 或 DatabaseNumber，保留非空限制。只在目标是这两种数值类型、实际提供数字且无默认值时转换。生产引擎继续按公开类型校验，原始文档统计保持独立。
 
 [上游关联更新范围与逐条件检查](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/multi_operator_filter_test.go#L11-L68)使用同一套显式转换。先把 1、2、4、5 号商品归给用户 90，保留原有的 90 号商品。提交闭区间 2 到 4 并更新姓名。只有 2、4 的商品名称改变，3 仍属于其他用户。回读五项关联，独立 SQL 核对所有 100 件商品与父项姓名。另测受限价格、未知运算符和比较值内嵌聚合，均拒绝且不执行数据 SQL。
 
-在相同用户和商品范围上，[扩展用例](../../internal/graphjintest/compiler_test.go)加一层评论更新。评论条件为编号等于 1 或至少为 2，同时排除编号 4。上层只有商品 2 和 4 命中，最终只改评论 2。三库核对 100 条评论、100 件商品与用户姓名。这是额外的组合验证，不计入原始断言。
+在相同用户和商品范围上，[扩展用例](../../tests/graphjin/compiler_test.go)加一层评论更新。评论条件为编号等于 1 或至少为 2，同时排除编号 4。上层只有商品 2 和 4 命中，最终只改评论 2。三库核对 100 条评论、100 件商品与用户姓名。这是额外的组合验证，不计入原始断言。
 
-[日期窗口回放](../../internal/graphjintest/window_test.go)使用上游[四个边界与计数查询](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/date_window_test.go#L39-L42)和[账户最新时间查询](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/agent/eval/families_read_test.go#L181-L202)。后者经显式字段映射后取本租户的最大时间，再用本项目追加的两天付费账户过滤检查下界，并对照独立 SQL。
+[日期窗口回放](../../tests/graphjin/window_test.go)使用上游[四个边界与计数查询](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/date_window_test.go#L39-L42)和[账户最新时间查询](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/agent/eval/families_read_test.go#L181-L202)。后者经显式字段映射后取本租户的最大时间，再用本项目追加的两天付费账户过滤检查下界，并对照独立 SQL。
 
 ## F02 重复键改为布尔列表 {#f02}
 

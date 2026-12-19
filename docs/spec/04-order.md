@@ -25,11 +25,11 @@ query Sort($by: [ProductsOrderBy!]!) { products(orderBy: $by) { id } }
 
 上游用 `Table.OrderBy` 登记命名排序。显式重放把配置中的列和方向展开成列表变量，经自省字段匹配和标准 GraphQL 校验后进入引擎。未知名称和非法方向拒绝执行。生产引擎只接收类型化的 `orderBy`。[CMS 视图](../cms.md#筛选与排序)保存有序字段列表，恢复时核对当前集合的字段及排序方向。
 
-`Example_queryWithDynamicOrderBy` 两次均未给 `before: $cursor` 传值，只读首屏。测试模块从末行取引擎生成的真实令牌，交给原断言检查。同一文档另传回首行游标，验证 before 排除边界行，见[双向分页](05-pagination.md#p04)。另见[转换边界测试](../../internal/graphjintest/replay_test.go)。
+`Example_queryWithDynamicOrderBy` 两次均未给 `before: $cursor` 传值，只读首屏。测试模块从末行取引擎生成的真实令牌，交给原断言检查。同一文档另传回首行游标，验证 before 排除边界行，见[双向分页](05-pagination.md#p04)。另见[转换边界测试](../../tests/graphjin/replay_test.go)。
 
 ### 登记排序与权限
 
-[三库对照](../../internal/graphjintest/column_policy_test.go)读取自省返回的 orderBy 类型并登记具名查询。按名称执行四次，按商品名排序成功、按不可读价格排序被策略拒绝、按未公开描述排序被输入校验拒绝，最后按商品名仍成功。两次拒绝都应无数据且不发 SQL。登记允许使用指定文档，行列权限仍逐请求检查。
+[三库对照](../../tests/graphjin/column_policy_test.go)读取自省返回的 orderBy 类型并登记具名查询。按名称执行四次，按商品名排序成功、按不可读价格排序被策略拒绝、按未公开描述排序被输入校验拒绝，最后按商品名仍成功。两次拒绝都应无数据且不发 SQL。登记允许使用指定文档，行列权限仍逐请求检查。
 
 ### 按输入列表排序
 

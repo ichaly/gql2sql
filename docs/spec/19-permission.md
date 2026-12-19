@@ -6,7 +6,7 @@
 
 ## 角色查询与身份有效性
 
-对照 [role_query_graphql_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/role_query_graphql_test.go)。[三库专项](../../internal/graphjintest/role_lookup_test.go)用 Authenticate 在当前 Runner 上执行宿主私有 GraphQL 文档，业务 schema 仅发布 id 和 email。角色列和匹配规则留在宿主。固定来源的七处文档中六处用于正反例，第 108 行关联字符串规则的初始化错误，项目没有同样的配置语言，不计为已执行。
+对照 [role_query_graphql_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/role_query_graphql_test.go)。[三库专项](../../tests/graphjin/role_lookup_test.go)用 Authenticate 在当前 Runner 上执行宿主私有 GraphQL 文档，业务 schema 仅发布 id 和 email。角色列和匹配规则留在宿主。固定来源的七处文档中六处用于正反例，第 108 行关联字符串规则的初始化错误，项目没有同样的配置语言，不计为已执行。
 
 | 原预期 | 项目预期及理由 |
 |---|---|
@@ -25,7 +25,7 @@
 
 宿主可以在同一事务[批量检查读取范围](../transactions.md#批量检查读取范围)，按实际接收人的字段和行权限筛选可见主键。
 
-[字段覆盖检查](../policy.md)按本次访问把物理列映射到公开名。宿主在同一行范围内合并字段，多个范围分别验权。[三库对照](../../internal/graphjintest/qcode_access_test.go)使用 [GraphJin 的三个过滤片段](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/role_union_internal_test.go#L14-L16)。价格大于 10、名称等于 x、指定用户各自构成行条件。独立 SQL 按编号检查组合后的 4、5、4、6 行及全部名称，重叠记录不能重复出现。财务单角色可读取价格和总额，合并后缺少对应列授权时，投影、筛选、排序和求和都返回 access denied 且零 SQL。不同范围分别只允许编号、名称时不能跨行合并。空分支列表只返回空列表。
+[字段覆盖检查](../policy.md)按本次访问把物理列映射到公开名。宿主在同一行范围内合并字段，多个范围分别验权。[三库对照](../../tests/graphjin/qcode_access_test.go)使用 [GraphJin 的三个过滤片段](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/role_union_internal_test.go#L14-L16)。价格大于 10、名称等于 x、指定用户各自构成行条件。独立 SQL 按编号检查组合后的 4、5、4、6 行及全部名称，重叠记录不能重复出现。财务单角色可读取价格和总额，合并后缺少对应列授权时，投影、筛选、排序和求和都返回 access denied 且零 SQL。不同范围分别只允许编号、名称时不能跨行合并。空分支列表只返回空列表。
 
 上游相同过滤器可以合并列。项目先由宿主确定哪些授权在同一行适用，再做字段检查，保持已有 ReadRanges 各规则独立限制列的契约。CMS 的主键、分类和作者规则留在[示例宿主](../../examples/cms/policies.go)。三库策略、角色层级与限制专项竞态通过，另有每库六项 Chromium 专项。上游角色缓存、写入、函数开关和限额不由这三条片段证明。
 
@@ -33,7 +33,7 @@ Apple M1 Max 上四列、四组映射，三轮 300 ms 的中位数，原内联�
 
 [角色合并对照](22-compatibility.md#分页变量、复合路径与角色合并)使用 [ReadComparison](../policy.md#只读比较) 合并金额阈值和文本前缀。宿主仍需核对每个参与角色允许读取的列。
 
-[GraphJin 合成表](../../internal/graphjintest/replay_test.go)的 `current_user` 在三库以 `me` 公开当前账号，隐藏用户原表与敏感列。四个账号并行查询，调用者变量不能改变身份。`transfer` 同时订阅两个账号的商品列表，在库中改绑一件商品。分别查询每个账号名下该商品的数量，对照两个订阅的首帧和改绑后的新帧。该独立测试保留列表契约，未将上游 `@object` 计作通过。
+[GraphJin 合成表](../../tests/graphjin/replay_test.go)的 `current_user` 在三库以 `me` 公开当前账号，隐藏用户原表与敏感列。四个账号并行查询，调用者变量不能改变身份。`transfer` 同时订阅两个账号的商品列表，在库中改绑一件商品。分别查询每个账号名下该商品的数量，对照两个订阅的首帧和改绑后的新帧。该独立测试保留列表契约，未将上游 `@object` 计作通过。
 
 三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
@@ -46,7 +46,7 @@ Apple M1 Max 上四列、四组映射，三轮 300 ms 的中位数，原内联�
 - 执行检查　身份从上下文获取。由宿主给出最终授权，核对上游多角色合并、分组和优先级差异。
 - 原文与断言　[Example_queryBlockWithGraphQLRoles](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L2179) · [Example_queryBlockWithRoles](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L2139) · [Example_queryWithUser](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L163) · [Example_queryUnionRolesFirstModeUnchanged](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/role_union_test.go#L71) · [Example_queryUnionRolesMergesRules](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/role_union_test.go#L36) · [Example_queryUnionRolesWithGraphQLRolesQuery](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/role_union_test.go#L142) · [Example_queryUnionRolesWithSQLRolesQuery](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/role_union_test.go#L178) · [Example_queryWithGroupsFilter](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/role_union_test.go#L95)
 
-[上游角色并集对照](../../internal/graphjintest/replay_test.go)配置财务、销售、支持三个角色。财务可见 1、2，销售可见 99，支持也可见 2。GraphJin、独立 SQL 和引擎的 `MatchAny` 返回同样三个编号。加入 `id > 1` 后，按游标逐页得到 2 和 99，两页的总行数和非空编号数均为 2。每页列表与计数合用一条 SQL。上游与引擎都拒绝读取价格。引擎还核对价格筛选、排序及非空计数在执行 SQL 前返回 `access denied`。此处验证宿主传入的最终行与列权限，角色配置解析仍由宿主决定。
+[上游角色并集对照](../../tests/graphjin/replay_test.go)配置财务、销售、支持三个角色。财务可见 1、2，销售可见 99，支持也可见 2。GraphJin、独立 SQL 和引擎的 `MatchAny` 返回同样三个编号。加入 `id > 1` 后，按游标逐页得到 2 和 99，两页的总行数和非空编号数均为 2。每页列表与计数合用一条 SQL。上游与引擎都拒绝读取价格。引擎还核对价格筛选、排序及非空计数在执行 SQL 前返回 `access denied`。此处验证宿主传入的最终行与列权限，角色配置解析仍由宿主决定。
 
 [示例访问策略](../cms.md#访问策略)在一次认证查询内合并个人和角色链上的启用策略。先按租户和策略编号去重，再分别读取授权与角色限制，避免两组规则相乘。引擎只使用宿主计算的最终授权。[TestPolicies](../../examples/cms/accounts_test.go)核对无角色个人授权、跨租户拒绝、重复来源、撤销后订阅关闭和分享可见性。字段规则见[按操作授权字段](#按操作授权字段)，任意行条件与字段权限的组合仍需核对。
 
@@ -58,13 +58,13 @@ Apple M1 Max 上四列、四组映射，三轮 300 ms 的中位数，原内联�
 
 [关联条件与窗口权限](22-compatibility.md#关联条件与窗口权限)验证子表的行范围先于父表分组和累计生效。仅在关联筛选中引用的价格列同样需要授权。
 
-[编译器授权对照](../../internal/graphjintest/column_policy_test.go)从固定上游语料选取 16 份文档。即使响应只包含别名或编号，分区、排序、分组、公式和聚合使用的物理列也要经过授权。按关联姓名排序时分别检查本表外键和关联表姓名。允许外键后仍禁止按未授权的邮箱排序。拒绝时验证策略实际收到的列、统一错误、无数据和零 SQL。允许时对照独立 SQL 的逐行结果及顺序。
+[编译器授权对照](../../tests/graphjin/column_policy_test.go)从固定上游语料选取 16 份文档。即使响应只包含别名或编号，分区、排序、分组、公式和聚合使用的物理列也要经过授权。按关联姓名排序时分别检查本表外键和关联表姓名。允许外键后仍禁止按未授权的邮箱排序。拒绝时验证策略实际收到的列、统一错误、无数据和零 SQL。允许时对照独立 SQL 的逐行结果及顺序。
 
 ### 禁用账号
 
-[测试宿主](../../internal/graphjintest/roles_test.go)只接受两份已核对的禁用账号规则，包含指定的身份查询、匹配条件和单表禁止读取。SQL 和 GraphQL 配置都取可信上下文中的账号编号，归一到仅允许读取该编号状态的内部 GraphQL 文档。外部接口只暴露编号、全名和邮箱。无需为每个根字段再次查询身份。变更条件、表名或附加角色的配置不按这两份规则执行。
+[测试宿主](../../tests/graphjin/roles_test.go)只接受两份已核对的禁用账号规则，包含指定的身份查询、匹配条件和单表禁止读取。SQL 和 GraphQL 配置都取可信上下文中的账号编号，归一到仅允许读取该编号状态的内部 GraphQL 文档。外部接口只暴露编号、全名和邮箱。无需为每个根字段再次查询身份。变更条件、表名或附加角色的配置不按这两份规则执行。
 
-[TestReplay/account_block](../../internal/graphjintest/replay_test.go) 在三库使用同一事务与独立 SQL 对照。启用账号同时读取两个别名，账号和业务各一条 SQL。禁用或不存在的账号只查一次身份，匿名请求无业务查询。伪造同名变量和继承旧授权均无效。事务内停用立即拒绝，回滚后可以建立订阅，随后提交停用，下一轮返回 `access denied` 并关闭通道。上游原断言要求 `{"users":null}`，拒绝行为单独记录。CMS 使用自身的会话过期规则，参见[账号与权限](21-cms.md)。
+[TestReplay/account_block](../../tests/graphjin/replay_test.go) 在三库使用同一事务与独立 SQL 对照。启用账号同时读取两个别名，账号和业务各一条 SQL。禁用或不存在的账号只查一次身份，匿名请求无业务查询。伪造同名变量和继承旧授权均无效。事务内停用立即拒绝，回滚后可以建立订阅，随后提交停用，下一轮返回 `access denied` 并关闭通道。上游原断言要求 `{"users":null}`，拒绝行为单独记录。CMS 使用自身的会话过期规则，参见[账号与权限](21-cms.md)。
 
 [校验规则](../cms.md#写入校验)与授权独立。示例宿主在加载有效策略的同一条 SQL 中取回规则，按集合和操作分组。即使另一条策略允许修改，账号仍需满足全部有效校验。引擎在写入回调中传递请求上下文，策略表、合并方式和字段映射均归示例宿主。
 
@@ -83,7 +83,7 @@ Apple M1 Max 上四列、四组映射，三轮 300 ms 的中位数，原内联�
 - 执行检查　对每层附加权限，检查缓存按租户和授权范围隔离。
 - 原文与断言　[Example_queryWithRowRulesCarriedToRelatedTables](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/source_grants_test.go#L84) · [Example_queryWithSourceAccessGrants](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/source_grants_test.go#L11)
 
-[测试适配器](../../internal/graphjintest/roles_test.go)将默认单库的多角色同表授权映射到 H01 的范围规则。已认证单角色还可对不同表配置编号范围、屏蔽表或停止继承。未映射任意过滤表达式及跨库传播。
+[测试适配器](../../tests/graphjin/roles_test.go)将默认单库的多角色同表授权映射到 H01 的范围规则。已认证单角色还可对不同表配置编号范围、屏蔽表或停止继承。未映射任意过滤表达式及跨库传播。
 
 [关联行权限](../policy.md#继承关联表的行权限)由宿主逐表启用。[三库回归](../../policy_set_test.go)对照独立 JOIN 和 EXISTS，检查父表授权自动限制子表计数与求和、多路径、空外键、四层传播、游标与订阅。附件通过回复、备注、工单继承团队和区域限制。列表、统计、按主键查询在上级拒绝时均不执行数据 SQL。另测第 16 条边的授权仍生效，第 17 条边及并行外键合计超过 200 条时拒绝读取。CMS 在[仪表盘共享](../cms.md#仪表盘共享)中按读者身份启用面板权限继承。
 
@@ -180,7 +180,7 @@ query Allowed { products { id } }
 
 ### 上游分析分区对照
 
-[三库回放](../../internal/graphjintest/replay_test.go) 用固定上游的五份文档检查显式列、自动推断、免分区表及授权豁免。上游只计 PostgreSQL，本项目另外在 SQLite 和 MySQL 种子库执行相同请求。缺少范围时检查错误包含资源名、公开字段名和物理列名，未授权的 `unrestricted` 也在发 SQL 前拒绝。自省仅在推断模式提供该参数。显式上界 2100-01-01 不会另加最近 30 天限制。三种成功读取均用独立 SQL 逐条核对 100 个编号和顺序，每次一条数据 SQL。
+[三库回放](../../tests/graphjin/replay_test.go) 用固定上游的五份文档检查显式列、自动推断、免分区表及授权豁免。上游只计 PostgreSQL，本项目另外在 SQLite 和 MySQL 种子库执行相同请求。缺少范围时检查错误包含资源名、公开字段名和物理列名，未授权的 `unrestricted` 也在发 SQL 前拒绝。自省仅在推断模式提供该参数。显式上界 2100-01-01 不会另加最近 30 天限制。三种成功读取均用独立 SQL 逐条核对 100 个编号和顺序，每次一条数据 SQL。
 
 ### 实例与附加策略
 

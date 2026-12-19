@@ -210,11 +210,11 @@
 
 | 来源与位置数 | 上游预期 | 项目契约和证据 |
 | --- | --- | --- |
-| psql/insert 13、update 10、null_literal_dialects 2 | 编译字面量、变量、空值、关联写入和条件更新 | [TestCompilerProductWrites](../../internal/graphjintest/psql_write_test.go) 按自省声明输入，单引用只接收一个连接键，拒绝数组。对照用户、商品、评论及采购关联的实际值，区分置空与未写入 |
+| psql/insert 13、update 10、null_literal_dialects 2 | 编译字面量、变量、空值、关联写入和条件更新 | [TestCompilerProductWrites](../../tests/graphjin/psql_write_test.go) 按自省声明输入，单引用只接收一个连接键，拒绝数组。对照用户、商品、评论及采购关联的实际值，区分置空与未写入 |
 | psql/linear 4、mutate 4、qcode/mutate_strict 7 | 按方言选择写入步骤、编译合并和删除，限制未知字段 | 同一入口核对主键回读、删除前值、显式主键 upsert 和带 where 的拒绝。变量及嵌套未知字段按输入类型校验。linear 287 用 MySQL 验证通用语义，266 属于其他数据库范围 |
-| qcode/hasura_mutation 15 | 解析前缀突变、返回包装和原生写法，拒绝不支持的组合 | [TestCompilerWrites](../../internal/graphjintest/mutation_contract_test.go) 将 25、72、92、107 与原生 122 对照。公开表根统一返回列表，包装语法未发布。138–166、176、182 检查拒绝和数据库状态，动态构造的 53 另测，不重复计数 |
-| psql/bulk_update_dialects 2、qcode/bulk_update 5 | 按主键连接批量更新输入，限制缺键和不一致字段 | [bulk_updates、bulk_rejections](../../internal/graphjintest/compiler_test.go) 核对有无过滤条件、错误和零执行。保留单字母违反种子约束的失败，另测首行合法而次行非法，两次均无数据且 100 行原值不变。合法写入核对三条语句、列表顺序及全部 100 行。75 的 MSSQL、Oracle、MongoDB 方言拒绝不适用于项目三库，61、64 的 Snowflake 另属 other-surface |
-| psql/conflict_get 2、qcode/conflict_get 15 | 推断冲突目标，按常量、变量、角色预设取已有记录 | [TestCompilerConflicts](../../internal/graphjintest/qcode_conflict_test.go) 使用 onConflict 枚举，仅允许 insert。复合主键只读，未发布对应突变。检查唯一键、预设、读权限和冲突后存量值。另由 conflict_winners、conflict_constraints 验证竞争和其他约束错误 |
+| qcode/hasura_mutation 15 | 解析前缀突变、返回包装和原生写法，拒绝不支持的组合 | [TestCompilerWrites](../../tests/graphjin/mutation_contract_test.go) 将 25、72、92、107 与原生 122 对照。公开表根统一返回列表，包装语法未发布。138–166、176、182 检查拒绝和数据库状态，动态构造的 53 另测，不重复计数 |
+| psql/bulk_update_dialects 2、qcode/bulk_update 5 | 按主键连接批量更新输入，限制缺键和不一致字段 | [bulk_updates、bulk_rejections](../../tests/graphjin/compiler_test.go) 核对有无过滤条件、错误和零执行。保留单字母违反种子约束的失败，另测首行合法而次行非法，两次均无数据且 100 行原值不变。合法写入核对三条语句、列表顺序及全部 100 行。75 的 MSSQL、Oracle、MongoDB 方言拒绝不适用于项目三库，61、64 的 Snowflake 另属 other-surface |
+| psql/conflict_get 2、qcode/conflict_get 15 | 推断冲突目标，按常量、变量、角色预设取已有记录 | [TestCompilerConflicts](../../tests/graphjin/qcode_conflict_test.go) 使用 onConflict 枚举，仅允许 insert。复合主键只读，未发布对应突变。检查唯一键、预设、读权限和冲突后存量值。另由 conflict_winners、conflict_constraints 验证竞争和其他约束错误 |
 | cross_database_mutation 9 | 78、87、102、139、149、168、213、234、238 涉及跨库调度、失败及独占动作 | [TestServiceMutations](../../extensions/gateway/mutation_test.go) 按文档顺序提交各服务。首服务失败无数据，后续失败明确返回已提交的列表、failedService 和 completedServices。独占动作混用在写入前拒绝。核对两库的工单状态和备注数，未承诺分布式回滚 |
 
 同一引擎的多根突变另测事务原子性。嵌套写入已暂存子表和父表通知，第二根批改条件失配时只返回 edited 路径的错误，两个表还原且无提交通知。更正条件后两个通知各一次，重复冲突回读不再通知。独立 SQL 逐次检查邮箱、名称、父子键和总数。
@@ -225,11 +225,11 @@
 
 | 来源与位置数 | 上游预期 | 项目契约和验证 |
 | --- | --- | --- |
-| qcode/window 15、psql/window 4 | 指令解析、窗口帧、方言 SQL 和错误 | [windows](../../internal/graphjintest/window_test.go) 在 100 行重复排序键上对照手写窗口 SQL，前后翻页都核对第 4–6 行，单次读取一条 SQL。30、76、191 映射显式计算字段，271 用 TestWindowColumnNames 验证物理列。209、302–312、333–363 拒绝未发布的指令或字段。psql 13、39、70 核对运行值，120 的旧版或其他引擎版本诊断不在支持矩阵 |
+| qcode/window 15、psql/window 4 | 指令解析、窗口帧、方言 SQL 和错误 | [windows](../../tests/graphjin/window_test.go) 在 100 行重复排序键上对照手写窗口 SQL，前后翻页都核对第 4–6 行，单次读取一条 SQL。30、76、191 映射显式计算字段，271 用 TestWindowColumnNames 验证物理列。209、302–312、333–363 拒绝未发布的指令或字段。psql 13、39、70 核对运行值，120 的旧版或其他引擎版本诊断不在支持矩阵 |
 | date_window 5 | SQLite 多条件日期边界、变量和包装计数 | 同文件 date_windows 对照租户内闭区间 3 行、开区间 1 行。39–42 是四份请求，45 是循环调用 |
-| qcode/hasura_aggregate 16、psql/hasura_aggregate 7 | 包装、浅层和原生聚合等价，推断计数列，处理真实表重名 | [aggregate_forms](../../internal/graphjintest/compiler_test.go) 按表根列表核对别名、数量、金额与日期。81、99、110 验证错误，125、142 不以非空列替代主键，158 保留真实表，173–180 拒绝未发布的包装，另测去重、别名、最大值和订阅计数 |
-| qcode/column_agg 4、queryshape/aggregate 10 | 解析列参数及文本中的聚合，检查可用列 | 66 由 column_policy 拒绝越权，89、94、106 覆盖错误字段和禁用聚合。[TestAggregateSelections](../../internal/graphjintest/queryshape_test.go) 将表达式实际读取列传入 stats，按租户 SQL 对照，拒绝时不执行查询。字段别名与普通字符串不触发聚合，21 未发布的包装在授权前拒绝 |
-| qcode/geo 13、psql/geo 12 | 空间运算和距离单位的编译结果 | [点查询](../../internal/graphjintest/point_test.go) 7+6 个位置，显式经纬度、米制半径、英里换算、矩形与名称条件组合。[多边形](../../internal/graphjintest/polygon_test.go) 6+6 个位置，分别验证包含、相交、接触、重叠、被覆盖和覆盖。三库有序结果逐项对照独立 PostGIS 查询 |
+| qcode/hasura_aggregate 16、psql/hasura_aggregate 7 | 包装、浅层和原生聚合等价，推断计数列，处理真实表重名 | [aggregate_forms](../../tests/graphjin/compiler_test.go) 按表根列表核对别名、数量、金额与日期。81、99、110 验证错误，125、142 不以非空列替代主键，158 保留真实表，173–180 拒绝未发布的包装，另测去重、别名、最大值和订阅计数 |
+| qcode/column_agg 4、queryshape/aggregate 10 | 解析列参数及文本中的聚合，检查可用列 | 66 由 column_policy 拒绝越权，89、94、106 覆盖错误字段和禁用聚合。[TestAggregateSelections](../../tests/graphjin/queryshape_test.go) 将表达式实际读取列传入 stats，按租户 SQL 对照，拒绝时不执行查询。字段别名与普通字符串不触发聚合，21 未发布的包装在授权前拒绝 |
+| qcode/geo 13、psql/geo 12 | 空间运算和距离单位的编译结果 | [点查询](../../tests/graphjin/point_test.go) 7+6 个位置，显式经纬度、米制半径、英里换算、矩形与名称条件组合。[多边形](../../tests/graphjin/polygon_test.go) 6+6 个位置，分别验证包含、相交、接触、重叠、被覆盖和覆盖。三库有序结果逐项对照独立 PostGIS 查询 |
 
 ## 投影与模式发布 {#compiler-projection}
 
@@ -237,11 +237,11 @@
 
 | 来源与位置数 | 上游预期 | 项目契约和验证 |
 | --- | --- | --- |
-| psql/colref 7、colref_dialects 2、in_variable_dialects 4 | 列比较和文本、数字集合的 SQL 表达 | [column_references](../../internal/graphjintest/compiler_test.go) 根据列类型声明操作数，核对实际匹配行及不支持的列引用错误 |
+| psql/colref 7、colref_dialects 2、in_variable_dialects 4 | 列比较和文本、数字集合的 SQL 表达 | [column_references](../../tests/graphjin/compiler_test.go) 根据列类型声明操作数，核对实际匹配行及不支持的列引用错误 |
 | psql/psql 4、through_column 1、array_column 1 | 配置过滤片段、复合外键和数组关系 | 38、39、51 是 TestMain 的价格上下界和用户范围配置，非独立请求。范围与角色见 range_predicates、role_union。241 和 through_column 40 用 composite_offering、shipment_paths 核对完整联合键，每条关系仅一个公开字段。array_slugs 按文本键核对关联 |
 | psql/identifier_mapping 4、sqlite 2、warehouse_read 2 | 物理名称映射、SQLite 投影、仓库读取 | TestCompilerIdentifiers 按所属表解析，archive 模式仅 PostgreSQL。TestCompilerSQLiteProjection 只在 SQLite 核对空关联和隐藏列。TestCompilerWarehouseReads 在三库先过滤明细再核对独立汇总，不声明支持外部仓库方言 |
-| qcode/duplicate_selection 6、queryshape/root 3、statistical_aggregate 3、result_columns 3 | 拒绝重复表，识别根、统计选项和返回列 | documents 按标准合并兼容选择，冲突需别名。TestCompilerRootSelections、statistics 验证实际读写、统计结果与普通别名。[TestCompilerResultColumns](../../internal/graphjintest/result_columns_test.go) 只在声明 @columns 时返回列信息 |
-| null_literal 4、watcher 3、runtime_schema_snapshot 1 | 空值写入、表变化和目录快照 | [TestCompilerNullLiteral、TestCompilerSchemaPublication、TestCompilerCatalogReload](../../internal/graphjintest/dynamic_test.go) 逐次读取已提交值，41 为动态调用。按已发布修订切换，核对第二个工作区与实际物理 SQL，排除上游定时监听实现 |
+| qcode/duplicate_selection 6、queryshape/root 3、statistical_aggregate 3、result_columns 3 | 拒绝重复表，识别根、统计选项和返回列 | documents 按标准合并兼容选择，冲突需别名。TestCompilerRootSelections、statistics 验证实际读写、统计结果与普通别名。[TestCompilerResultColumns](../../tests/graphjin/result_columns_test.go) 只在声明 @columns 时返回列信息 |
+| null_literal 4、watcher 3、runtime_schema_snapshot 1 | 空值写入、表变化和目录快照 | [TestCompilerNullLiteral、TestCompilerSchemaPublication、TestCompilerCatalogReload](../../tests/graphjin/dynamic_test.go) 逐次读取已提交值，41 为动态调用。按已发布修订切换，核对第二个工作区与实际物理 SQL，排除上游定时监听实现 |
 
 ## 宿主和订阅 {#compiler-host}
 
@@ -249,11 +249,11 @@
 
 | 来源与位置数 | 上游预期 | 项目契约和验证 |
 | --- | --- | --- |
-| nanodb_search 9、nanodb_exec 8 | 内存数据库目录检索、范围与翻页 | [TestCompilerNano](../../internal/graphjintest/nano_test.go) 在三库验证全文检索、所有者范围、文本标识和分页，对照 SQL，排除 NanoDB 存储实现 |
-| federation 5、federation_dispatch 7 | 根据联邦操作分派请求 | [TestCompilerFederation](../../internal/graphjintest/federation_test.go) 核对实体、服务 SDL、协议调用次数、普通同名字段和禁用时的错误，名称子串不触发分派 |
-| qcode/remote_toplevel 7、managed_query_cursor 7、managed_query_aggregate 3 | 远程根字段、托管列表和计数 | [TestCompilerRemoteRoots、TestCompilerManagedCursor、TestCompilerManagedCounts](../../internal/graphjintest/remote_test.go) 由宿主声明远程操作，引擎对无序列表执行过滤、排序、游标定位及计数，另测订阅新增行 |
-| role_query_graphql 7、repro_sub 4、role_union 1 | 角色查询、组合模式与身份相关的订阅 | [TestCompilerRoleLookup](../../internal/graphjintest/role_lookup_test.go) 将角色查询留在私有 schema，按身份验证历史和新增行。role_union 38 是宿主配置验证，排除上游模式字符串。TestCompilerUnionRole 和 role_union 验证实际授权范围 |
-| system_subs 6、crypt 4 | 系统流游标、多个流与结果中的游标标记 | [TestCompilerSystemSubscriptions](../../internal/graphjintest/system_subs_test.go) 按身份隔离快照和续读，225 由托管列表订阅覆盖，282 按单根规则拆为独立订阅。TestCursorLiterals 验证普通文本原样返回，仅已声明的游标字段具有分页语义 |
+| nanodb_search 9、nanodb_exec 8 | 内存数据库目录检索、范围与翻页 | [TestCompilerNano](../../tests/graphjin/nano_test.go) 在三库验证全文检索、所有者范围、文本标识和分页，对照 SQL，排除 NanoDB 存储实现 |
+| federation 5、federation_dispatch 7 | 根据联邦操作分派请求 | [TestCompilerFederation](../../tests/graphjin/federation_test.go) 核对实体、服务 SDL、协议调用次数、普通同名字段和禁用时的错误，名称子串不触发分派 |
+| qcode/remote_toplevel 7、managed_query_cursor 7、managed_query_aggregate 3 | 远程根字段、托管列表和计数 | [TestCompilerRemoteRoots、TestCompilerManagedCursor、TestCompilerManagedCounts](../../tests/graphjin/remote_test.go) 由宿主声明远程操作，引擎对无序列表执行过滤、排序、游标定位及计数，另测订阅新增行 |
+| role_query_graphql 7、repro_sub 4、role_union 1 | 角色查询、组合模式与身份相关的订阅 | [TestCompilerRoleLookup](../../tests/graphjin/role_lookup_test.go) 将角色查询留在私有 schema，按身份验证历史和新增行。role_union 38 是宿主配置验证，排除上游模式字符串。TestCompilerUnionRole 和 role_union 验证实际授权范围 |
+| system_subs 6、crypt 4 | 系统流游标、多个流与结果中的游标标记 | [TestCompilerSystemSubscriptions](../../tests/graphjin/system_subs_test.go) 按身份隔离快照和续读，225 由托管列表订阅覆盖，282 按单根规则拆为独立订阅。TestCursorLiterals 验证普通文本原样返回，仅已声明的游标字段具有分页语义 |
 
 ## 集成来源与声明 {#integration-sources}
 
@@ -261,7 +261,7 @@
 
 | tests 下的来源 | 上游用途 | 项目证据或排除理由 |
 | --- | --- | --- |
-| analytics_mode_test.go 15 | runUsersQuery 共用查询 | OffReturns20、ExplicitFalseReturns20、CustomDefaultLimit、OnReturnsAll 四个调用者分别验 20、20、7、100 行，见 [partitions](../../internal/graphjintest/analytics_test.go) |
+| analytics_mode_test.go 15 | runUsersQuery 共用查询 | OffReturns20、ExplicitFalseReturns20、CustomDefaultLimit、OnReturnsAll 四个调用者分别验 20、20、7、100 行，见 [partitions](../../tests/graphjin/analytics_test.go) |
 | cache_invalidation_sources_test.go 165、250 | CombinedSources 常量及其执行函数 | 与 108 的写入共属 TestCombinedCacheInvalidationSources，由 TestServiceCombinedSources 验证失效，不重复计数 |
 | core_test.go 431、499 | benchGQL 及 BenchmarkCompile 循环 | 上游编译微基准，无业务结果断言，排除出 SQL 声明。项目性能单独按[固定基准](v1-performance.md)验收 |
 | readonly_test.go 26、41、50、65、86 | 三种突变与读写辅助函数 | TestReadOnlyDB 的 AnonRole、NoRolesNoTables、RolesButNoTableConfig、WithRolesAndTables 四种配置核对写入拒绝与允许读取。可写正例另有 TestWritableDB_MutationsAllowed |
@@ -275,7 +275,7 @@
 
 固定版本 examples 下有 33 个 other-suite 位置。本批核对 17 份业务文档与 7 份宿主文档。以下文件均在各自 queries 目录中。
 
-[TestReplay 的 dashboard_examples](../../internal/graphjintest/examples_test.go) 读取原始 .graphql 文件，使用真实自省结果解析公开字段。按项目约定将 order_by 和下划线字段转换为小驼峰，必要时用 GraphQL 别名保留原文响应键。三个数据库分别在九张小表上验证两个租户，包含空值、零用量和小数平均值。日期以整数表示先后，本组不验证时区或日期序列化。
+[TestReplay 的 dashboard_examples](../../tests/graphjin/examples_test.go) 读取原始 .graphql 文件，使用真实自省结果解析公开字段。按项目约定将 order_by 和下划线字段转换为小驼峰，必要时用 GraphQL 别名保留原文响应键。三个数据库分别在九张小表上验证两个租户，包含空值、零用量和小数平均值。日期以整数表示先后，本组不验证时区或日期序列化。
 
 | 来源 | 上游预期与项目验证 |
 | --- | --- |
@@ -299,7 +299,7 @@ coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别�
 
 ## 制造业查询 {#manufacturing}
 
-[TestReplay 的 manufacturing](../../internal/graphjintest/manufacturing_test.go)从固定上游 examples 读取以下九份 queries/*.graphql 文档。[示例公共检查](../../internal/graphjintest/examples_test.go)与经营分析共用。文档经真实自省转换为项目字段，保留原响应键。业务数据使用隔离的双租户夹具，独立 SQL 核对列表长度、顺序、所有选中字段和空值。
+[TestReplay 的 manufacturing](../../tests/graphjin/manufacturing_test.go)从固定上游 examples 读取以下九份 queries/*.graphql 文档。[示例公共检查](../../tests/graphjin/examples_test.go)与经营分析共用。文档经真实自省转换为项目字段，保留原响应键。业务数据使用隔离的双租户夹具，独立 SQL 核对列表长度、顺序、所有选中字段和空值。
 
 | 来源 | 上游场景与项目断言 |
 | --- | --- |
@@ -325,12 +325,12 @@ coffee-roastery 的七份 .gql 使用上游保留的宿主接口。下表分别�
 
 | 来源和行号 | 上游预期、项目取舍和依据 |
 | --- | --- |
-| core/fstable_bridge (7) 294、316、338、363、600、616、631 | [file_roots](../../internal/graphjintest/files_test.go) 核对前缀倒序、按键查单条列表、逐行游标两页、UTF-8 文本和 Base64。二进制不能作为正文返回。上游单对象和独立游标根不发布 |
+| core/fstable_bridge (7) 294、316、338、363、600、616、631 | [file_roots](../../tests/graphjin/files_test.go) 核对前缀倒序、按键查单条列表、逐行游标两页、UTF-8 文本和 Base64。二进制不能作为正文返回。上游单对象和独立游标根不发布 |
 | tests/fstable_toplevel (5) 59、140、155、169、234 | 同入口核对混合 SQL 与文件根、未知列拒绝及别名。使用宿主文件索引，排除上游存储桥接实现 |
 | core/openapi/text_response (6) 48、103、104、105、190、267 | [TestTextProjection、TestObjectProjection](../../extensions/openapi/projection_test.go) 核对 text/plain、text/html、UTF-8 参数、对象及 binary 拒绝、CSV 排除。190 为构造运行时的配置。文档可声明多种类型，按[固定优先级](../extensions.md#openapi-查询)选一种。上游允许无 Content-Type，项目要求响应匹配声明。按宿主约定禁止重定向，授权和重试由宿主决定 |
 | core/openapi_mutation (11) 49、79、88、104、137、218、258、263、268、273、281 | [外部写入与自省](22-compatibility.md#外部写入与自省)逐项对应授权、只读、重载撤销、完成事件、别名与独占根。TestGraphJinOpenAPIWrites 使用上游规范，未暴露通用 JSON 调用入口 |
-| core/openapi_saas (1) 82 | [TestAccountSources](../../internal/graphjintest/remote_test.go) 读取原文及 Salesforce 规范，账户根按主键返回列表。宿主提供包含原两页数据的完整工单列表及本例可表示的 GraphQL Int，关联后按状态筛选并排序。隐藏关联键，撤权或不可见账户不访问远程。同键两行每来源只请求一次。上游 int64 规范、固定 page[size] 和 links.next 自动续页不在扩展契约内，不计为原端点通过 |
-| tests/openapi_query_regression (3) 129、166、219，tests/openapi (1) 149，tests/openapi_text_response (1) 69，tests/openapi_toplevel (3) 128、230、339，tests/query (2) 1562、1627 | [remote_join](../../internal/graphjintest/remote_test.go) 对照过滤排序分页、关联失配、超时、付款、文本、顶层与别名、混合根和远程加载。超时场景只在 SQLite 经 HTTP 验部分结果，其余九项三库各执行一次 |
+| core/openapi_saas (1) 82 | [TestAccountSources](../../tests/graphjin/remote_test.go) 读取原文及 Salesforce 规范，账户根按主键返回列表。宿主提供包含原两页数据的完整工单列表及本例可表示的 GraphQL Int，关联后按状态筛选并排序。隐藏关联键，撤权或不可见账户不访问远程。同键两行每来源只请求一次。上游 int64 规范、固定 page[size] 和 links.next 自动续页不在扩展契约内，不计为原端点通过 |
+| tests/openapi_query_regression (3) 129、166、219，tests/openapi (1) 149，tests/openapi_text_response (1) 69，tests/openapi_toplevel (3) 128、230、339，tests/query (2) 1562、1627 | [remote_join](../../tests/graphjin/remote_test.go) 对照过滤排序分页、关联失配、超时、付款、文本、顶层与别名、混合根和远程加载。超时场景只在 SQLite 经 HTTP 验部分结果，其余九项三库各执行一次 |
 | core/multidb (5) 629、643、672、703、854 | 五项是预期的子查询文本，涉及数字键、字符串键、嵌套投影和默认键。网关按服务组合和批量键执行，排除内部字符串逐字相同。TestJoinedCollection、TestJoinedFilterBatches、TestJoinedAliases 与 TestNestedServiceFailure 检查实际结果、批次、别名与失败路径 |
 | tests/multidb (8) 63、97、130、172、179、323、365、404 | [TestMultiDBDashboard](../../extensions/gateway/multidb_test.go) 对照两种单来源读取、缓存隔离、并发两根和三根及分页变量。130 依赖 MongoDB，排除其原生读取。365 的第三库使用 MySQL 验证路由，详见[网关](#网关) |
 | tests/codesql_live (1) 102 | TestLiveCodeIndex 核对文件变更与元数据引用。代码索引属于可选宿主来源 |
@@ -409,7 +409,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 | mutation_column_repair 11、semantic_catalog 17、watch_subscription_repair 12 | [字段修复与订阅登记](22-compatibility.md#写入字段提示和订阅登记)逐项对照 TestAgentRepair、TestAgentCatalog。外层语法与内层订阅分开验证，非法输入不能自动改写。合法文档核对存储原文、实际帧与授权 |
 | eval/runner 16 | 见下表。94、436 已列入 other-surface，733 属 review-fixture |
 
-[TestAgentPostState](../../internal/graphjintest/agent_eval_test.go) 将上游模拟响应换成真实事务和独立 SQL。显式提供新增主键，按公开小驼峰名查询，启用 NumericScalars。每次读取一条 SQL。上游重置副本由每例独立回滚替代，宿主负责创建待处理事件。
+[TestAgentPostState](../../tests/graphjin/agent_eval_test.go) 将上游模拟响应换成真实事务和独立 SQL。显式提供新增主键，按公开小驼峰名查询，启用 NumericScalars。每次读取一条 SQL。上游重置副本由每例独立回滚替代，宿主负责创建待处理事件。
 
 | runner 行号 | 上游预期 | 项目执行与对照 |
 |---|---|---|
@@ -424,7 +424,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 
 | 文件与行号 | 上游原意 | 项目预期与证据 |
 |---|---|---|
-| approval 34、53、55 | 工单更新与付款新增需批准，查询不需批准 | [TestAgentApproval](../../internal/graphjintest/agent_write_test.go) 只允许读取当前租户，批准后的更新核对实际状态。53 的 insert_payments 按项目表根 insert，新增路径由同测的订单插入和 TestAgentPostState 付款对照覆盖。上游提案生成和回答状态归宿主 |
+| approval 34、53、55 | 工单更新与付款新增需批准，查询不需批准 | [TestAgentApproval](../../tests/graphjin/agent_write_test.go) 只允许读取当前租户，批准后的更新核对实际状态。53 的 insert_payments 按项目表根 insert，新增路径由同测的订单插入和 TestAgentPostState 付款对照覆盖。上游提案生成和回答状态归宿主 |
 | approval 54、208、374、388、412 | 新建观察规则一般可直接执行，仅提案模式下拒绝，不生成修改目标 | 三份相同原文逐字比较。测试补显式主键，受限时拒绝全部新增。未受限时检查主键列表和当前租户新行。嵌入的订阅在此作为宿主文本保存，实际登记见 TestAgentCatalog |
 | approval 119、312、326、342 | 代理不能自行批准，工作流继承限制，配置修订要单独提案 | 不提供上游审批、脚本和配置表。TestHeldFlow 与 TestReviewInbox 在示例中验证委派、审批及执行。管理端按模块预览、鉴权和发布，见 TestWorkspaceVersions。未提供自动提案协议 |
 | approval 362、369–372、378、385 | 暂停、删除、按条件修改、变量补丁和 upsert 受控，查询及目标列举只读 | TestAgentApproval 将变量类型改成 GjWatchPatch，补齐 upsert 主键。挂起时零 SQL，独立事务内验证每种写入与另一租户原值，回滚后读取完整目标。宿主显式查询目标 |
@@ -436,7 +436,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 
 ## 排序、分组与证据匹配 {#suite-ranked}
 
-[TestAgentRanked](../../internal/graphjintest/agent_rank_test.go) 从冻结版本的 agent 目录取文档，通过真实自省生成项目选择集，保留上游响应键。项目端只有小驼峰公开字段。表中 53 个 other-suite 位置包括重复文档与反例。其余一个仅用于校验用例文件的占位查询见下节。权限测试在同一实例切换授权，拒绝时必须无数据且零 SQL。宿主的自然语言意图、候选筛选和奖励分数不计作引擎验证。
+[TestAgentRanked](../../tests/graphjin/agent_rank_test.go) 从冻结版本的 agent 目录取文档，通过真实自省生成项目选择集，保留上游响应键。项目端只有小驼峰公开字段。表中 53 个 other-suite 位置包括重复文档与反例。其余一个仅用于校验用例文件的占位查询见下节。权限测试在同一实例切换授权，拒绝时必须无数据且零 SQL。宿主的自然语言意图、候选筛选和奖励分数不计作引擎验证。
 
 | 文件与行号 | 上游判定及项目核对 |
 |---|---|
@@ -471,7 +471,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 
 ## 演示负载和服务端登记文档 {#suite-service-docs}
 
-以下按固定上游路径省略 `_test.go`。共 65 个来源位置，其中 17 个由新增的 [TestDemoWorkload](../../internal/graphjintest/demo_test.go) 和 [TestServicePublishedSelection](../../internal/graphjintest/documents_test.go) 核对。其余复用已验证契约或逐项说明宿主边界。来源位置数不等于新增可执行用例数。
+以下按固定上游路径省略 `_test.go`。共 65 个来源位置，其中 17 个由新增的 [TestDemoWorkload](../../tests/graphjin/demo_test.go) 和 [TestServicePublishedSelection](../../tests/graphjin/documents_test.go) 核对。其余复用已验证契约或逐项说明宿主边界。来源位置数不等于新增可执行用例数。
 
 | 文件及行 | 上游原预期、项目契约与依据 |
 |---|---|
@@ -488,7 +488,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 
 ## 服务端权限和配置发布 {#suite-service-roles}
 
-以下 78 个位置沿用固定上游行号，省略 `_test.go`。同一文档的不同调用分别列入。三库执行见[角色与首次启动](../../internal/graphjintest/service_roles_test.go)、[外部源上下线](../../internal/graphjintest/remote_test.go)、[数据源权限](../../internal/graphjintest/source_access_test.go)和[工作区版本](../../extensions/console/workspace_test.go)。涉及身份的测试直接注入宿主确认的身份，不计作上游登录协议验证。
+以下 78 个位置沿用固定上游行号，省略 `_test.go`。同一文档的不同调用分别列入。三库执行见[角色与首次启动](../../tests/graphjin/service_roles_test.go)、[外部源上下线](../../tests/graphjin/remote_test.go)、[数据源权限](../../tests/graphjin/source_access_test.go)和[工作区版本](../../extensions/console/workspace_test.go)。涉及身份的测试直接注入宿主确认的身份，不计作上游登录协议验证。
 
 | 文件及行 | 上游原预期、项目契约与依据 |
 |---|---|
@@ -510,7 +510,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 
 ## 跨服务关系、写入和订阅 {#suite-service-stream}
 
-下表列出固定上游的 114 个来源位置。路径省略 `_test.go`。来源包括同一文档的定义、动态调用、片段和宿主行为，不按位置累加 SQL 通过数。新增验证使用[跨服务测试](../../internal/graphjintest/combined_test.go)、[订阅测试](../../internal/graphjintest/service_stream_test.go)和[操作测试](../../internal/graphjintest/service_operations_test.go)。
+下表列出固定上游的 114 个来源位置。路径省略 `_test.go`。来源包括同一文档的定义、动态调用、片段和宿主行为，不按位置累加 SQL 通过数。新增验证使用[跨服务测试](../../tests/graphjin/combined_test.go)、[订阅测试](../../tests/graphjin/service_stream_test.go)和[操作测试](../../tests/graphjin/service_operations_test.go)。
 
 | 文件及行 | 上游原预期、项目契约与证据 |
 |---|---|
@@ -535,7 +535,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 
 ## 任务、会话和评估工具 {#suite-service-journal}
 
-以下 80 个位置按上游文件和行号列出，Go 文件省略 `_test.go`。同一语句的重复调用和宿主专属行为只记来源。新增证据见[任务日志](../../internal/graphjintest/service_journal_test.go)、[评估](../../internal/graphjintest/agent_eval_test.go)、[远程读取](../../internal/graphjintest/agent_remote_test.go)和[演示业务](../../internal/graphjintest/demo_test.go)。
+以下 80 个位置按上游文件和行号列出，Go 文件省略 `_test.go`。同一语句的重复调用和宿主专属行为只记来源。新增证据见[任务日志](../../tests/graphjin/service_journal_test.go)、[评估](../../tests/graphjin/agent_eval_test.go)、[远程读取](../../tests/graphjin/agent_remote_test.go)和[演示业务](../../tests/graphjin/demo_test.go)。
 
 | 文件及行 | 上游原预期、项目契约与证据 |
 |---|---|
@@ -562,7 +562,7 @@ agent/grounding_test.go 的 50 个 other-suite 位置按下表归组。上游代
 
 ## 工作流目录和源码 {#workflow-catalog}
 
-[上游工作流集成用例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/catalog_control_plane_test.go#L87-L243)由 [TestWorkflowCatalog](../../internal/graphjintest/workflow_catalog_test.go) 对照。仅在独立测试宿主中执行固定版本的两个函数。没有向引擎或 CMS 注册脚本服务。
+[上游工作流集成用例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/catalog_control_plane_test.go#L87-L243)由 [TestWorkflowCatalog](../../tests/graphjin/workflow_catalog_test.go) 对照。仅在独立测试宿主中执行固定版本的两个函数。没有向引擎或 CMS 注册脚本服务。
 
 | 上游原预期 | 项目契约、理由与核对方法 |
 |---|---|

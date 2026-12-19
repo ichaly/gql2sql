@@ -11,7 +11,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/extensions/migrate"
-	"gitee.com/ichaly/gql2sql/internal/testclient"
+	"gitee.com/ichaly/gql2sql/tests/client"
 )
 
 func TestMigrationClient(t *testing.T) {
@@ -67,7 +67,7 @@ func TestMigrationClient(t *testing.T) {
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actor{}, r.Header.Get("X-Tenant"))))
 			})
-			testclient.Run(t, handler, "../../cms/tests/migrate.mjs", c.dialect, target["hash"].(string))
+			client.Run(t, handler, "migrate", c.dialect, target["hash"].(string))
 			if denied.Load() != 4 {
 				t.Fatal("unexpected permission checks", denied.Load())
 			}

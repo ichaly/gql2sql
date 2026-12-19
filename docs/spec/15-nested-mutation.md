@@ -20,7 +20,7 @@ mutation { products(insert: {id: 4, name: "水", category: {connect: 7}}) { cate
 - 目标原值　[U172](22-compatibility.md#编译器关联写入与严格输入) 使用 `{connect: 5, expected: {email: {eq: "test@test.com"}}}`。自省中的 Connect 和 Link 输入共享目标 Where 类型。附加条件不能扩大服务端授权，同列每个目标仍共用一次锁定查询。违反条件时回滚，包括同一次写入新建的其他关联。
 - 原文与断言　[Example_insertIntoTableAndConnectToRelatedTables](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L757) · [Example_updateTableAndConnectToRelatedTables](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/update_test.go#L147)
 
-[按主键调整子记录归属](../operations.md#更新父记录并调整子记录归属)已接入上游同时绑定和解绑的例子。[三库测试](../../internal/graphjintest/replay_test.go)从原始文档和变量生成一个用户突变，更新用户 100 的姓名、移入商品 99、移出商品 100。按原始用户对象逐字段对照并用独立 SQL 核对两个商品的归属。尝试移出属于用户 98 的商品 98 时，用户姓名和商品 98 至 100 的归属保持不变。上游断言要求单个用户对象，项目按根列表返回该对象。
+[按主键调整子记录归属](../operations.md#更新父记录并调整子记录归属)已接入上游同时绑定和解绑的例子。[三库测试](../../tests/graphjin/replay_test.go)从原始文档和变量生成一个用户突变，更新用户 100 的姓名、移入商品 99、移出商品 100。按原始用户对象逐字段对照并用独立 SQL 核对两个商品的归属。尝试移出属于用户 98 的商品 98 时，用户姓名和商品 98 至 100 的归属保持不变。上游断言要求单个用户对象，项目按根列表返回该对象。
 
 CMS 单独调整子项归属时使用[逐行带条件批改](14-mutation.md#m07)。每条子项可以有不同的原父键，保存时只更新子表。若用户同时修改父记录，仍可用上面的父表 `update` 配合 `attach` 或 `detach`。示例界面把父资料编辑与子项归属调整分开提交。
 
@@ -42,8 +42,8 @@ mutation { products(insert: {id: 4, name: "米", category: {insert: {id: 9, name
 - [TestInsertInputPath](../../write_relation_test.go) 核对同一故事的负责人和编辑均指向作者时，两种反向新增分别绑定对应外键。子项校验失败按原始父项和子项下标报告，保留响应别名、应用错误码和错误链。正向新增排除同时出现的已有记录连接。多行 SQL 失败时不猜测失败行。
 - [TestWriteJSONRows](../../json_rows_test.go) 在同一次新增中保存分类计数数组及两条子表记录。独立 SQL 确认两条子记录都属于新父行及其租户。更新已有主键的数组保留子记录。子键冲突时父行回滚，显式指定父键的子输入被拒绝。
 - 上游 `Example_insertIntoTableAndRelatedTable1` 和 `Example_insertIntoTableBulkInsertIntoRelatedTable` 新建用户 1005 或 10051 时，仍在子商品中指定 `owner_id: 3`。[上游编译器](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/mutate.go#L822-L945)先保留关系外键，再跳过已由关联填写的同名标量。测试客户端仅在自省中确认子表存在该列、普通新增可绑定该父表、嵌套输入移除了这个关联且未另行传入绑定对象时，省略该标量。引擎只公开自动绑定父键的嵌套输入。传入其他未知字段、对象、空值或重复关联仍交由校验拒绝。三库各用 5 条 SQL 完成单件和两件商品的新增及回读，独立 JOIN 核对归属。
-- [嵌套关联回放](../../internal/graphjintest/replay_test.go)沿自省中的父表输入与输出关系找出子表。子行的其他单值外键可转成 `connect`，例如 `topic_id: 7`。父键由新建作者绑定，未填写标题的文章使用数据库默认值。拒绝未声明的外键、同一关联重复输入和无效目标。该场景是独立补充测试，不计入上游原始通过数。
-- [显式回放客户端](../../internal/graphjintest/explicit_test.go)仅在自省声明单值关联输入时，将变量中的裸关联对象转换为 `insert`，将 id 条件转换为 `connect`。同一对象内的其他非空等值条件按自省放入 `expected`，不支持的字段和空值保留原输入使校验拒绝。没有直接写字段时，按读选集相同的规则查找唯一关联。例如 `user_id` 对应的目标只有在公开 ID 绑定时才可连接。保留额外条件和冲突字段让校验拒绝，JSON 标量内部键不参与转换。引擎仍只公开上面的标准输入。
+- [嵌套关联回放](../../tests/graphjin/replay_test.go)沿自省中的父表输入与输出关系找出子表。子行的其他单值外键可转成 `connect`，例如 `topic_id: 7`。父键由新建作者绑定，未填写标题的文章使用数据库默认值。拒绝未声明的外键、同一关联重复输入和无效目标。该场景是独立补充测试，不计入上游原始通过数。
+- [显式回放客户端](../../tests/graphjin/explicit_test.go)仅在自省声明单值关联输入时，将变量中的裸关联对象转换为 `insert`，将 id 条件转换为 `connect`。同一对象内的其他非空等值条件按自省放入 `expected`，不支持的字段和空值保留原输入使校验拒绝。没有直接写字段时，按读选集相同的规则查找唯一关联。例如 `user_id` 对应的目标只有在公开 ID 绑定时才可连接。保留额外条件和冲突字段让校验拒绝，JSON 标量内部键不参与转换。引擎仍只公开上面的标准输入。
 - 原文与断言　[Example_insertIntoMultipleRelatedTables](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L504) · [Example_insertIntoTableAndRelatedTable1](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L573) · [Example_insertIntoTableAndRelatedTable2](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L634) · [Example_insertIntoTableBulkInsertIntoRelatedTable](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L682)
 
 ## N03 递归写入 {#n03}
@@ -59,9 +59,9 @@ mutation { categories(insert: [{id: 9, name: "茶类", parentId: 7}, {id: 10, na
 - 执行检查　预检依赖环与父节点权限，按依赖批次执行，不为每层生成不同入口。
 - 原文与断言　[Example_insertIntoRecursiveRelationship](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L852) · [Example_insertIntoRecursiveRelationshipAndConnectTable1](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L895) · [Example_insertIntoRecursiveRelationshipAndConnectTable2](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L937)
 
-[上游显式转换](../../internal/graphjintest/explicit_test.go)仅在自省中有唯一可写的同表父键、各层有独立编号、`where.id.in` 恰好等于整批编号时，把 `find: "children"` 的新增链展开为同列批次。根行父键为 null，子行引用上一级编号。回读直接使用本批新增行。筛选子集、额外编号、反向查找和冲突父键不作该转换。[测试](../../internal/graphjintest/replay_test.go)核对三层结果和拒绝场景。原始 GraphJin 语法仅供对照。
+[上游显式转换](../../tests/graphjin/explicit_test.go)仅在自省中有唯一可写的同表父键、各层有独立编号、`where.id.in` 恰好等于整批编号时，把 `find: "children"` 的新增链展开为同列批次。根行父键为 null，子行引用上一级编号。回读直接使用本批新增行。筛选子集、额外编号、反向查找和冲突父键不作该转换。[测试](../../tests/graphjin/replay_test.go)核对三层结果和拒绝场景。原始 GraphJin 语法仅供对照。
 
-[三库原始变量对照](../../internal/graphjintest/replay_test.go)取自 `Example_insertIntoRecursiveRelationshipAndConnectTable1` 和 `Example_insertIntoRecursiveRelationshipAndConnectTable2`。分别创建评论 5003、5004，把已有评论 5、6 从原父键 4、5 换绑到新评论。第二例还连接商品 26 与用户 3。在同一个根字段返回新评论和子列表，通过独立 SQL 自连接确认实际归属和外键。每库两例各执行 5、7 条数据 SQL。显式回放从自省确认同表关联和可写父键后，将仅含 `find: "children"` 与精确主键 `connect` 的对象移到 `attach`。第一例把恰好覆盖父子两个编号的条件传给 [returning](../operations.md#回读自关联变更)，保留降序和同层列表。第二例省略回读条件，单个父对象仍在列表中，保留与上游 `@object` 断言的差异。
+[三库原始变量对照](../../tests/graphjin/replay_test.go)取自 `Example_insertIntoRecursiveRelationshipAndConnectTable1` 和 `Example_insertIntoRecursiveRelationshipAndConnectTable2`。分别创建评论 5003、5004，把已有评论 5、6 从原父键 4、5 换绑到新评论。第二例还连接商品 26 与用户 3。在同一个根字段返回新评论和子列表，通过独立 SQL 自连接确认实际归属和外键。每库两例各执行 5、7 条数据 SQL。显式回放从自省确认同表关联和可写父键后，将仅含 `find: "children"` 与精确主键 `connect` 的对象移到 `attach`。第一例把恰好覆盖父子两个编号的条件传给 [returning](../operations.md#回读自关联变更)，保留降序和同层列表。第二例省略回读条件，单个父对象仍在列表中，保留与上游 `@object` 断言的差异。
 
 新建父记录时，用 [attach](../operations.md#新增父记录并移入已有子记录) 绑定已有子记录。使用 `expected` 校验原父键。[N03 attach](../../spec_test.go) 在三库用独立 SQL 核对父子关系。子记录跨租户或原父键不匹配时，新父记录也回滚。
 

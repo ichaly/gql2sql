@@ -16,7 +16,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/extensions/openapi"
-	"gitee.com/ichaly/gql2sql/internal/testclient"
+	"gitee.com/ichaly/gql2sql/tests/client"
 )
 
 //go:embed testdata/widgets.yaml
@@ -127,7 +127,7 @@ func TestOpenAPIClient(t *testing.T) {
 			}
 			mux.ServeHTTP(w, r.WithContext(ctx))
 		})
-		testclient.Run(t, handler, "../../cms/tests/openapi.mjs", id)
+		client.Run(t, handler, "openapi", id)
 		if calls.Load() != int32(len(expected)) || completed.Load() != 4 || projects.Load() != 2 {
 			t.Error(calls.Load(), completed.Load(), projects.Load())
 		}

@@ -8,7 +8,7 @@
 
 ## 1. 可视化页面归属
 
-下图按负责实现和维护页面的前端分区。蓝色是业务后台（`cms/`），绿色是 gql2sql 的开发者工具（`extensions/console/ui/`）。两个分区相互独立，图中只展示页面归属，不表示操作顺序。
+下图按负责实现和维护页面的前端分区。蓝色是业务后台（`examples/cms/ui/`），绿色是 gql2sql 的开发者工具（`extensions/console/ui/`）。两个分区相互独立，图中只展示页面归属，不表示操作顺序。
 
 ```mermaid
 %%{init: {"flowchart": {"subGraphTitleMargin": {"top": 9, "bottom": 13}, "rankSpacing": 24}}}%%

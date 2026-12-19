@@ -210,7 +210,7 @@ query LatestWatchEvents($since: String!) {
 3. 领取时由 `resolve(ctx, runner, owner, watchID)` 读取实时配置，返回本次实际将执行的工作流摘要。必须执行同一份已核对的脚本快照。收件箱没有动作时传 nil。事件、当前配置、已批准摘要或实际脚本不一致时只记录 approval_required，不返回载荷。读取配置的临时错误保留重试机会。
 4. 成功回执再次复核规则表。用户在执行期间撤回批准时，本地动作必须把 Complete 的错误原样交给引擎回滚。已发出的外部请求无法通过本地事务撤销。
 
-宿主负责审核权限和配置版本管理。摘要仅用于比较配置，不能代替执行者身份或权限。完整示例见[工作流测试](../internal/graphjintest/workflow_test.go)。
+宿主负责审核权限和配置版本管理。摘要仅用于比较配置，不能代替执行者身份或权限。完整示例见[工作流测试](../tests/graphjin/workflow_test.go)。
 
 ### 订阅动作审核
 

@@ -60,6 +60,8 @@ go test -race ./...
 for mod in console gateway migrate openapi trigger; do (cd extensions/$mod && go test -race ./...) || exit 1; done
 ```
 
+CMS 示例的前端在 `examples/cms/ui/`。标准客户端、浏览器和 GraphJin 对照的运行方法见[测试说明](tests/README.md)。
+
 ## 本地预览文档
 
 文档站（`.vitepress/`）和控制台（`extensions/console/ui/`）分别维护 pnpm 锁文件。两个目录各自通过 `.npmrc` 将默认源和 `@types` 源指定为 npmmirror。

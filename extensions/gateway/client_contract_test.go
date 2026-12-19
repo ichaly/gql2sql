@@ -13,7 +13,7 @@ import (
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/extensions/gateway"
-	"gitee.com/ichaly/gql2sql/internal/testclient"
+	"gitee.com/ichaly/gql2sql/tests/client"
 )
 
 func TestGatewayClient(t *testing.T) {
@@ -82,7 +82,7 @@ func TestGatewayClient(t *testing.T) {
 				handlers[r.URL.Path].ServeHTTP(w, r.WithContext(ctx))
 			})
 			_, regex := source.d.(catalog.Regexp)
-			testclient.Run(t, handler, "../../cms/tests/gateway.mjs", strconv.FormatBool(regex))
+			client.Run(t, handler, "gateway", strconv.FormatBool(regex))
 			var total, matched int
 			if err := db.QueryRow(`SELECT COUNT(*), COUNT(CASE WHEN
  (id=1 AND tenant='a' AND amount=15 AND customer_id=10) OR
@@ -108,6 +108,6 @@ func checkGuide(t *testing.T, h http.Handler, name string) bool {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), subject{}, "staff")))
 	})
-	testclient.Run(t, handler, "../../cms/tests/gateway-guide.mjs", name)
+	client.Run(t, handler, "gateway-guide", name)
 	return true
 }

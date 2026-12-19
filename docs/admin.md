@@ -61,4 +61,4 @@ mutation Publish($input: EngineAdminPublishInput!) {
 query { items(id: 1) { label { id } } }
 ```
 
-[标准客户端用例](../cms/tests/management.mjs)覆盖目录、授权、版本冲突、发布、移除、恢复和订阅。[文件存储测试](../extensions/console/file_test.go)检查重启及持久化失败后的运行版本。
+[标准客户端用例](../tests/client/management.mjs)覆盖目录、授权、版本冲突、发布、移除、恢复和订阅。[文件存储测试](../extensions/console/file_test.go)检查重启及持久化失败后的运行版本。

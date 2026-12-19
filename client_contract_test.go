@@ -14,7 +14,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite/extended"
-	"gitee.com/ichaly/gql2sql/internal/testclient"
+	"gitee.com/ichaly/gql2sql/tests/client"
 )
 
 // Use an independent client over HTTP, including the actual subscription transport.
@@ -96,7 +96,7 @@ func runClient[T http.Handler](t *testing.T, endpoints map[string]T, name string
 		}
 		e.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identity{}, tenant)))
 	})
-	testclient.Run(t, handler, "cms/tests/"+name+".mjs", args...)
+	client.Run(t, handler, name, args...)
 }
 
 // Verify the exact Markdown operations and variables used by TestSpecification.
@@ -127,7 +127,7 @@ func checkSpecClient(t *testing.T, e *engine.Engine, docs map[string][]string, i
 	if err != nil {
 		t.Fatal(err)
 	}
-	testclient.Run(t, e, "cms/tests/spec.mjs", string(data))
+	client.Run(t, e, "spec", string(data))
 }
 
 func TestGuideClient(t *testing.T) {

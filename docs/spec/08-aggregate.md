@@ -31,7 +31,7 @@
 
 ### 外部响应计数
 
-[上游 managed_query_aggregate](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/managed_query_aggregate_test.go#L50-L125)与[三库专项](../../internal/graphjintest/remote_test.go)共用 one、null、空字符串三行。上游处理器忽略 where，按 title 非空筛选后 count_id 仍期望 3，count_title 还排除空字符串，期望 1。项目按 SQL 先过滤并只排除 NULL，两项严格预期均为 "2"。未筛选时 countRows 为 "3"，空集为 "0"。普通明细保留三行及空值区别。
+[上游 managed_query_aggregate](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/managed_query_aggregate_test.go#L50-L125)与[三库专项](../../tests/graphjin/remote_test.go)共用 one、null、空字符串三行。上游处理器忽略 where，按 title 非空筛选后 count_id 仍期望 3，count_title 还排除空字符串，期望 1。项目按 SQL 先过滤并只排除 NULL，两项严格预期均为 "2"。未筛选时 countRows 为 "3"，空集为 "0"。普通明细保留三行及空值区别。
 
 [外部列表计数](../extensions.md#外部列表计数)在一次已授权响应上按所选指标扫描，不做排序，不更改缓存。三库回环 HTTPS 对照各核对三处上游文档、片段、别名、跳过字段和空集。每个成功请求一次远端读取、零业务 SQL。混合明细、页长或增量订阅在远端读取前拒绝。普通游标读取与计数共享缓存时另验只有一次远端读取。
 
@@ -48,7 +48,7 @@
 
 [GraphJin TestExprRelColMultiHop](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/expr_test.go#L326) 在采购记录上经客户引用用户的数值列。[公开语法](../stats.md)逐层声明单值关系和目标列。自省复用目标表的 NumberRef 输入类型，编译时限制三层并计入表达式预算。每层检查读取和统计权限，行条件放入左连接，游标记录沿途授权范围。
 
-[关联路径对照](../../internal/graphjintest/compiler_test.go)沿用 GraphJin 的 TestExprRelCol 和 TestExprRelColMultiHop，比较采购数量乘商品单价和采购数量乘用户编号。三层读取沿商品的两级上级取价，四层拒绝。TestExprRelColTooManyHops 在上游只有注释，项目用真实四层数据检查。TestExprRelColOneToManyRejected 要求拒绝把明细集合当作单个数值，明细数量与总和应从集合本身读取。
+[关联路径对照](../../tests/graphjin/compiler_test.go)沿用 GraphJin 的 TestExprRelCol 和 TestExprRelColMultiHop，比较采购数量乘商品单价和采购数量乘用户编号。三层读取沿商品的两级上级取价，四层拒绝。TestExprRelColTooManyHops 在上游只有注释，项目用真实四层数据检查。TestExprRelColOneToManyRejected 要求拒绝把明细集合当作单个数值，明细数量与总和应从集合本身读取。
 
 ## 条件聚合
 
@@ -58,7 +58,7 @@
 
 [总体和样本统计](../operations.md#方差与标准差)复用数值列登记、指标授权和分组排序。按列名生成四个平铺字段，并在[多列聚合](../stats.md#多列聚合)输入中公开同一组统计函数。SQLite 的平方偏差和与非空计数共用一次编译的操作数，按 SQL 中的出现顺序重复绑定该操作数的参数。单独用于排序的指标也必须检查原列权限。扩展 SQLite 驱动在每个连接上登记聚合函数，使用 Welford 算法，同一列的四项指标按组[共用计数、均值与平方偏差和](22-compatibility.md#统计聚合与单列复用)。
 
-[GraphJin 查询形状测试](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/queryshape/statistical_aggregate_test.go)中，两种上游写法经[测试适配器](../../internal/graphjintest/compiler_test.go)映射到同一个自省字段。指标名用作普通列别名时仍应逐行返回。这些编译器用例独立计数。
+[GraphJin 查询形状测试](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/queryshape/statistical_aggregate_test.go)中，两种上游写法经[测试适配器](../../tests/graphjin/compiler_test.go)映射到同一个自省字段。指标名用作普通列别名时仍应逐行返回。这些编译器用例独立计数。
 
 ### 日期极值
 
@@ -66,13 +66,13 @@
 
 [三库测试](../../time_bucket_test.go)覆盖日期和时间戳。SQLite 混存 Unix 时间和 ISO 文本时按数据库原生比较规则取极值，游标保留排序值的存储类型。需要按时间先后比较的列应统一存储格式。
 
-[上游排序](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/orderby_agg_test.go#L61-L127)的分组键只取商品名称。对重复名称、不同价格、空值及其他租户记录，[三库用例](../../internal/graphjintest/compiler_test.go)核对显式合计、公式别名和未选中的合计排序。公式别名仅在唯一表达式且不与现有排序键冲突时映射至 `orderBy.aggregate`。转换只在上游回放中使用，业务客户端仍使用自省公开的字段。
+[上游排序](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/orderby_agg_test.go#L61-L127)的分组键只取商品名称。对重复名称、不同价格、空值及其他租户记录，[三库用例](../../tests/graphjin/compiler_test.go)核对显式合计、公式别名和未选中的合计排序。公式别名仅在唯一表达式且不与现有排序键冲突时映射至 `orderBy.aggregate`。转换只在上游回放中使用，业务客户端仍使用自省公开的字段。
 
 ### 上游范围计数
 
-[显式回放](../../internal/graphjintest/explicit_test.go)在自省确认根字段与全部指标存在时，将[上游聚合](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/hasura_aggregate_test.go)的浅层、包装层及列参数形式映射为平铺指标。保留根别名和计数别名，拒绝部分映射、未授权指标、歧义与不支持的子选集。SQLite 数值比较变量按自省从 `Int` 改为 `DatabaseNumber`。原文的整型编号变量按目标输入声明为 `ID`，保留必填约束和默认值。
+[显式回放](../../tests/graphjin/explicit_test.go)在自省确认根字段与全部指标存在时，将[上游聚合](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/hasura_aggregate_test.go)的浅层、包装层及列参数形式映射为平铺指标。保留根别名和计数别名，拒绝部分映射、未授权指标、歧义与不支持的子选集。SQLite 数值比较变量按自省从 `Int` 改为 `DatabaseNumber`。原文的整型编号变量按目标输入声明为 `ID`，保留必填约束和默认值。
 
-[三库对照](../../internal/graphjintest/replay_test.go)使用上游 `Example_queryWithHasuraCompatibleAggregation` 文档和变量，核对 1 至 100 的闭区间。独立 SQL 和 GraphQL 各得到 100，GraphQL 执行一条数据 SQL。根列表中的平铺计数与原断言要求的嵌套对象结构不同，严格回放仍失败。
+[三库对照](../../tests/graphjin/replay_test.go)使用上游 `Example_queryWithHasuraCompatibleAggregation` 文档和变量，核对 1 至 100 的闭区间。独立 SQL 和 GraphQL 各得到 100，GraphQL 执行一条数据 SQL。根列表中的平铺计数与原断言要求的嵌套对象结构不同，严格回放仍失败。
 
 ## A02 分组与排名 {#a02}
 
@@ -93,11 +93,11 @@
 
 ### 分组后的关联键
 
-[三库回放](../../internal/graphjintest/replay_test.go)使用上游 `TestStage3_DistinctAggregateNestedJoinThroughNonDistinctColumn`。显式转换依据自省的 `PurchasesDistinct` 枚举将 `product_id` 对应到 `productId`，常量列表和变量列表共用转换。只按商品分组却要返回购买者时，三库均在执行前指出分组缺少 `customer_id`，数据 SQL 为零。加入购买者键并按两键排序，前三组的商品、数量合计和购买者编号与独立 SQL 一致，每库执行一条数据 SQL。原用例接受编译期拒绝，严格报告只记录为 `negative-only`。
+[三库回放](../../tests/graphjin/replay_test.go)使用上游 `TestStage3_DistinctAggregateNestedJoinThroughNonDistinctColumn`。显式转换依据自省的 `PurchasesDistinct` 枚举将 `product_id` 对应到 `productId`，常量列表和变量列表共用转换。只按商品分组却要返回购买者时，三库均在执行前指出分组缺少 `customer_id`，数据 SQL 为零。加入购买者键并按两键排序，前三组的商品、数量合计和购买者编号与独立 SQL 一致，每库执行一条数据 SQL。原用例接受编译期拒绝，严格报告只记录为 `negative-only`。
 
 ### 明细窗口
 
-[窗口计算字段](../operations.md#窗口计算字段)保留明细行，通过 `Computed.Window` 登记并由自省公开。[上游编译器样例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/window_test.go#L70-L97)的分区键、顺序、累计和最近三行平均值由[三库回放](../../internal/graphjintest/window_test.go)读取。测试将编译器的 `user_id` 对应到商品种子表的 `owner_id`，保留原别名并按独立 SQL 比较。多列分区使用同一份 `PartitionBy` 列表。[游标翻页](05-pagination.md#p03)保留整个可见窗口。当排序前缀属于所有选中窗口的分区键时，按[分区续页](05-pagination.md#分区续页)缩小输入范围。[窗口边界](../operations.md#窗口边界)由宿主按相对位置声明，在构建 schema 时确定。对照上游[边界定义](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/window.go#L100-L163)，支持逐行偏移、范围偏移及无界端点。测试另从[编译器](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/window_test.go#L12-L50)和[查询解析器](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/window_test.go#L27-L86)读取四条累计和六行平均原文，分别检查主键分区、货主分区、降序与单元素分区列表。
+[窗口计算字段](../operations.md#窗口计算字段)保留明细行，通过 `Computed.Window` 登记并由自省公开。[上游编译器样例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/window_test.go#L70-L97)的分区键、顺序、累计和最近三行平均值由[三库回放](../../tests/graphjin/window_test.go)读取。测试将编译器的 `user_id` 对应到商品种子表的 `owner_id`，保留原别名并按独立 SQL 比较。多列分区使用同一份 `PartitionBy` 列表。[游标翻页](05-pagination.md#p03)保留整个可见窗口。当排序前缀属于所有选中窗口的分区键时，按[分区续页](05-pagination.md#分区续页)缩小输入范围。[窗口边界](../operations.md#窗口边界)由宿主按相对位置声明，在构建 schema 时确定。对照上游[边界定义](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/window.go#L100-L163)，支持逐行偏移、范围偏移及无界端点。测试另从[编译器](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/window_test.go#L12-L50)和[查询解析器](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/window_test.go#L27-L86)读取四条累计和六行平均原文，分别检查主键分区、货主分区、降序与单元素分区列表。
 
 [边界专项](22-compatibility.md#窗口边界和通知来源)用同一组带并列值、缺口和空值的记录，对照 12 个不同的 SQL 窗口。逐行窗口按主键打破并列，按值窗口保留同值组。
 

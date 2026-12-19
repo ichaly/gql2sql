@@ -45,7 +45,7 @@ PostgreSQL 和 SQLite 的 `green tea` 分别命中同租户 4 行，MySQL 使用
 | [SQLite](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/dialect/sqlite.go#L355) | highlight，列序号为 0 | 在 FTS5 命中表内按实际索引列序号取值，同时验证第 0 和第 1 列 |
 | [MySQL](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/dialect/mysql.go#L488) | 固定空字符串 | 省略字段，自省和文档校验均反映此差异 |
 
-[独立用例](../../search_test.go)检查多列、别名、相关度同时选择、未选择时的 SQL、分组拒绝和来源列权限。[工作台](21-cms.md#端到端验收)从扩展元数据读取可用字段。[显式转换测试](../../internal/graphjintest/replay_test.go) 以两个父级下的笔记为例，将 `search_headline_title` 和带别名的 `search_headline_body_text` 按实际自省改写，核对两个索引列、变量和嵌套结果。运行 `cd internal/graphjintest && go test -race -tags sqlite_fts5 -run TestExplicitSearchHeadline .`。这组对照独立于 202 个上游 SQL 用例。
+[独立用例](../../search_test.go)检查多列、别名、相关度同时选择、未选择时的 SQL、分组拒绝和来源列权限。[工作台](21-cms.md#端到端验收)从扩展元数据读取可用字段。[显式转换测试](../../tests/graphjin/replay_test.go) 以两个父级下的笔记为例，将 `search_headline_title` 和带别名的 `search_headline_body_text` 按实际自省改写，核对两个索引列、变量和嵌套结果。运行 `cd tests/graphjin && go test -race -tags sqlite_fts5 -run TestExplicitSearchHeadline .`。这组对照独立于 202 个上游 SQL 用例。
 
 ### 其他方言的独立 SQL 对照
 

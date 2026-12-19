@@ -29,7 +29,7 @@ export default withMermaid({
   base,
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: base.slice(0, -1) + logoPath }]],
   vite: { optimizeDeps: { entries: [], include: ['mermaid'] } },
-  srcExclude: ['AGENTS.md', 'out/**', 'extensions/console/**', 'cms/**'],
+  srcExclude: ['AGENTS.md', 'out/**', 'extensions/console/**', 'examples/cms/ui/**', 'tests/graphjin/**', 'tests/.cache/**', 'tests/node_modules/**', 'tests/test-results/**'],
   rewrites: { 'README.md': 'index.md' },
   markdown: {
     config(md) {

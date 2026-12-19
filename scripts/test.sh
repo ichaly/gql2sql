@@ -42,7 +42,7 @@ go test -tags sqlite_fts5 -p 1 -race -count=1 ./...
   go build -o /dev/null .
 )
 (
-  cd internal/graphjintest
+  cd tests/graphjin
   go test -race -count=1 -run "^Test(WorkspaceComposition|OpenAPIWrites)$" .
 )
 (

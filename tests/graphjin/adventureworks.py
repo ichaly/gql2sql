@@ -71,7 +71,7 @@ def sample_archive(directory):
 
 
 def prepare(docker, upstream):
-    archive = sample_archive(Path(__file__).resolve().parents[2] / "out" / "fixtures")
+    archive = sample_archive(Path(__file__).resolve().parents[1] / ".cache" / "fixtures")
     for name in ("aw", "aw_source", "aw_rebuilt"):
         subprocess.run(docker + ["createdb", "-U", "postgres", name], check=True)
     with archive.open("rb") as data:

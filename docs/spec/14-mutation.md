@@ -16,7 +16,7 @@
 
 已接入 [Access 创建和更新](23-directus.md#访问规则的持久化差异)检验通用需求。宿主动作负责事务内的业务写入并交回受影响主键。引擎从动作所属的表或只读视图生成可自省的列表输出，复用[表突变的回读](../../table_mutation.go)和查询授权。在动作中不拼投影 SQL，不让引擎知道业务表名。
 
-[独立资源](../../action_rows_test.go)和 [CMS](../../cms/tests/content.spec.ts) 覆盖单条、批量、空结果、字段别名与片段、关联、拒绝读字段、租户条件、外部事务及回读失败回滚。按动作给出的键序返回，每次回调上限 200，不受默认页长影响。重复键、缺行及非唯一视图键拒绝整批。只写和空键集不追加回读 SQL，读取简单字段或普通本地关联按批次一次回读。接口见[扩展文档](../extensions.md#业务动作返回资源记录)。删除继续使用原撤销动作。
+[独立资源](../../action_rows_test.go)和 [CMS](../../tests/cms/content.spec.ts) 覆盖单条、批量、空结果、字段别名与片段、关联、拒绝读字段、租户条件、外部事务及回读失败回滚。按动作给出的键序返回，每次回调上限 200，不受默认页长影响。重复键、缺行及非唯一视图键拒绝整批。只写和空键集不追加回读 SQL，读取简单字段或普通本地关联按批次一次回读。接口见[扩展文档](../extensions.md#业务动作返回资源记录)。删除继续使用原撤销动作。
 
 ## 按条件选择动作目标
 
@@ -58,8 +58,8 @@ mutation { products(insert: {id: 4, name: "水"}) { id } }
 - 变量 `{}`
 - 预期结果　新增 4，由宿主绑定租户 A。空白名称按示例业务约束拒绝。
 - 执行检查　租户不在公开写入类型内，拒绝篡改。业务校验失败不得落库。
-- [宿主输入校验](../transactions.md#写入输入校验)将规则注册在表突变上。三库[上游数据测试](../../internal/graphjintest/replay_test.go)读取 `Example_insertInlineWithValidation` 的变量。缺失姓名由 GraphQL 必填变量拒绝，提供姓名后拒绝错误邮箱，修正邮箱后拒绝编号 1007 的纯空白姓名。另测空邮箱、超过 100 字符的邮箱和编号 1006。六次拒绝均为零条数据 SQL。修正后新增成功，独立 SQL 核对编号、姓名和邮箱，随后回滚。上游客户端声明的 `@constraint` 和一次返回多个错误的格式未对齐。
-- 预设验证　[宿主适配](../../internal/graphjintest/roles_test.go)把上游单个 `$user_id` 新增预设映射到 `Resource.Presets` 和 `Grant.Match`，取值来自可信身份。两种列名写法在测试桥归一，生产 schema 只公开一种。三库显式重放 `Example_insertWithPresets` 和 `Example_insertWithCamelToSnakeCase`，保留原始商品和关联账号断言。原文缺少变量声明，仍被拒绝。SQLite 原始种子的旧标签是普通文本，不能当作 JSON 数组读取。
+- [宿主输入校验](../transactions.md#写入输入校验)将规则注册在表突变上。三库[上游数据测试](../../tests/graphjin/replay_test.go)读取 `Example_insertInlineWithValidation` 的变量。缺失姓名由 GraphQL 必填变量拒绝，提供姓名后拒绝错误邮箱，修正邮箱后拒绝编号 1007 的纯空白姓名。另测空邮箱、超过 100 字符的邮箱和编号 1006。六次拒绝均为零条数据 SQL。修正后新增成功，独立 SQL 核对编号、姓名和邮箱，随后回滚。上游客户端声明的 `@constraint` 和一次返回多个错误的格式未对齐。
+- 预设验证　[宿主适配](../../tests/graphjin/roles_test.go)把上游单个 `$user_id` 新增预设映射到 `Resource.Presets` 和 `Grant.Match`，取值来自可信身份。两种列名写法在测试桥归一，生产 schema 只公开一种。三库显式重放 `Example_insertWithPresets` 和 `Example_insertWithCamelToSnakeCase`，保留原始商品和关联账号断言。原文缺少变量声明，仍被拒绝。SQLite 原始种子的旧标签是普通文本，不能当作 JSON 数组读取。
 - 原文与断言　[Example_insertInlineWithValidation](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L331) · [Example_insertWithPresets](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L410)
 
 ### 按请求提供新增默认值
@@ -79,7 +79,7 @@ mutation Rename($id: ID!) { products(id: $id, update: {name: "绿茶"}) { id nam
 - 执行检查　复用更新谓词与写权限，检查修改后可见性。禁止 id 和 where 并传。
 - 原文与断言　[Example_update](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/update_test.go#L61)
 
-[三库对照](../../internal/graphjintest/replay_test.go)从上游变量读取商品编号、名称和描述。将预期单对象包为一项列表，再核对返回的编号、名称以及独立 SQL 读出的描述。SQLite 和 PostgreSQL 通过 `RETURNING` 执行 1 条数据 SQL，MySQL 更新并回读共 2 条。
+[三库对照](../../tests/graphjin/replay_test.go)从上游变量读取商品编号、名称和描述。将预期单对象包为一项列表，再核对返回的编号、名称以及独立 SQL 读出的描述。SQLite 和 PostgreSQL 通过 `RETURNING` 执行 1 条数据 SQL，MySQL 更新并回读共 2 条。
 
 ## M04 条件修改与保护 {#m04}
 
@@ -113,7 +113,7 @@ mutation { products(upsert: {id: 1, name: "新茶"}) { name } }
 
 [宿主预设](22-compatibility.md#按宿主预设判断唯一键冲突)可以提供全部或部分唯一键。冲突回读必须使用实际写入值，查询时检查所有公开目标列的过滤权限。唯一键包含隐藏租户列时，归属由 Grant.Tenant 确定，新增和回读均须授权。自省只列出「租户（服务端）」和其余成员。见[租户唯一键](22-compatibility.md#租户唯一键和订阅初始化)。
 
-[非目标约束专项](../../internal/graphjintest/conflict_test.go)使用上游 categories 原表。101 字符名称触发长度检查，核对 PostgreSQL 23514、MySQL 3819、SQLite ErrConstraintCheck 和对应约束。客户端仅收到 operation failed 且无数据，SQL 确认零行。合法重试与同键不同名称请求都返回首次写入的单元素列表，每次独立读取数据库确认原值。
+[非目标约束专项](../../tests/graphjin/conflict_test.go)使用上游 categories 原表。101 字符名称触发长度检查，核对 PostgreSQL 23514、MySQL 3819、SQLite ErrConstraintCheck 和对应约束。客户端仅收到 operation failed 且无数据，SQL 确认零行。合法重试与同键不同名称请求都返回首次写入的单元素列表，每次独立读取数据库确认原值。
 
 三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，仅用于单行新增。三库均支持显式主键和唯一键。MySQL 省略主键要求 AUTO_INCREMENT
 
@@ -125,7 +125,7 @@ mutation { products(insert: {id: 1, name: "新茶"}, onConflict: get) { name } }
 - 预期结果　仍返回茶，记录不变。无关唯一约束错误必须保留。
 - 执行检查　并发插入只能出现一个胜者，其余请求在授权后回读。[三库竞争测试](../../conflict_test.go)使用八个并发调用者，核对不同租户、读写拒绝、其他唯一键、嵌套新增回滚和独立 SQL。PostgreSQL 额外等待数据库报告另一条 INSERT 正在被获胜事务阻塞，再提交获胜者，检查单独回读语句可见已提交的数据。
 - [唯一键回读](../../conflict_test.go)　使用数据库生成主键，按邮箱或地区与本地编号组合判断冲突。验证八路并发、同一行的跨租户请求、拒绝按邮箱过滤、空值或多组候选时零 SQL 和目录快照恢复。单行新增与冲突都使用一次写入与一次授权读取。PostgreSQL 和 SQLite 使用 RETURNING，MySQL 成功后取 LastInsertId，冲突时仅接受与目标表和索引名一致的 1062 错误。原元数据批量查询保留索引名，排除前缀和表达式索引。遇到已有记录时按唯一键查找，避免在同一语句快照中读取未提交的胜者。
-- [三库原查询专项](../../internal/graphjintest/conflict_test.go)　保留原请求、六个竞争者和禁止 UPDATE 的触发器。MySQL 上游 users.id 没有自增，在隔离的 LIKE 副本上仅补齐主键自增。逐一核对所有响应和独立 SQL 读取的唯一记录。另在第一个事务提交前确认第二次 INSERT 已到达。PostgreSQL 检查 pg_blocking_pids，MySQL 核对 InnoDB 阻塞事务编号，SQLite 通过连接授权回调观察 INSERT 准备并确认持锁期间未提前返回。SQLite 的观察不能直接读取锁等待关系。
+- [三库原查询专项](../../tests/graphjin/conflict_test.go)　保留原请求、六个竞争者和禁止 UPDATE 的触发器。MySQL 上游 users.id 没有自增，在隔离的 LIKE 副本上仅补齐主键自增。逐一核对所有响应和独立 SQL 读取的唯一记录。另在第一个事务提交前确认第二次 INSERT 已到达。PostgreSQL 检查 pg_blocking_pids，MySQL 核对 InnoDB 阻塞事务编号，SQLite 通过连接授权回调观察 INSERT 准备并确认持锁期间未提前返回。SQLite 的观察不能直接读取锁等待关系。
 - [上游并发断言](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L146-L211)以查询文本中的 `_gj_inserted_0` 和等待事件判断是否到达冲突点。2026-12-16 在独立 PostgreSQL 12 + PostGIS 3.3 上加载固定版本原表和种子，提取同一个突变并经自省转换。持有未提交的唯一邮箱，发起第二次新增。在 `pg_blocking_pids` 确认阻塞者是第一个事务时，等待语句没有该标记。提交后回读一行，编号为字符串 `9800123`，邮箱和姓名均为获胜记录的值。独立 SQL 核对该行仍存在且未被覆盖。上游还要求数字编号，严格回放仍记失败。持续回归由 [checkConflictWait](../../conflict_test.go) 使用数据库报告的阻塞关系验证。
 - 边界　依赖数据库事务隔离级别。持有旧快照的外部事务需要调用方处理序列化冲突或重新开始事务。本例没有验证与并发删除交错的场景。
 - 原文与断言　[TestInsertOnConflictGetHandlesConcurrentSQLiteWinner](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L227) · [TestInsertOnConflictGetPreservesUnrelatedConstraintErrors](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L135) · [TestInsertOnConflictGetRetriesPostgresStatementSnapshotRace](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L156) · [TestInsertOnConflictGetReturnsStoredRowUnchanged](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/insert_test.go#L57)
@@ -145,7 +145,7 @@ mutation { products(changes: [{id: 1, patch: {price: 11}}, {id: 2, patch: {price
 
 [带条件的批量更新](../operations.md#写入)在锁定主键时同时计算条件。每项可用 `expected` 检查该行原值，复用过滤字段权限，任一不符时整批失败。三库并发写同一快照只允许一个提交，冲突时只读一次，不执行派生输入处理。可写但未命中的行不进入写入和回读，主键缺失或跨租户仍拒绝整批。[TestAdminOperations](../../backend_test.go) 核对乱序输入、不同列、字段拒绝、空条件、未传变量、跨租户和 SQL 次数。[TestDerivedWritePaths](../../cms_test.go) 核对跳过的行不会消费暂存输入。
 
-[上游编译器用例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/bulk_update_dialects_test.go#L15-L46)按 SQL 字符串检查主键连接。[三库执行对照](../../internal/graphjintest/compiler_test.go)读取两份原始文档，按自省转为 `changes`。编译器使用的名称 `a`、`b` 不满足集成库的名称长度约束，整批拒绝且不标注具体行。改用 `aa`、`bb` 后，带 `where` 和省略 `where` 都只更新 1、2 号商品。每次锁定、合并更新、回读各一条 SQL。独立 SQL 对照全部 100 行。该对照不计入上游原断言统计。
+[上游编译器用例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/bulk_update_dialects_test.go#L15-L46)按 SQL 字符串检查主键连接。[三库执行对照](../../tests/graphjin/compiler_test.go)读取两份原始文档，按自省转为 `changes`。编译器使用的名称 `a`、`b` 不满足集成库的名称长度约束，整批拒绝且不标注具体行。改用 `aa`、`bb` 后，带 `where` 和省略 `where` 都只更新 1、2 号商品。每次锁定、合并更新、回读各一条 SQL。独立 SQL 对照全部 100 行。该对照不计入上游原断言统计。
 
 [批量修改失败的输入位置](../operations.md#批量修改失败的输入位置)使用提交时的下标。[TestChangeInputPath](../../validation_test.go) 在前一根已更新后触发错误，核对别名、原始错误码、过滤前的序号和整笔回滚。重复主键、空修改、非空列传 null 和无效条件可定位。过期快照、跨租户目标和合并 SQL 约束冲突不返回具体下标。[TestSnapshotRestore](../../snapshot_test.go) 核对恢复操作不暴露内部批改路径。
 
@@ -155,7 +155,7 @@ mutation { products(changes: [{id: 1, patch: {price: 11}}, {id: 2, patch: {price
 
 普通表的逐行更新与示例宿主的访问规则共用 [catalog.CaseAssignment](../../catalog/catalog.go)。它按主键生成单列 CASE 赋值表达式，未命中的行沿用原列，参数按主键、值的顺序绑定。普通表继续使用已有类型转换与 JSON 合并。示例宿主只负责三张业务表的锁定、原值校验、主体转移和字段映射。字段统一赋值时只绑定一个值。调用方须限定写入范围并在事务中执行，生成表达式本身不做授权。
 
-- [嵌套新增与批改](../../internal/graphjintest/qcode_conflict_test.go)　同一突变先新增父子记录，再按 expected 批改两行。次行条件失配时所有写入回滚，提交通知为零。成功后按 id 降序返回两行，冲突重试只回读已更新的记录。
+- [嵌套新增与批改](../../tests/graphjin/qcode_conflict_test.go)　同一突变先新增父子记录，再按 expected 批改两行。次行条件失配时所有写入回滚，提交通知为零。成功后按 id 降序返回两行，冲突重试只回读已更新的记录。
 
 ### 有序集合移动
 
@@ -184,7 +184,7 @@ mutation { first: products(id: 1, delete: true) { name } second: products(id: 2,
 
 ## M09 多根顺序与回滚 {#m09}
 
-[上游多别名对照](../../internal/graphjintest/replay_test.go)的 `alias_updates` 在 SQLite、PostgreSQL 和 MySQL 分别回放两根与三根更新。每例从真实自省补齐变量声明，在同一外部事务执行上游变更和恢复文档。每次写入独立查询商品名称，核对 87、88 以及 81、82、83 号商品和各别名的一项列表，结束后回滚测试事务。原断言尝试将每个根解码为单个对象，继续保留差异。
+[上游多别名对照](../../tests/graphjin/replay_test.go)的 `alias_updates` 在 SQLite、PostgreSQL 和 MySQL 分别回放两根与三根更新。每例从真实自省补齐变量声明，在同一外部事务执行上游变更和恢复文档。每次写入独立查询商品名称，核对 87、88 以及 81、82、83 号商品和各别名的一项列表，结束后回滚测试事务。原断言尝试将每个根解码为单个对象，继续保留差异。
 
 三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 

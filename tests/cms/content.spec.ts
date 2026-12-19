@@ -1,4 +1,4 @@
-import { guide } from './guide.mjs'
+import { guide } from '../client/guide.mjs'
 import { createClient } from 'graphql-sse'
 import { createServer } from 'node:http'
 import { once } from 'node:events'

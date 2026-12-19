@@ -425,7 +425,7 @@ query PeriodReadings {
 
 ## PostgreSQL 表返回函数
 
-内置的签名发现支持 PostgreSQL。其他宿主可用已有的 `catalog.TableFunctions` 在方言中登记已审核的只读函数，提供精确的参数类型、结果列和绑定占位符。见[MySQL 和 SQLite 的 JSON 函数示例](../internal/graphjintest/data_function_test.go)。示例显式提供各自的数据库函数，未启用任意函数发现。函数名和输出定义来自可信宿主，客户端只能传入自省中声明的参数。
+内置的签名发现支持 PostgreSQL。其他宿主可用已有的 `catalog.TableFunctions` 在方言中登记已审核的只读函数，提供精确的参数类型、结果列和绑定占位符。见[MySQL 和 SQLite 的 JSON 函数示例](../tests/graphjin/data_function_test.go)。示例显式提供各自的数据库函数，未启用任意函数发现。函数名和输出定义来自可信宿主，客户端只能传入自省中声明的参数。
 
 在返回表的 `Resource.Functions` 中按公开根字段名登记 `TableFunction`。函数与表须同 schema，要求当前连接可执行、按调用者权限运行、稳定或不可变，允许返回登记表的单行或行集合。构建时核对准确签名。只登记经宿主审核、按原表语义返回真实行的函数。外层行权限不能防止函数内部读取或泄露其他数据。
 

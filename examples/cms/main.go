@@ -233,7 +233,7 @@ func main() {
 		ctx := context.WithValue(r.Context(), clientKey{}, requestClient(r))
 		e.ServeHTTP(w, r.WithContext(context.WithValue(ctx, identity{}, who)))
 	})
-	mux.Handle("/", http.FileServer(http.Dir("../../cms/dist")))
+	mux.Handle("/", http.FileServer(http.Dir("ui/dist")))
 	if !strings.HasPrefix(*addr, "127.0.0.1:") {
 		log.Fatal("示例仅允许本机访问")
 	}
