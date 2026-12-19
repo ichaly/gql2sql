@@ -42,6 +42,7 @@ type tableSchema struct {
 	searchKinds               []string
 	headlines                 []string
 	output                    gql.Fields
+	write                     gql.Field // Standard mutation, independent of custom actions sharing a table name.
 	displayLinks              []string
 	display                   string
 	maxLimit                  int
@@ -93,6 +94,8 @@ type tableRelation struct {
 	walk        gql.FieldConfigArgument
 }
 
+var standardOperations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
+
 func (my *model) allows(op string) bool {
 	return my.Operations == nil || slices.Contains(my.Operations, op)
 }
@@ -103,13 +106,14 @@ func inputArg(t gql.Input, description string) *gql.ArgumentConfig {
 	return &gql.ArgumentConfig{Type: t, Description: description}
 }
 
-var orderDirections = map[string]struct{ sql, description string }{
-	"asc":            {"ASC", "升序。"},
-	"desc":           {"DESC", "降序。"},
-	"ascNullsFirst":  {"ASC NULLS FIRST", "升序，空值在前。"},
-	"ascNullsLast":   {"ASC NULLS LAST", "升序，空值在后。"},
-	"descNullsFirst": {"DESC NULLS FIRST", "降序，空值在前。"},
-	"descNullsLast":  {"DESC NULLS LAST", "降序，空值在后。"},
+// Forward and reverse index scans invert both comparison and NULL placement.
+var orderDirections = map[string]struct{ sql, reverse, description string }{
+	"asc":            {"ASC", "DESC", "升序。"},
+	"desc":           {"DESC", "ASC", "降序。"},
+	"ascNullsFirst":  {"ASC NULLS FIRST", "DESC NULLS LAST", "升序，空值在前。"},
+	"ascNullsLast":   {"ASC NULLS LAST", "DESC NULLS FIRST", "升序，空值在后。"},
+	"descNullsFirst": {"DESC NULLS FIRST", "ASC NULLS LAST", "降序，空值在前。"},
+	"descNullsLast":  {"DESC NULLS LAST", "ASC NULLS FIRST", "降序，空值在后。"},
 }
 
 func sortDirections() *gql.Enum {
@@ -624,10 +628,7 @@ func linkTableSchemas(tables map[string]*tableSchema, d catalog.Dialect, unique 
 			if counts[l.target] > 1 || target.relations[reverse].target != nil || target.model.types[reverse] != nil {
 				reverse += "_by_" + name
 			}
-			reverseKeys := make([]joinKey, len(l.keys))
-			for i, k := range l.keys {
-				reverseKeys[i] = joinKey{k.child, k.parent}
-			}
+			reverseKeys := mapSlice(l.keys, func(k joinKey) joinKey { return joinKey{k.child, k.parent} })
 			if err := add(target, reverse, tableRelation{target: t, keys: reverseKeys, list: true}); err != nil {
 				return err
 			}
@@ -710,15 +711,4 @@ func (my *tableSchema) conditionArg() *gql.ArgumentConfig {
 
 func (my *tableSchema) conditional(col string, fields []*ast.Field) bool {
 	return slices.Contains(my.model.Conditional, col) && slices.ContainsFunc(fields, func(field *ast.Field) bool { return len(field.Arguments) > 0 })
-}
-
-func (my *tableSchema) selected(info gql.ResolveInfo) map[string][]*ast.Field {
-	fields := fieldsFor(info, my.row)
-	for name, v := range fields {
-		if col := my.column(name); col != name {
-			delete(fields, name)
-			fields[col] = v
-		}
-	}
-	return fields
 }

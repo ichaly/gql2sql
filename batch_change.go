@@ -79,8 +79,7 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 		return nil, err
 	}
 	m := my.model
-	ids, patches := batch.ids, batch.patches
-	access := m.inputNames(batch.inputs, patches...)
+	ids := batch.ids
 	c := tableCompiler{engine: e, dialect: e.dialect}
 	var condition string
 	filters := []string{m.key}
@@ -120,7 +119,7 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 		}
 		filters = sortedKeys(used)
 	}
-	g, err := e.authorize(p.Context, m, Access{Action: "update", Inputs: access, Filters: filters, Fields: slices.Concat(access, filters)})
+	g, err := e.authorize(p.Context, m, m.changeAccess("update", filters, nil, batch))
 	if err != nil {
 		return nil, err
 	}

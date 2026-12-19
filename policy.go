@@ -78,6 +78,17 @@ func (my Access) CoversFields(columns []string, grants ...map[string]bool) bool 
 	return true
 }
 
+// Batch updates authorize the union of every patch, including nested JSON members.
+func (my *model) changeAccess(op string, filters []string, patch map[string]any, batch *changeSet) Access {
+	var inputs []string
+	if batch != nil {
+		inputs = my.inputNames(batch.inputs, batch.patches...)
+	} else {
+		inputs = my.inputNames(sortedKeys(patch), patch)
+	}
+	return Access{Action: op, Inputs: inputs, Filters: filters, Fields: slices.Concat(inputs, filters)}
+}
+
 func (my *Engine) authorize(ctx context.Context, m *model, a Access) (Grant, error) {
 	if len(m.jsonPaths) != 0 {
 		a.Inputs = jsonSources(a.Inputs)
@@ -301,10 +312,6 @@ func (my Access) readSet(column, kind string, n int) bool {
 
 func (my *statement) restrict(match map[string]any) {
 	my.conditions = my.appendScope(my.conditions, "", match)
-}
-
-func (my *tableCompiler) scope(alias string, g Grant) []string {
-	return my.appendScope(nil, alias+".", g.Match)
 }
 
 func (my *statement) appendScope(out []string, prefix string, match map[string]any) []string {

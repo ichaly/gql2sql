@@ -180,10 +180,7 @@ func (my *tableSchema) selectActionKeys(e *Engine, p gql.ResolveParams, runner R
 			// Reuse normal update authorization, bindings and validation. Never
 			// re-evaluate a selector that the patch itself may invalidate.
 			for batch := range slices.Chunk(selected, actionBatch) {
-				ids := make([]any, len(batch))
-				for i, item := range batch {
-					ids[i] = item.(map[string]any)["id"]
-				}
+				ids := mapSlice(batch, func(item any) any { return item.(map[string]any)["id"] })
 				where := map[string]any{my.names[my.model.key]: map[string]any{"in": ids}}
 				update := p
 				update.Args = map[string]any{"where": where, "update": patch, "expectedCount": len(ids), "returnRows": false}
@@ -212,11 +209,9 @@ func (my *tableSchema) selectActionKeys(e *Engine, p gql.ResolveParams, runner R
 	return func(yield func(map[string]any) bool) {
 		for batch := range slices.Chunk(selected, actionBatch) {
 			if changes {
-				items := make([]any, len(batch))
-				for i, id := range batch {
-					items[i] = map[string]any{"id": id, "patch": maps.Clone(patch)}
-				}
-				batch = items
+				batch = mapSlice(batch, func(id any) any {
+					return map[string]any{"id": id, "patch": maps.Clone(patch)}
+				})
 			}
 			if !yield(map[string]any{key: batch}) {
 				return

@@ -365,6 +365,8 @@ ping 和 serverInfo 都不触发依赖检查。Info 按请求控制实例信息�
 
 ## 字段与动作
 
+扩展用 `Table.Supports(op)` 判断表是否提供标准操作。`get` 需要查询公开 `id` 参数，`create`、`update`、`delete` 分别对应标准突变中的 `insert`、`update`、`delete` 参数。只开放删除的表只支持这一个写操作。自定义动作和未知名称返回 `false`。当前请求能否执行操作还需用 `Table.Allowed(ctx, access)` 核对权限。
+
 例如，给 Product 注册以 name 为键的 label 加载器后，客户端可以选取计算字段：
 
 ```graphql

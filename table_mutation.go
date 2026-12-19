@@ -86,10 +86,10 @@ func (my *tableSchema) conflictTarget(items []any) (*catalog.UniqueKey, error) {
 	return target, nil
 }
 
-func (my *tableSchema) mutation(e *Engine) *gql.Field {
+func (my *tableSchema) mutation(e *Engine) gql.Field {
 	m := my.model
 	if e.readOnly || m.View != nil || m.key == "" {
-		return nil
+		return gql.Field{}
 	}
 	args := gql.FieldConfigArgument{}
 	key := m.columns[m.key]
@@ -174,7 +174,7 @@ func (my *tableSchema) mutation(e *Engine) *gql.Field {
 		args["delete"] = inputArg(gql.Boolean, "传 true 删除符合 where 的行；返回删除前可读的快照。")
 	}
 	if len(args) == 0 {
-		return nil
+		return gql.Field{}
 	}
 	args["returnRows"] = &gql.ArgumentConfig{Type: gql.Boolean, DefaultValue: true, Description: "设为 false 时不回读记录，成功后返回空列表。不能与 orderBy、returning 或 onConflict 合用。"}
 	args["orderBy"] = inputArg(my.args["orderBy"].Type, "仅对返回的可见行排序，不影响写入范围和顺序。")
@@ -185,7 +185,7 @@ func (my *tableSchema) mutation(e *Engine) *gql.Field {
 			args["id"] = inputArg(gql.ID, "按主键更新或删除，与 where 二选一。")
 		}
 	}
-	return &gql.Field{Type: required(gql.NewList(required(my.row))), Args: args, Description: "选择一种写操作并返回可读行，支持选择普通字段和关联。多个 mutation 根字段按文档顺序执行，失败一起回滚。", Resolve: func(p gql.ResolveParams) (any, error) {
+	return gql.Field{Type: required(gql.NewList(required(my.row))), Args: args, Description: "选择一种写操作并返回可读行，支持选择普通字段和关联。多个 mutation 根字段按文档顺序执行，失败一起回滚。", Resolve: func(p gql.ResolveParams) (any, error) {
 		return my.writeTable(e, p)
 	}}
 }
@@ -254,6 +254,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		return nil, errors.New("update and delete require a selector, insert and upsert forbid one")
 	}
 	var ids []any
+	var scopes []Grant
 	if op == "insert" || op == "upsert" {
 		items, _ := p.Args[op].([]any)
 		if op == "upsert" {
@@ -298,8 +299,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		if err != nil {
 			return nil, err
 		}
-		inputs, filters := m.inputNames(sortedKeys(patch), patch), sortedKeys(used)
-		g, err := e.authorize(p.Context, m, Access{Action: op, Inputs: inputs, Filters: filters, Fields: slices.Concat(inputs, filters)})
+		g, err := e.authorize(p.Context, m, m.changeAccess(op, sortedKeys(used), patch, nil))
 		if err != nil {
 			return nil, err
 		}
@@ -336,35 +336,29 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 				return nil, err
 			}
 		}
-		if checked && discard {
-			if err := my.changeRows(p.Context, e, runner, op, patch, ids, g); err != nil {
-				return nil, err
+		// Checked writes without a result already hold the complete target set.
+		if !checked || !discard {
+			if data, used, err := my.directChange(e, p, runner, op, patch, g, filter, ids); used || err != nil {
+				return data, err
 			}
-			return []map[string]any{}, nil
-		}
-		if data, used, err := my.directChange(e, p, runner, op, patch, g, filter, ids); used || err != nil {
-			return data, err
 		}
 		if len(ids) == 0 {
-			if op == "update" && len(filter) == 1 && !m.checksPatch(patch) {
-				if id := equalValue(filter[my.names[m.key]]); id != nil {
-					ids := []any{id}
-					if err := my.changeRows(p.Context, e, runner, op, patch, ids, g); err != nil {
-						return nil, err
-					}
-					return my.returnRows(e, p, runner, ids, g)
+			id := equalValue(filter[my.names[m.key]])
+			if op == "update" && len(filter) == 1 && id != nil && !m.checksPatch(patch) {
+				// No pre-read: restrict the returned key to the update grant as well.
+				ids, scopes = []any{id}, []Grant{g}
+			} else {
+				ids, err = my.lockKeys(p.Context, e, runner, s)
+				if err != nil {
+					return nil, err
 				}
-			}
-			ids, err = my.lockKeys(p.Context, e, runner, s)
-			if err != nil {
-				return nil, err
-			}
-			if len(ids) == 0 {
-				return []map[string]any{}, nil
+				if len(ids) == 0 {
+					return []map[string]any{}, nil
+				}
 			}
 		}
 		var before []map[string]any
-		if op == "delete" {
+		if op == "delete" && !discard {
 			before, err = my.returnRows(e, p, runner, ids)
 			if err != nil {
 				return nil, err
@@ -373,11 +367,11 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		if err := my.changeRows(p.Context, e, runner, op, patch, ids, g); err != nil {
 			return nil, err
 		}
-		if op == "delete" {
+		if op == "delete" && !discard {
 			return before, nil
 		}
 	}
-	return my.returnRows(e, p, runner, append(ids, children...))
+	return my.returnRows(e, p, runner, append(ids, children...), scopes...)
 }
 
 // bindWrites reports whether binding may change state before the main write.
@@ -432,13 +426,9 @@ func (my *Engine) queryKeys(ctx context.Context, runner Runner, query string, ar
 
 func (my *tableSchema) changeRows(ctx context.Context, e *Engine, runner Runner, op string, patch map[string]any, ids []any, g Grant) error {
 	s := statement{dialect: e.dialect}
-	query := "DELETE FROM " + catalog.TableSQL(e.dialect, my.model.Table)
-	if op == "update" {
-		sets, err := my.assign(ctx, &s, patch, g)
-		if err != nil {
-			return err
-		}
-		query = "UPDATE " + catalog.TableSQL(e.dialect, my.model.Table) + " SET " + sets
+	query, err := my.changeSQL(ctx, &s, op, patch, g)
+	if err != nil {
+		return err
 	}
 	// Bind the patch once. Each chunk starts at the same placeholder offset.
 	for part := range slices.Chunk(ids, 200) {
@@ -463,8 +453,7 @@ func (my *tableSchema) updateExisting(e *Engine, ctx context.Context, runner Run
 		delete(patch, col)
 	}
 	delete(patch, m.key)
-	fields := m.inputNames(sortedKeys(patch), patch)
-	grant, err := e.authorize(ctx, m, Access{Action: "update", Inputs: fields, Filters: []string{m.key}, Fields: append(slices.Clone(fields), m.key)})
+	grant, err := e.authorize(ctx, m, m.changeAccess("update", []string{m.key}, patch, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -518,7 +507,7 @@ func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner,
 		}
 		where := []string{inList(&c.statement, alias+"."+e.dialect.Quote(my.model.key), ids)}
 		for _, scope := range scopes {
-			where = append(where, c.scope(alias, scope)...)
+			where = c.appendScope(where, alias+".", scope.Match)
 		}
 		return strings.Join(where, " AND "), nil
 	})
@@ -572,7 +561,11 @@ func (my *tableSchema) validatePatch(patch map[string]any, g Grant) error {
 	return nil
 }
 
-func (my *tableSchema) assign(ctx context.Context, s *statement, patch map[string]any, g Grant) (string, error) {
+func (my *tableSchema) changeSQL(ctx context.Context, s *statement, op string, patch map[string]any, g Grant) (string, error) {
+	table := catalog.TableSQL(s.dialect, my.model.Table)
+	if op == "delete" {
+		return "DELETE FROM " + table, nil
+	}
 	if err := my.validatePatch(patch, g); err != nil {
 		return "", err
 	}
@@ -580,11 +573,11 @@ func (my *tableSchema) assign(ctx context.Context, s *statement, patch map[strin
 	if err := my.model.prepareWrite(ctx, patch, g.Match, false); err != nil {
 		return "", err
 	}
-	var sets []string
-	for _, f := range sortedKeys(patch) {
-		sets = append(sets, s.dialect.Quote(f)+"="+s.assignment(my.model, f, patch[f]))
+	sets := sortedKeys(patch)
+	for i, f := range sets {
+		sets[i] = s.dialect.Quote(f) + "=" + s.assignment(my.model, f, patch[f])
 	}
-	return strings.Join(sets, ","), nil
+	return "UPDATE " + table + " SET " + strings.Join(sets, ","), nil
 }
 
 // A native RETURNING can deliver scalar rows directly if the write already
@@ -601,7 +594,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		if _, ok := e.dialect.(interface{ ReturningKey(string) string }); !ok || p.Args["orderBy"] != nil || p.Args["returning"] != nil {
 			return nil, false, nil
 		}
-		selected = my.selected(p.Info)
+		selected = fieldsFor(p.Info, my)
 		delete(selected, "__typename")
 		keys = sortedKeys(selected)
 		for _, f := range keys {
@@ -618,19 +611,14 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		}
 	}
 	c := tableCompiler{engine: e, dialect: e.dialect}
-	table := catalog.TableSQL(e.dialect, m.Table)
-	query := "DELETE FROM " + table
-	if op == "update" {
-		sets, err := my.assign(p.Context, &c.statement, patch, grant)
-		if err != nil {
-			return nil, true, err
-		}
-		query = "UPDATE " + table + " SET " + sets
+	query, err := my.changeSQL(p.Context, &c.statement, op, patch, grant)
+	if err != nil {
+		return nil, true, err
 	}
 	if len(locked) > 0 {
 		matchIDs(&c.statement, m.key, locked)
 	} else {
-		term, err := c.predicate(p.Context, my, table, filter, map[string]bool{}, 0, nil)
+		term, err := c.predicate(p.Context, my, catalog.TableSQL(e.dialect, m.Table), filter, map[string]bool{}, 0, nil)
 		if err != nil {
 			return nil, true, err
 		}
@@ -643,10 +631,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		}
 		return []map[string]any{}, true, nil
 	}
-	names := make([]string, len(keys))
-	for i, f := range keys {
-		names[i] = my.value(e.dialect, "", f)
-	}
+	names := mapSlice(keys, func(f string) string { return my.value(e.dialect, "", f) })
 	if len(names) == 0 {
 		names = []string{"1"}
 		keys = []string{"_unit"}

@@ -96,18 +96,8 @@ func (my *tableProjection) report(ctx context.Context, c *tableCompiler, prefix 
 }
 
 func explicitLimit(f *ast.Field, vars map[string]any) bool {
-	return slices.ContainsFunc(f.Arguments, func(a *ast.Argument) bool {
-		if a.Name.Value != "limit" {
-			return false
-		}
-		if _, ok := a.Value.(*ast.NullValue); ok {
-			return false
-		}
-		if v, ok := a.Value.(*ast.Variable); ok {
-			return vars[v.Name.Value] != nil
-		}
-		return true
-	})
+	value, given := inputLiteral(argument(f.Arguments, "limit"), gql.Int, vars)
+	return given && value != nil
 }
 
 // NameHint suggests a public field for a selected key. Relationship is

@@ -128,13 +128,8 @@ func (my *Engine) planSubscription(req *operationRequest) (*PreparedSubscription
 	if op.Operation != ast.OperationTypeSubscription {
 		return nil, errors.New(expected)
 	}
-	control := false
-	if my.managed {
-		admin, other := rootKinds(parsed, op, ManagementField)
-		control = admin > 0 && other == 0
-		if req.unregistered && !control {
-			return nil, errors.New("unregistered document")
-		}
+	if req.unregistered && !req.control() {
+		return nil, errors.New("unregistered document")
 	}
 	vars, err := subscriptionVariables(op, req.Variables)
 	if err != nil {
@@ -143,7 +138,7 @@ func (my *Engine) planSubscription(req *operationRequest) (*PreparedSubscription
 	if err := my.validateVariables(op, vars); err != nil {
 		return nil, err
 	}
-	return &PreparedSubscription{engine: my, name: req.Operation, doc: variableDefaults(parsed, vars), vars: vars, control: control}, nil
+	return &PreparedSubscription{engine: my, name: req.Operation, doc: variableDefaults(parsed, vars), vars: vars, control: req.control()}, nil
 }
 
 // Use graphql-go's subscription source step to coerce arguments without

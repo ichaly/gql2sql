@@ -188,7 +188,7 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 				// Keep the discriminator inside EXISTS so NOT also matches null references.
 				link += " AND " + my.discriminator(alias, u.kind) + "=" + my.bind(tag)
 			}
-			conditions := append([]string{condition, link}, my.scope(child, grant)...)
+			conditions := my.appendScope([]string{condition, link}, child+".", grant.Match)
 			query := "SELECT 1 FROM " + rel.target.source(my.dialect, alias) + " " + child + " WHERE " + strings.Join(conditions, " AND ")
 			// MySQL 8.4 can decorrelate JSON_TABLE under EXISTS and drop
 			// matches. Keep the array expansion local to this parent.

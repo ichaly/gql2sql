@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
+	gql "github.com/gql-go/graphql"
 )
 
 type joinKey struct{ parent, child string }
@@ -42,6 +43,10 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, t
 			my.References[field] != "" || refKey && my.References[refName] != ""
 		if occupied || !identifier.MatchString(field) {
 			return fmt.Errorf("%s.%s: invalid or conflicting relation name", my.Name, field)
+		}
+		// A scalar foreign key to an ID uses the same input type, even inside a composite primary key.
+		if len(keys) == 1 && keys[0].child == target.key && my.types[keys[0].parent] != nil {
+			my.types[keys[0].parent] = gql.ID
 		}
 		my.links[field] = link{keys, target}
 		return nil
@@ -131,10 +136,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, t
 			}
 			field := target.PublicName
 			if counts[target.Table] > 1 || my.columns[field].Name != "" || my.links[field].target != nil {
-				parts := make([]string, len(keys))
-				for i, key := range keys {
-					parts[i] = key.parent
-				}
+				parts := mapSlice(keys, func(key joinKey) string { return key.parent })
 				field += "_by_" + strings.Join(parts, "_")
 			}
 			if err := add(field, target, keys...); err != nil {

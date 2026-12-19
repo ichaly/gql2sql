@@ -126,10 +126,7 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 		cache = nil
 	}
 	if single && cache == nil {
-		keys := make([]string, len(r.projection.slots))
-		for i, slot := range r.projection.slots {
-			keys[i] = slot.name
-		}
+		keys := mapSlice(r.projection.slots, func(slot querySlot) string { return slot.name })
 		if len(keys) == 0 {
 			keys = []string{"_unit"}
 		}
@@ -143,10 +140,7 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 		r.projection.rows = rows
 		return r.projection.complete(c.engine, ctx, runner)
 	}
-	expressions := make([]string, len(my.roots))
-	for i, root := range my.roots {
-		expressions[i] = root.render(false)
-	}
+	expressions := mapSlice(my.roots, func(root rootSelection) string { return root.render(false) })
 	var probe any
 	if c.probe != "" {
 		expressions = append(expressions, c.probe)
@@ -229,7 +223,7 @@ func (my *tableProjection) unpack(c *tableCompiler, row []any, probe any) (map[s
 					collection[j] = child
 				} else {
 					if s.kind == "union" {
-						child["\x00type"] = s.child.model.object
+						child["\x00type"] = s.child.row
 					}
 					v = child
 				}
@@ -263,6 +257,117 @@ func (my *model) reference(field string) (string, string) {
 
 type joinCondition func(string, map[string]bool, *cursorGrants) (string, error)
 
+// Dimensions reflect the selected foreign keys as well as ordinary columns.
+// An explicit distinct list bypasses inference.
+func (my *tableProjection) dimensions() []string {
+	var keys []string
+	add := func(field string) {
+		if slices.Contains(my.model.Groups, field) {
+			keys = append(keys, field)
+		}
+	}
+	for f := range my.selected {
+		if rel, ok := my.relations[f]; ok {
+			for _, key := range rel.keys {
+				add(key.parent)
+			}
+		} else {
+			_, key := my.model.reference(f)
+			add(cmp.Or(key, f))
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+func (my *tableProjection) timeBuckets(d catalog.Dialect, col func(string) string, args, where map[string]any, groups []string, grouped bool) (map[string]string, error) {
+	input, ok := args["bucket"].(map[string]any)
+	if !ok {
+		if args["timeZone"] == nil {
+			return nil, nil
+		}
+		return nil, errors.New("timeZone requires bucket")
+	}
+	calendar, ok := d.(catalog.Calendar)
+	if !ok || !grouped || len(input) == 0 {
+		return nil, errors.New("bucket requires a temporal group and an aggregate")
+	}
+	buckets := make(map[string]string, len(input))
+	for name, raw := range input {
+		f := my.physical[name]
+		pattern, ok := raw.(catalog.CalendarUnit)
+		if !ok || my.selected[f] == nil || !slices.Contains(groups, f) {
+			return nil, fmt.Errorf("bucket requires a selected time group and unit for %s", name)
+		}
+		value := col(f)
+		var offset string
+		if zone, ok := args["timeZone"].(string); ok {
+			if my.model.columns[f].Type == "date" {
+				return nil, errors.New("timeZone requires a timestamp column")
+			}
+			var err error
+			offset, err = calendarOffset(value, zone, where[name])
+			if err != nil {
+				return nil, err
+			}
+		}
+		buckets[f] = calendar.TimeBucket(my.model.columns[f], value, pattern, offset)
+	}
+	return buckets, nil
+}
+
+// A path contributes to the cursor scope only when it changes membership or ordering.
+func (my *tableCompiler) columnJoins(ctx context.Context, t *tableSchema, alias string, links map[string]*columnJoin, filters map[string]bool, withCursor, orderByFormula bool) (string, map[string]Grant, error) {
+	var joins string
+	var cursorScopes map[string]Grant
+	for _, name := range sortedKeys(links) {
+		// Sorting by path places each shared prefix before its children.
+		src, from, edge := t, alias, name
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			parent := links[name[:i]]
+			src, from, edge = parent.target, parent.alias, name[i+1:]
+		}
+		rel := src.relations[edge]
+		access := links[name]
+		access.target = rel.target
+		if len(access.Filters) > 0 {
+			for _, k := range rel.keys {
+				filters[k.parent] = true
+			}
+		}
+		target := rel.target.model
+		grant, err := rel.joinGrant(ctx, my.engine, access.Access)
+		if err != nil {
+			return "", nil, err
+		}
+		bindMeasures := orderByFormula && len(access.measures) > 0 && withCursor
+		if bindMeasures || withCursor && len(access.Filters) > 0 {
+			ensureMap(&cursorScopes)[name] = grant
+		}
+		child := access.alias
+		link, err := my.join(ctx, rel, from, child, nil)
+		if err != nil {
+			return "", nil, err
+		}
+		conditions := my.appendScope([]string{link}, child+".", grant.Match)
+		if len(access.measures) > 0 {
+			stats, err := my.engine.authorize(ctx, target, Access{Action: "stats", Measures: access.measures, Fields: access.measures})
+			if err != nil {
+				return "", nil, err
+			}
+			if err = rel.checkPartition(stats, nil); err != nil {
+				return "", nil, err
+			}
+			if bindMeasures {
+				cursorScopes[name+"\x00stats"] = stats
+			}
+			conditions = my.appendScope(conditions, child+".", stats.Match)
+		}
+		joins += " LEFT JOIN " + catalog.TableSQL(my.dialect, target.Table) + " " + child + " ON " + strings.Join(conditions, " AND ")
+	}
+	return joins, cursorScopes, nil
+}
+
 func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args map[string]any, depth int, edge string, join joinCondition) (rootSelection, error) {
 	projection := &tableProjection{tableSchema: t}
 	root := rootSelection{projection: projection}
@@ -280,38 +385,15 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	relatedColumn := func(f string) (string, string, bool) {
 		return strings.Cut(f, "\x00")
 	}
-	var search indexedSearch
 	var priority []any
 	var priorityColumn string
 	const ordinal = "\x01"
-	var buckets map[string]string
-	expression := func(f string) string {
-		if sql := buckets[f]; sql != "" {
-			return sql
-		}
-		if f == ordinal {
-			return alias + "." + t.positionColumn
-		}
-		if f == "searchRank" && search.Rank != "" {
-			return search.Rank
-		}
-		if name, column, ok := relatedColumn(f); ok {
-			return t.relations[name].target.value(my.dialect, links[name].alias, column)
-		}
-		if x, ok := t.measures[f]; ok {
-			if x.column == "*" {
-				return "COUNT(*)"
-			}
-			return x.expression(col(x.column))
-		}
-		return col(f)
-	}
 	var selected map[string][]*ast.Field
 	if my.targets == nil {
-		selected = t.selected(p.Info)
+		selected = fieldsFor(p.Info, t)
 	}
 	projection.selected = selected
-	groups := []string{}
+	var groups []string
 	distinct, _ := args["distinct"].([]any)
 	for _, v := range distinct {
 		f, ok := v.(string)
@@ -335,10 +417,29 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	grouped := formula
 	formulaOrder := -1
 	windowed := false
-	orders := []string{}
-	directions := []string{}
-	addOrder := func(f, dir string) { orders = append(orders, f); directions = append(directions, dir) }
+	boundary := args["after"]
+	if before := args["before"]; before != nil {
+		if boundary != nil || args["follow"] == true {
+			return root, errors.New("before cannot be combined with after or follow")
+		}
+		boundary, root.backward = before, true
+	}
 	list, _ := args["orderBy"].([]any)
+	capacity := len(list)
+	if capacity > 0 {
+		capacity++
+	} // Allow room for a primary-key tie breaker.
+	orders := make([]string, 0, capacity)
+	directions := make([]string, 0, cap(orders))
+	var scan []string
+	addOrder := func(f, direction string) {
+		dir := orderDirections[direction]
+		orders = append(orders, f)
+		directions = append(directions, dir.sql)
+		if root.backward {
+			scan = append(scan, dir.reverse)
+		}
+	}
 	for _, item := range list {
 		name, v := singleOperand(item)
 		if name == "" {
@@ -351,7 +452,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			}
 			priority, priorityColumn = values, column
 			filters[column] = true
-			addOrder(ordinal, "ASC")
+			addOrder(ordinal, "asc")
 			continue
 		}
 		f := t.column(name)
@@ -370,8 +471,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			f, v = name+"\x00"+physical, value
 		}
 		direction, _ := v.(string)
-		dir := orderDirections[direction].sql
-		if dir == "" {
+		if orderDirections[direction].sql == "" {
 			return root, errors.New("invalid sort direction")
 		}
 		if x, ok := t.measures[f]; ok {
@@ -389,7 +489,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		} else if f != "searchRank" || m.fullText == nil {
 			return root, errors.New("invalid sort field")
 		}
-		addOrder(f, dir)
+		addOrder(f, direction)
 	}
 	for f := range selected {
 		if x, ok := t.measures[f]; ok {
@@ -400,56 +500,13 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			grouped = grouped || calc.grouped
 		}
 	}
-	// Resolve dimensions from the effective selection, before count-only
-	// authorization. An explicit distinct list fixes the grouping boundary.
 	if grouped && args["distinct"] == nil {
-		for f := range selected {
-			if rel, ok := t.relations[f]; ok {
-				for _, key := range rel.keys {
-					if slices.Contains(m.Groups, key.parent) {
-						groups = append(groups, key.parent)
-					}
-				}
-				continue
-			}
-			if _, key := m.reference(f); key != "" {
-				f = key
-			}
-			if slices.Contains(m.Groups, f) {
-				groups = append(groups, f)
-			}
-		}
-		slices.Sort(groups)
-		groups = slices.Compact(groups)
+		groups = projection.dimensions()
 	}
 	where, _ := args["where"].(map[string]any)
-	if input, ok := args["bucket"].(map[string]any); ok {
-		calendar, ok := my.dialect.(catalog.Calendar)
-		if !ok || !grouped || len(input) == 0 {
-			return root, errors.New("bucket requires a temporal group and an aggregate")
-		}
-		buckets = make(map[string]string, len(input))
-		for name, raw := range input {
-			f := t.physical[name]
-			pattern, ok := raw.(catalog.CalendarUnit)
-			if !ok || selected[f] == nil || !slices.Contains(groups, f) {
-				return root, fmt.Errorf("bucket requires a selected time group and unit for %s", name)
-			}
-			var offset string
-			if zone, ok := args["timeZone"].(string); ok {
-				if m.columns[f].Type == "date" {
-					return root, errors.New("timeZone requires a timestamp column")
-				}
-				var err error
-				offset, err = calendarOffset(col(f), zone, where[name])
-				if err != nil {
-					return root, err
-				}
-			}
-			buckets[f] = calendar.TimeBucket(m.columns[f], col(f), pattern, offset)
-		}
-	} else if args["timeZone"] != nil {
-		return root, errors.New("timeZone requires bucket")
+	buckets, err := projection.timeBuckets(my.dialect, col, args, where, groups, grouped)
+	if err != nil {
+		return root, err
 	}
 	for _, f := range groups {
 		measures[f] = true
@@ -460,15 +517,16 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	countOnly := !formula && grouped && len(groups) == 0 && len(measures) == 1 && measures["*"]
 	delete(measures, "*")
 	byID := args["id"] != nil
-	if !my.affected || depth > 0 {
+	returning := my.affected && depth == 0
+	if !returning {
 		if err := checkSelector(p.Info, args, false); err != nil {
 			return root, err
 		}
 	}
-	if (grouped || len(groups) > 0) && (byID || lookup || my.affected && depth == 0) {
+	if (grouped || len(groups) > 0) && (byID || lookup || returning) {
 		return root, errors.New("primary-key lookups and mutation results require row fields")
 	}
-	if grouped && !m.allows("stats") && !(countOnly && m.allows("count")) || !grouped && !m.allows("list") && !(byID && m.allows("get")) && !(my.affected && depth == 0) {
+	if grouped && !m.allows("stats") && !(countOnly && m.allows("count")) || !grouped && !m.allows("list") && !(byID && m.allows("get")) && !returning {
 		return root, errors.New("operation not enabled")
 	}
 	for _, f := range orders {
@@ -488,11 +546,14 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			if !grouped && len(m.keys) > 1 {
 				filters[key] = true
 			}
-			addOrder(key, "ASC")
+			addOrder(key, "asc")
 		}
 	}
+	if !root.backward {
+		scan = directions
+	}
+	var search indexedSearch
 	if m.fullText != nil {
-		var err error
 		search, err = my.compileSearch(t, alias, args, selected, orders, grouped)
 		if err != nil {
 			return root, err
@@ -500,23 +561,10 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	}
 	_, showCursor := selected["cursor"]
 	cursorSelected := (showCursor || args["follow"] == true) && m.allows("list") && m.types[m.key] != nil
-	boundary := args["after"]
-	scan := directions
-	if before := args["before"]; before != nil {
-		if boundary != nil || args["follow"] == true {
-			return root, errors.New("before cannot be combined with after or follow")
-		}
-		boundary = before
-		root.backward = true
-		// Cursor scope and JSON output retain the original order.
-		scan = make([]string, len(directions))
-		for i, dir := range directions {
-			scan[i] = reverseDirection[dir]
-		}
-	}
 	positionID, _ := boundary.(string)
 	token, signed := strings.CutPrefix(positionID, cursorPrefix)
-	if cursorSelected || signed {
+	withCursor := cursorSelected || signed
+	if withCursor {
 		if depth != 0 && edge == "" || my.affected || byID || len(orders) > 12 || len(token) > 11000 || !grouped && len(groups) > 0 {
 			return root, errors.New("cursor requires a root or relation list ordered by up to 12 readable sort keys")
 		}
@@ -539,8 +587,29 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 	}
 	var grants *cursorGrants
-	if (cursorSelected || signed) && (join != nil || where != nil || formulaOrder >= 0) {
+	if withCursor && (join != nil || where != nil || formulaOrder >= 0) {
 		grants = new(cursorGrants)
+	}
+	expression := func(f string) string {
+		if sql := buckets[f]; sql != "" {
+			return sql
+		}
+		if f == ordinal {
+			return alias + "." + t.positionColumn
+		}
+		if f == "searchRank" && search.Rank != "" {
+			return search.Rank
+		}
+		if name, column, ok := relatedColumn(f); ok {
+			return t.relations[name].target.value(my.dialect, links[name].alias, column)
+		}
+		if x, ok := t.measures[f]; ok {
+			if x.column == "*" {
+				return "COUNT(*)"
+			}
+			return x.expression(col(x.column))
+		}
+		return col(f)
 	}
 	var formulaSlot, formulaKey string
 	var formulaScope any
@@ -564,6 +633,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 		add(querySlot{name: f, kind: def.Type}, encoded)
 	}
+	rawKey := func(f string) bool { return !grouped || buckets[f] == "" && slices.Contains(groups, f) }
 	for _, f := range sortedKeys(selected) {
 		if f == "__typename" {
 			continue
@@ -640,7 +710,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 				reads[union.id], reads[union.kind] = true, true
 			}
 			for _, key := range rel.keys {
-				if grouped && (buckets[key.parent] != "" || !slices.Contains(groups, key.parent)) {
+				if !rawKey(key.parent) {
 					return root, fmt.Errorf("relationship %s requires %s in distinct", f, key.parent)
 				}
 				reads[key.parent] = true
@@ -648,14 +718,11 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			if !(formula && f == "aggregate") {
 				reads[f] = true
 			}
-			byAlias := map[string][]*ast.Field{}
-			for _, field := range selected[f] {
-				name := responseName(field)
-				byAlias[name] = append(byAlias[name], field)
-			}
+			aliases := fieldAliases(selected[f])
 			raw := conditional && cursorSelected && slices.Contains(orders, f)
-			for _, name := range sortedKeys(byAlias) {
-				field := byAlias[name][0]
+			for _, fields := range aliases {
+				field := fields[0]
+				name := responseName(field)
 				if conditional || calc != nil {
 					defs := t.args
 					if calc != nil {
@@ -670,7 +737,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 					}
 					// Bind the guard before the expression for positional placeholders.
 					var term string
-					if conditional && slices.ContainsFunc(field.Arguments, func(a *ast.Argument) bool { return a.Name.Value == "where" }) {
+					if conditional && argument(field.Arguments, "where") != nil {
 						input, _ := args["where"].(map[string]any)
 						var err error
 						term, err = my.predicate(p.Context, t, alias, input, filters, 0, nil)
@@ -704,10 +771,10 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 					continue
 				}
 				if formula && f == "aggregate" {
-					if len(byAlias) > 1 && formulaOrder >= 0 {
+					if len(aliases) > 1 && formulaOrder >= 0 {
 						return root, errors.New("aggregate ordering requires a single expression")
 					}
-					arg := nestedArguments(byAlias[name][0], p.Info.VariableValues, t.expr)
+					arg := nestedArguments(field, p.Info.VariableValues, t.expr)
 					sql, err := my.aggregate(t, alias, arg["expr"], measures, useLink, func(input map[string]any) (string, error) {
 						return my.predicate(p.Context, t, alias, input, filters, 0, grants)
 					})
@@ -721,7 +788,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 					continue
 				}
 				childParams := p
-				childParams.Info.FieldASTs = byAlias[name]
+				childParams.Info.FieldASTs = fields
 				if polymorphic {
 					projection.extraBranches += int16(len(union.branches) - 1)
 					if err := my.selectUnion(union, name, alias, childParams, depth, add); err != nil {
@@ -734,7 +801,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 				if rel.walk != nil {
 					defs = rel.walk
 				}
-				childArgs := nestedArguments(byAlias[name][0], p.Info.VariableValues, defs)
+				childArgs := nestedArguments(field, p.Info.VariableValues, defs)
 				if !rel.list {
 					childArgs["limit"] = 1
 				}
@@ -775,7 +842,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			continue
 		}
 		if name, k := m.reference(f); k != "" {
-			if grouped && (buckets[k] != "" || !slices.Contains(groups, k)) {
+			if !rawKey(k) {
 				return root, fmt.Errorf("%s must appear in distinct", k)
 			}
 			reads[f] = true
@@ -834,62 +901,16 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		if err != nil {
 			return root, err
 		}
-		params = make([]string, len(inputs))
-		for i, v := range inputs {
-			params[i] = my.bind(v)
-		}
+		params = mapSlice(inputs, my.bind)
 	}
 	// Bind join scopes after projection arguments and before WHERE, including
 	// for positional placeholders. Keep hidden targets out of the join only.
-	var joins string
 	if search.Source != "" {
 		my.args = append(my.args, search.Args...)
 	}
-	var cursorScopes map[string]Grant
-	for _, name := range sortedKeys(links) {
-		// Sorting by path places each shared prefix before its children.
-		src, from, edge := t, alias, name
-		if i := strings.LastIndexByte(name, '.'); i >= 0 {
-			parent := links[name[:i]]
-			src, from, edge = parent.target, parent.alias, name[i+1:]
-		}
-		rel := src.relations[edge]
-		access := links[name]
-		access.target = rel.target
-		if len(access.Filters) > 0 {
-			for _, k := range rel.keys {
-				filters[k.parent] = true
-			}
-		}
-		target := rel.target.model
-		grant, err := rel.joinGrant(p.Context, my.engine, access.Access)
-		if err != nil {
-			return root, err
-		}
-		bindMeasures := formulaOrder >= 0 && len(access.measures) > 0 && (cursorSelected || signed)
-		if bindMeasures || (cursorSelected || signed) && len(access.Filters) > 0 {
-			ensureMap(&cursorScopes)[name] = grant
-		}
-		child := access.alias
-		link, err := my.join(p.Context, rel, from, child, nil)
-		if err != nil {
-			return root, err
-		}
-		conditions := append([]string{link}, my.scope(child, grant)...)
-		if len(access.measures) > 0 {
-			stats, err := my.engine.authorize(p.Context, target, Access{Action: "stats", Measures: access.measures, Fields: access.measures})
-			if err != nil {
-				return root, err
-			}
-			if err = rel.checkPartition(stats, nil); err != nil {
-				return root, err
-			}
-			if bindMeasures {
-				cursorScopes[name+"\x00stats"] = stats
-			}
-			conditions = append(conditions, my.scope(child, stats)...)
-		}
-		joins += " LEFT JOIN " + catalog.TableSQL(my.dialect, target.Table) + " " + child + " ON " + strings.Join(conditions, " AND ")
+	joins, cursorScopes, err := my.columnJoins(p.Context, t, alias, links, filters, withCursor, formulaOrder >= 0)
+	if err != nil {
+		return root, err
 	}
 	var conditions []string
 	if byID {
@@ -907,8 +928,8 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	// Bind the outer predicate after the complete inner query on positional drivers.
 	outerSeek := boundary != nil && (windowed || grouped)
 	var seekValues []any
+	offset, _ := args["offset"].(int)
 	if boundary != nil && !signed {
-		offset, _ := args["offset"].(int)
 		if grouped || len(groups) > 0 || offset != 0 || len(orders) != 1 || orders[0] != m.key || directions[0] != "ASC" {
 			return root, errors.New("a raw cursor requires ascending primary-key order without offset")
 		}
@@ -931,7 +952,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 	}
 
-	partitioned := byID && slices.Contains(m.keys, m.PartitionKey) || my.affected && depth == 0
+	partitioned := byID && slices.Contains(m.keys, m.PartitionKey) || returning
 	walking := args["direction"] != nil
 	if walking {
 		filters[m.key] = true
@@ -994,7 +1015,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	}
 	root.point = byID || lookup
 	if m.Search.CrossField && args["search"] != nil {
-		if cursorSelected || signed {
+		if withCursor {
 			ensureMap(&cursorScopes)
 		}
 		checks := []Access{access}
@@ -1011,7 +1032,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 		conditions = append(conditions, predicate)
 	}
-	if cursorSelected || signed {
+	if withCursor {
 		scope := args["where"]
 		if priority != nil {
 			scope = []any{scope, priorityColumn, priority}
@@ -1052,7 +1073,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			// Bind public order names, but encode the actual projected values.
 			// A normalized GraphQL date can compare differently from stored SQL text.
 			dates, _ := my.dialect.(catalog.CursorDate)
-			var keys []string
+			cloned := false
 			for i, f := range orders {
 				key := formulaKey
 				if i != formulaOrder {
@@ -1072,19 +1093,17 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 					key = "\x00date\x00" + f
 					add(querySlot{name: key}, dates.CursorDate(expression(f)))
 				}
-				if keys == nil {
-					keys = slices.Clone(orders)
+				if !cloned {
+					cursor.fields = slices.Clone(orders)
+					cloned = true
 				}
-				keys[i] = key
-			}
-			if keys != nil {
-				cursor.fields = keys
+				cursor.fields[i] = key
 			}
 			cursor.lastOnly = !showCursor
 			projection.cursor = cursor
 		}
 		if signed {
-			if offset, _ := args["offset"].(int); offset != 0 {
+			if offset != 0 {
 				return root, errors.New("cursor cannot be combined with offset")
 			}
 			seekValues, err = cursor.Decode(positionID, len(cursor.fields))
@@ -1115,13 +1134,13 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		}
 		conditions = append(conditions, predicate)
 	}
-	conditions = append(conditions, my.scope(alias, grant)...)
+	conditions = my.appendScope(conditions, alias+".", grant.Match)
 	if target := my.targets; target != nil {
 		if m.Tenant != "" && grant.Tenant != target.Tenant {
 			return root, errors.New("access denied")
 		}
 		if !reflect.DeepEqual(grant.Match, target.Match) {
-			conditions = append(conditions, my.scope(alias, *target)...)
+			conditions = my.appendScope(conditions, alias+".", target.Match)
 		}
 	}
 	// Representative rows also require grouping access. Key batches must
@@ -1139,32 +1158,31 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 			return root, err
 		}
 		if !reflect.DeepEqual(grant.Match, extra.Match) {
-			conditions = append(conditions, my.scope(alias, extra)...)
+			conditions = my.appendScope(conditions, alias+".", extra.Match)
 		}
 	}
-	var ordering, window, directOrder []string
-	pageKey := "1"
+	orderName := func(i int) string {
+		if i == formulaOrder {
+			return formulaSlot
+		}
+		return "_o" + strconv.Itoa(i)
+	}
+	// Direct reads need the expression. Ranked rows also need it inside
+	// ROW_NUMBER. A JSON page and an outer seek sort by the projected names.
+	terms := make([]string, len(orders))
 	nulls, _ := my.dialect.(catalog.NullOrdering)
 	for i, f := range orders {
-		name := "_o" + strconv.Itoa(i)
-		expr := expression(f)
-		if i == formulaOrder {
-			name, expr = formulaSlot, formulaSlot
-		} else {
-			projections = append(projections, expr+" AS "+name)
+		expr := formulaSlot
+		if i != formulaOrder {
+			expr = expression(f)
+			projections = append(projections, expr+" AS "+orderName(i))
 		}
-		ordering = append(ordering, orderTerm(nulls, name, scan[i]))
-		// MySQL ONLY_FULL_GROUP_BY needs the projected alias for
-		// explicit null placement on a grouped expression.
-		if buckets[f] != "" && nulls != nil {
-			expr = "_v" + strconv.Itoa(slices.IndexFunc(projection.slots, func(s querySlot) bool { return s.name == f }))
-		}
-		directOrder = append(directOrder, orderTerm(nulls, expr, scan[i]))
-		// A formula reuses its projected _v slot instead of adding an _o column.
-		if len(orders) == 1 && directions[i] == "ASC" {
-			pageKey = "_pageRows." + name
-		} else {
-			window = append(window, orderTerm(nulls, "_pageRows."+name, directions[i]))
+		if root.flat && !outerSeek || my.targets != nil || !grouped && len(groups) > 0 {
+			// MySQL ONLY_FULL_GROUP_BY needs the projected alias for explicit null placement.
+			if buckets[f] != "" && nulls != nil {
+				expr = "_v" + strconv.Itoa(slices.IndexFunc(projection.slots, func(s querySlot) bool { return s.name == f }))
+			}
+			terms[i] = orderTerm(nulls, expr, scan[i])
 		}
 	}
 	parent := ""
@@ -1190,7 +1208,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		from += " WHERE " + strings.Join(conditions, " AND ")
 	}
 	if my.targets != nil {
-		root.target, err = my.targetSQL(t, alias, from, directOrder, args)
+		root.target, err = my.targetSQL(t, alias, from, terms, args)
 		return root, err
 	}
 	if len(groups) > 0 {
@@ -1199,14 +1217,11 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		if grouped && len(groups) == len(orders) {
 			groups = orders
 		}
-		keys := make([]string, len(groups))
-		for i, f := range groups {
-			keys[i] = expression(f)
-		}
+		keys := mapSlice(groups, expression)
 		if grouped {
 			from += " GROUP BY " + strings.Join(keys, ",")
 		} else {
-			projections = append(projections, "ROW_NUMBER() OVER (PARTITION BY "+strings.Join(keys, ",")+" ORDER BY "+strings.Join(directOrder, ",")+") AS _rank")
+			projections = append(projections, "ROW_NUMBER() OVER (PARTITION BY "+strings.Join(keys, ",")+" ORDER BY "+strings.Join(terms, ",")+") AS _rank")
 			from = " FROM (SELECT " + strings.Join(projections, ",") + from + ") _ranked WHERE _rank=1"
 			projections = []string{"_ranked.*"}
 		}
@@ -1223,11 +1238,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 				}
 			}
 			seek = my.seek(seekValues, scan, func(i int) (string, bool) {
-				name := "_o" + strconv.Itoa(i)
-				if i == formulaOrder {
-					name = formulaSlot
-				}
-				return name, buckets[orders[i]] == "" && m.columns[orders[i]].Required
+				return orderName(i), buckets[orders[i]] == "" && m.columns[orders[i]].Required
 			}, false)
 		} else {
 			seek = my.keyBoundary("_o0", boundary, root.backward)
@@ -1238,7 +1249,6 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	if !limited {
 		limit, limited = t.args["limit"].DefaultValue.(int)
 	}
-	offset, _ := args["offset"].(int)
 	if limit < 0 || limit > 200 || offset < 0 {
 		return root, errors.New("limit must be 0 to 200 and offset nonnegative")
 	}
@@ -1246,9 +1256,8 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	limit = min(limit, t.maxLimit)
 	if my.observer != nil {
 		field := p.Info.FieldASTs[0]
-		orders, _ := args["orderBy"].([]any)
 		page := &observedPage{Path: responseName(field), Limit: limit, NoLimit: !limited, Aggregate: grouped, Singular: byID,
-			TopN: len(orders) > 0 && limit == requested && explicitLimit(field, p.Info.VariableValues)}
+			TopN: len(list) > 0 && limit == requested && explicitLimit(field, p.Info.VariableValues)}
 		if grouped && len(groups) == 0 && limit != 0 {
 			page.NoLimit = true
 			page.Limit = 0
@@ -1265,7 +1274,7 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		limit, limited = 2, true
 	}
 	bounds := ""
-	if limited && (!my.affected || depth > 0) {
+	if limited && !returning {
 		bounds = " LIMIT " + my.bind(limit)
 	}
 	if offset > 0 {
@@ -1277,14 +1286,14 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 	// Delay rendering until the batch knows whether it needs a JSON envelope.
 	nested := my.json
 	root.render = func(direct bool) string {
-		fields, order, output := projections, ordering, "*"
+		fields, output := projections, "*"
 		if direct {
 			for i, expr := range native {
 				fields[i] = expr
 			}
 			n := len(projection.slots)
 			if !outerSeek {
-				fields, order = fields[:n], directOrder
+				fields = fields[:n]
 			} else {
 				// Keep native types and only return the data slots to readRows.
 				names := make([]string, n)
@@ -1298,16 +1307,28 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		if outerSeek {
 			page = "SELECT " + output + " FROM (" + page + ") _visible WHERE " + seek
 		}
-		if len(order) > 0 {
-			page += " ORDER BY " + strings.Join(order, ",")
+		// Each root is rendered once. Reuse the order buffer after its last consumer.
+		byAlias := func(prefix string, dirs []string) {
+			for i, dir := range dirs {
+				terms[i] = orderTerm(nulls, prefix+orderName(i), dir)
+			}
+		}
+		if !direct || outerSeek {
+			byAlias("", scan)
+		}
+		if len(terms) > 0 {
+			page += " ORDER BY " + strings.Join(terms, ",")
 		}
 		page += bounds
 		if direct {
 			return page
 		}
-		key := pageKey
-		if len(window) > 0 {
-			key = "ROW_NUMBER() OVER (ORDER BY " + strings.Join(window, ",") + ")"
+		key := "1"
+		if len(terms) == 1 && directions[0] == "ASC" {
+			key = "_pageRows." + orderName(0)
+		} else if len(terms) > 0 {
+			byAlias("_pageRows.", directions)
+			key = "ROW_NUMBER() OVER (ORDER BY " + strings.Join(terms, ",") + ")"
 		}
 		values := make([]string, len(projection.slots))
 		for i, slot := range projection.slots {
@@ -1374,7 +1395,7 @@ func (my *tableCompiler) join(ctx context.Context, rel tableRelation, parent, ch
 		return "", err
 	}
 	grants.add(grant)
-	conditions := append(my.scope("_bridge", grant), "_bridge."+q(rel.from)+"="+source)
+	conditions := append(my.appendScope(nil, "_bridge.", grant.Match), "_bridge."+q(rel.from)+"="+source)
 	return target + " IN (SELECT _bridge." + q(rel.to) + " FROM " + catalog.TableSQL(my.dialect, rel.pivot.Table) + " _bridge WHERE " + strings.Join(conditions, " AND ") + ")", nil
 }
 

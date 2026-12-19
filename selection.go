@@ -4,21 +4,17 @@ import (
 	"errors"
 	gql "github.com/gql-go/graphql"
 	"github.com/gql-go/graphql/language/ast"
-	"slices"
 )
 
 // Only the immediate projection is needed here. GraphQL handles output
 // completion and aliases; loaders sharing a field are called once per page.
-func selectedFields(info gql.ResolveInfo) map[string][]*ast.Field {
-	return fieldsFor(info, nil)
-}
-func fieldsFor(info gql.ResolveInfo, runtime *gql.Object) map[string][]*ast.Field {
+func fieldsFor(info gql.ResolveInfo, table *tableSchema) map[string][]*ast.Field {
 	matches := func(cond *ast.Named) bool {
-		if runtime == nil || cond == nil || cond.Name.Value == runtime.Name() {
+		if table == nil || cond == nil || cond.Name.Value == table.row.Name() {
 			return true
 		}
 		typ := info.Schema.Type(cond.Name.Value)
-		return gql.IsAbstractType(typ) && info.Schema.IsPossibleType(typ, runtime)
+		return gql.IsAbstractType(typ) && info.Schema.IsPossibleType(typ, table.row)
 	}
 	fields, seen := map[string][]*ast.Field{}, map[string]bool{}
 	var visit func(*ast.SelectionSet)
@@ -30,7 +26,11 @@ func fieldsFor(info gql.ResolveInfo, runtime *gql.Object) map[string][]*ast.Fiel
 			switch n := item.(type) {
 			case *ast.Field:
 				if included(n.Directives, info.VariableValues) {
-					fields[n.Name.Value] = append(fields[n.Name.Value], n)
+					name := n.Name.Value
+					if table != nil {
+						name = table.column(name)
+					}
+					fields[name] = append(fields[name], n)
 				}
 			case *ast.InlineFragment:
 				if matches(n.TypeCondition) && included(n.Directives, info.VariableValues) {
@@ -53,23 +53,21 @@ func fieldsFor(info gql.ResolveInfo, runtime *gql.Object) map[string][]*ast.Fiel
 	}
 	return fields
 }
+
+func argument(args []*ast.Argument, name string) ast.Value {
+	for _, arg := range args {
+		if arg.Name.Value == name {
+			return arg.Value
+		}
+	}
+	return nil
+}
+
 func included(ds []*ast.Directive, vars map[string]any) bool {
 	for _, d := range ds {
-		name := d.Name.Value
-		if name != "include" && name != "skip" {
-			continue
-		}
-		for _, a := range d.Arguments {
-			if a.Name.Value != "if" {
-				continue
-			}
-			var enabled bool
-			switch v := a.Value.(type) {
-			case *ast.BooleanValue:
-				enabled = v.Value
-			case *ast.Variable:
-				enabled, _ = vars[v.Name.Value].(bool)
-			}
+		if name := d.Name.Value; name == "skip" || name == "include" {
+			value, _ := inputLiteral(argument(d.Arguments, "if"), gql.Boolean, vars)
+			enabled, _ := value.(bool)
 			if name == "skip" && enabled || name == "include" && !enabled {
 				return false
 			}
@@ -78,9 +76,22 @@ func included(ds []*ast.Directive, vars map[string]any) bool {
 	return true
 }
 
+// Only repeated fields need grouping. Fragments with the same alias share a projection.
+func fieldAliases(fields []*ast.Field) [][]*ast.Field {
+	if len(fields) == 1 {
+		return [][]*ast.Field{fields}
+	}
+	aliases := map[string][]*ast.Field{}
+	for _, field := range fields {
+		name := responseName(field)
+		aliases[name] = append(aliases[name], field)
+	}
+	return mapSlice(sortedKeys(aliases), func(name string) []*ast.Field { return aliases[name] })
+}
+
 // Projection resolves fragments and directives once for all field checks in a resolver.
 func Projection(info gql.ResolveInfo) func(string) bool {
-	fields := selectedFields(info)
+	fields := fieldsFor(info, nil)
 	return func(name string) bool { return len(fields[name]) != 0 }
 }
 
@@ -99,6 +110,9 @@ func nestedArguments(field *ast.Field, vars map[string]any, defs gql.FieldConfig
 }
 
 func inputLiteral(v ast.Value, t gql.Input, vars map[string]any) (any, bool) {
+	if v == nil {
+		return nil, false
+	}
 	if _, ok := v.(*ast.NullValue); ok {
 		return nil, true
 	}
@@ -194,7 +208,7 @@ func checkSelector(info gql.ResolveInfo, args map[string]any, write bool) error 
 					return errors.New("id cannot be null or missing")
 				case !write && len(field.Arguments) != 1:
 					return errors.New("id cannot be combined with other arguments")
-				case write && slices.ContainsFunc(field.Arguments, func(a *ast.Argument) bool { return a.Name.Value == "where" }):
+				case write && argument(field.Arguments, "where") != nil:
 					return errors.New("id and where are mutually exclusive")
 				}
 			}

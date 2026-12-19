@@ -14,35 +14,35 @@ import (
 
 // Only expose direct foreign keys between two readable, updatable tables.
 // Resolve the next edge after every mutation has registered its inputs.
-func (my *tableSchema) relatedUpdates(roots gql.Fields) {
-	root := roots[my.model.PublicName]
-	if root == nil || root.Args["id"] == nil || root.Args["update"] == nil || !my.model.allows("list") {
+func (my *tableSchema) relatedUpdates() {
+	root := my.write.Args
+	if root["changes"] == nil || !my.model.allows("list") {
 		return
 	}
 	var fields gql.InputObjectConfigFieldMap
 	for name, rel := range my.relations {
 		t := rel.target
-		target := roots[t.model.PublicName]
-		if target == nil || t.embedded != nil || rel.array != noArray || rel.pivot != nil || len(rel.keys) == 0 || rel.walk != nil || target.Args["update"] == nil || target.Args["id"] == nil || !t.model.allows("list") {
+		target := t.write.Args
+		if t.embedded != nil || rel.array != noArray || rel.pivot != nil || len(rel.keys) == 0 || rel.walk != nil || target["changes"] == nil || !t.model.allows("list") {
 			continue
 		}
-		args := gql.InputObjectConfigFieldMap{"update": {Type: target.Args["update"].Type, Description: "修改已关联记录的指定列。不能变更当前连接键。"}}
+		args := gql.InputObjectConfigFieldMap{"update": {Type: target["update"].Type, Description: "修改已关联记录的指定列。不能变更当前连接键。"}}
 		if rel.list {
-			args["changes"] = &gql.InputObjectFieldConfig{Type: target.Args["changes"].Type, Description: "按主键分别修改已有子项。每个主键必须仍属于上级并满足自身的 expected。与 where、update、expectedCount 互斥。有下层 related 且提供非空 expected 时，空 patch 只校验并锁定本项。"}
+			args["changes"] = &gql.InputObjectFieldConfig{Type: target["changes"].Type, Description: "按主键分别修改已有子项。每个主键必须仍属于上级并满足自身的 expected。与 where、update、expectedCount 互斥。有下层 related 且提供非空 expected 时，空 patch 只校验并锁定本项。"}
 			args["expectedCount"] = &gql.InputObjectFieldConfig{Type: gql.Int, Description: "要求此层匹配的可写记录总数与指定值相同（1 至 200），不符时整次突变失败。"}
 			args["where"] = &gql.InputObjectFieldConfig{Type: t.where, Description: "与 update 一起使用，仅修改已关联并满足条件的可见记录。"}
 		} else {
 			args["update"].Type = required(args["update"].Type)
 		}
 		ensureMap(&fields)[name] = &gql.InputObjectFieldConfig{Description: "按已有外键更新 " + name + "，同时检查读取和修改权限。", Type: gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Related" + strcase.ToPascal(name) + "Update", Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
-			if next := target.Args["related"]; next != nil {
+			if next := target["related"]; next != nil {
 				args["related"] = &gql.InputObjectFieldConfig{Type: next.Type, Description: "以上一层命中的记录为范围，继续更新已有关系。最多八层。"}
 			}
 			return args
 		})})}
 	}
 	if len(fields) > 0 {
-		root.Args["related"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "RelatedUpdates", Fields: fields}), "与 update 一起使用，按 id 或 where 加 expectedCount:1 选择源记录。按已有关系更新目标行，不能同时改绑。最多八层，每条关系须命中 1 至 200 条可写记录。")
+		root["related"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "RelatedUpdates", Fields: fields}), "与 update 一起使用，按 id 或 where 加 expectedCount:1 选择源记录。按已有关系更新目标行，不能同时改绑。最多八层，每条关系须命中 1 至 200 条可写记录。")
 	}
 }
 
@@ -341,13 +341,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 			return err
 		}
 	}
-	var inputs []string
-	if batch != nil {
-		inputs = m.inputNames(batch.inputs, batch.patches...)
-	} else {
-		inputs = m.inputNames(sortedKeys(patch), patch)
-	}
-	g, err := e.authorize(ctx, m, Access{Action: "update", Inputs: inputs, Filters: filters, Fields: slices.Concat(inputs, filters)})
+	g, err := e.authorize(ctx, m, m.changeAccess("update", filters, patch, batch))
 	if err != nil {
 		return err
 	}

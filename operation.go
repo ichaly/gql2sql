@@ -31,10 +31,13 @@ type operationRequest struct {
 	Operation string         `json:"operationName"`
 	Variables map[string]any `json:"variables"`
 
-	doc          *ast.Document
-	op           *ast.OperationDefinition
-	unregistered bool
+	doc                  *ast.Document
+	op                   *ast.OperationDefinition
+	unregistered         bool
+	management, business int
 }
+
+func (my *operationRequest) control() bool { return my.management > 0 && my.business == 0 }
 
 func (my *Engine) selectOperation(req *operationRequest, expected string) *gql.Result {
 	if my.lifetime.Err() != nil {
@@ -60,6 +63,9 @@ func (my *Engine) selectOperation(req *operationRequest, expected string) *gql.R
 		return failure(cmp.Or(expected, err.Error()))
 	}
 	req.doc, req.op = parsed, op
+	if my.managed && (req.unregistered || op.Operation != ast.OperationTypeQuery) {
+		req.management, req.business = rootKinds(parsed, op, ManagementField)
+	}
 	return nil
 }
 
@@ -157,18 +163,13 @@ func budget(doc *ast.Document) error {
 		return nil
 	}
 	for _, d := range doc.Definitions {
-		switch n := d.(type) {
-		case *ast.OperationDefinition:
-			root = ""
-			if err := walk(n.SelectionSet, 1, n.Operation == ast.OperationTypeSubscription); err != nil {
-				return err
-			}
-		case *ast.FragmentDefinition:
-			if err := walk(n.SelectionSet, 1, false); err != nil {
-				return err
-			}
-		default:
+		op, operation := d.(*ast.OperationDefinition)
+		if _, fragment := d.(*ast.FragmentDefinition); !operation && !fragment {
 			return errors.New("expected executable document")
+		}
+		root = ""
+		if err := walk(d.(ast.Definition).GetSelectionSet(), 1, operation && op.Operation == ast.OperationTypeSubscription); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -202,14 +203,12 @@ func variableDefaults(doc *ast.Document, vars map[string]any) *ast.Document {
 				continue
 			}
 			if out == doc {
-				cp := *doc
-				cp.Definitions = slices.Clone(doc.Definitions)
-				out = &cp
+				out = new(*doc)
+				out.Definitions = slices.Clone(doc.Definitions)
 			}
 			if next == op {
-				cp := *op
-				cp.VariableDefinitions = slices.Clone(op.VariableDefinitions)
-				next = &cp
+				next = new(*op)
+				next.VariableDefinitions = slices.Clone(op.VariableDefinitions)
 				out.Definitions[i] = next
 			}
 			next.VariableDefinitions[j] = &modified
@@ -368,12 +367,14 @@ func (my *Engine) validationHint(doc *ast.Document, issue *gqlerrors.FormattedEr
 	if my.managed || issue.Extensions != nil {
 		return
 	}
-	if strings.HasPrefix(issue.Message, `Argument "`) && strings.Contains(issue.Message, `": Unknown field.`) {
-		my.inputHint(doc, issue)
-		return
-	}
-	if strings.HasPrefix(issue.Message, `Argument "where" has invalid value `) {
-		comparisonHint(issue)
+	if strings.HasPrefix(issue.Message, `Argument "`) {
+		if err, ok := issue.OriginalError().(*gqlerrors.Error); ok && len(err.Nodes) == 1 {
+			if strings.Contains(issue.Message, `": Unknown field.`) {
+				my.inputHint(doc, issue, err.Nodes[0])
+			} else if strings.HasPrefix(issue.Message, `Argument "where" has invalid value `) {
+				comparisonHint(issue, err.Nodes[0])
+			}
+		}
 		return
 	}
 	text, ok := strings.CutPrefix(issue.Message, `Cannot query field "`)
@@ -423,13 +424,8 @@ func publicChoices(names []string) map[string]any {
 
 // Only inspect the failing argument. The input type, including nested
 // insert rows and patches, can expose fewer fields than the output object.
-func (my *Engine) inputHint(doc *ast.Document, issue *gqlerrors.FormattedError) {
-	err, ok := issue.OriginalError().(*gqlerrors.Error)
-	if !ok || len(err.Nodes) != 1 {
-		return
-	}
+func (my *Engine) inputHint(doc *ast.Document, issue *gqlerrors.FormattedError, target ast.Node) {
 	info := gql.NewTypeInfo(&gql.TypeInfoConfig{Schema: &my.schema})
-	target := err.Nodes[0]
 	v := visitor.VisitWithTypeInfo(info, &visitor.VisitorOptions{Enter: func(p visitor.VisitFuncParams) (string, any) {
 		obj, ok := p.Node.(*ast.ObjectValue)
 		if !ok || obj != target && p.Parent != target && !slices.Contains(p.Ancestors, target) {
@@ -455,12 +451,8 @@ func (my *Engine) inputHint(doc *ast.Document, issue *gqlerrors.FormattedError) 
 // A comparison takes the returned scalar, not an aggregate expression.
 // Inspect only the rejected where literal. Never infer an aggregate field
 // name: a schema may expose the value via ordering instead of a measure.
-func comparisonHint(issue *gqlerrors.FormattedError) {
-	err, ok := issue.OriginalError().(*gqlerrors.Error)
-	if !ok || len(err.Nodes) != 1 {
-		return
-	}
-	visitor.Visit(err.Nodes[0], &visitor.VisitorOptions{ShareAncestors: true, Enter: func(p visitor.VisitFuncParams) (string, any) {
+func comparisonHint(issue *gqlerrors.FormattedError, target ast.Node) {
+	visitor.Visit(target, &visitor.VisitorOptions{ShareAncestors: true, Enter: func(p visitor.VisitFuncParams) (string, any) {
 		op, ok := p.Node.(*ast.ObjectField)
 		if !ok {
 			return visitor.ActionNoChange, nil

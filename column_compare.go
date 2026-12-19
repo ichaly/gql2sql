@@ -155,7 +155,7 @@ func (my *tableCompiler) compareColumns(ctx context.Context, t *tableSchema, ali
 	if err != nil {
 		return "", err
 	}
-	terms := append([]string{link}, my.scope(child, g)...)
+	terms := my.appendScope([]string{link}, child+".", g.Match)
 	// An absent or invisible target is SQL NULL, including under NOT.
 	return expr + "(SELECT " + target.value(my.dialect, child, right) + " FROM " + target.source(my.dialect, alias) + " " + child + " WHERE " + strings.Join(terms, " AND ") + ")", nil
 }

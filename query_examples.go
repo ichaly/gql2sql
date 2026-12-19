@@ -47,14 +47,11 @@ func (my *tableSchema) describeQueries(root *gql.Field) {
 				}
 			} else if label != "" {
 				label = " { " + label + " }"
-				if joins == nil {
-					joins = map[string]string{}
-				}
 				key := rel.keys[0].parent
 				if _, ok := joins[key]; ok {
 					joins[key] = ""
 				} else {
-					joins[key] = name + label
+					ensureMap(&joins)[key] = name + label
 				}
 			}
 			if source != "" && label != "" {

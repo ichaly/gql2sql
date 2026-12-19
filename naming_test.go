@@ -5,6 +5,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -73,5 +74,24 @@ func TestVariableDefaultIsolation(t *testing.T) {
 				t.Fatal("explicit null used the default")
 			}
 		}
+	}
+}
+
+func TestResourceNameCollision(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, "CREATE TABLE user(id INTEGER PRIMARY KEY);CREATE TABLE users(id INTEGER PRIMARY KEY);INSERT INTO user VALUES(1);INSERT INTO users VALUES(2)")
+	cfg := engine.Config{Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+		if a.Resource != a.PublicName {
+			t.Fatalf("resource %q for %q", a.Resource, a.PublicName)
+		}
+		return engine.Grant{}, nil
+	}}
+	if _, err := engine.New(t.Context(), db, sqlite.Dialect{}, cfg); err == nil || !strings.Contains(err.Error(), "Resource.Name") {
+		t.Fatalf("expected actionable resource collision: %v", err)
+	}
+	cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "user", Name: "user"}, {Table: "users", Name: "users"}}}
+	data := success(t, setup(t, db, sqlite.Dialect{}, &cfg).Execute(t.Context(), "{user{id} users{id}}", "", nil))
+	if !reflect.DeepEqual(data, map[string]any{"user": []any{map[string]any{"id": "1"}}, "users": []any{map[string]any{"id": "2"}}}) {
+		t.Fatal(data)
 	}
 }

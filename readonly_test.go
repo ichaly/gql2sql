@@ -10,6 +10,7 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/examples/cmsmeta"
 	gql "github.com/gql-go/graphql"
 )
@@ -92,4 +93,58 @@ func TestReadOnlySource(t *testing.T) {
 			t.Fatal(status, err)
 		}
 	})
+}
+
+func TestTableSupportsCompiledOperations(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL);CREATE TABLE logs(id INTEGER PRIMARY KEY, name TEXT)")
+	var items, logs *engine.Table
+	cfg := engine.Config{
+		Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
+		Resources: []engine.Resource{
+			{Table: "items", Fields: []string{"id", "name"}, Delete: true},
+			{Table: "logs", Fields: []string{"name"}, Writable: []string{"name"}, Operations: []string{"get", "list", "update"}},
+		},
+		Extensions: []engine.Extension{func(s *engine.Schema) error {
+			items, logs = s.Table("items"), s.Table("logs")
+			return nil
+		}},
+	}
+	e := setup(t, db, sqlite.Dialect{}, &cfg)
+	cfg.Resources[1].Operations[1] = "count"
+	const doc = `{__schema{queryType{fields{name args{name}}} mutationType{fields{name args{name}}}} logs{name}}`
+	schema := success(t, e.Execute(t.Context(), doc, "", nil))["__schema"].(map[string]any)
+	for root, operations := range map[string]map[string]string{
+		"queryType":    {"get": "id"},
+		"mutationType": {"create": "insert", "update": "update", "delete": "delete"},
+	} {
+		pending := map[string]*engine.Table{"items": items, "logs": logs}
+		for _, raw := range schema[root].(map[string]any)["fields"].([]any) {
+			field := raw.(map[string]any)
+			name := field["name"].(string)
+			table := pending[name]
+			if table == nil {
+				t.Fatalf("unexpected %s.%s", root, name)
+			}
+			delete(pending, name)
+			args := map[string]bool{}
+			for _, v := range field["args"].([]any) {
+				args[v.(map[string]any)["name"].(string)] = true
+			}
+			for op, arg := range operations {
+				if table.Supports(op) != args[arg] {
+					t.Errorf("%s.%s disagrees with introspection: %v", name, op, field)
+				}
+			}
+		}
+		if len(pending) != 0 {
+			t.Errorf("missing fields on %s: %v", root, pending)
+		}
+	}
+	if !items.Supports("get") || !items.Supports("delete") || items.Supports("create") || items.Supports("update") || items.Supports("unknown") {
+		t.Error("delete-only table reported unexpected capabilities")
+	}
+	if !logs.Supports("list") || !logs.Supports("update") || logs.Supports("get") || logs.Supports("count") {
+		t.Error("hidden key or modified config changed compiled capabilities")
+	}
 }

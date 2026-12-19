@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"context"
 	"iter"
 	"slices"
@@ -176,14 +177,9 @@ func (my *Table) GroupRanks(ctx context.Context) iter.Seq2[string, string] {
 // Fields returns a fresh description, including argument-free computed fields.
 func (my *Table) Fields() []FieldInfo {
 	t, m := my.schema, my.schema.model
-	action := func(op string) *gql.ArgumentConfig {
-		if f := my.mutation; f != nil {
-			return f.Args[op]
-		}
-		return nil
-	}
+	actions := t.write.Args
 	var insert gql.InputObjectFieldMap
-	if a := action("insert"); a != nil {
+	if a := actions["insert"]; a != nil {
 		insert = gql.GetNamed(a.Type).(*gql.InputObject).Fields()
 	}
 	metrics := map[string][]string{}
@@ -227,18 +223,12 @@ func (my *Table) Fields() []FieldInfo {
 		if member {
 			sourceName = name
 		}
-		if binding != "" {
-			name = binding
-		}
-		input, add := insert[name]
+		input, add := insert[cmp.Or(binding, name)]
 		mandatory := false
 		if add && !member {
 			_, mandatory = input.Type.(*gql.NonNull)
 		}
-		ops := make([]string, len(t.comparisons[f]))
-		for i, op := range t.comparisons[f] {
-			ops[i] = op.name
-		}
+		ops := mapSlice(t.comparisons[f], func(op comparison) string { return op.name })
 		public, typ := t.names[f], m.types[f]
 		if calc, ok := t.computed[f]; ok {
 			public, typ = f, calc.Type
@@ -255,7 +245,7 @@ func (my *Table) Fields() []FieldInfo {
 			}
 		}
 		out = append(out, FieldInfo{Column: f, Name: public, SearchHeadline: headline, Type: fieldType, StorageType: c.Type, Binding: binding, JSONColumn: sourceName, MergeField: merge,
-			Required: mandatory, Nullable: !(c.Required || c.Primary), Writable: writable && action("update") != nil, Creatable: add, Operators: ops, Sortable: t.relatedOrder != nil && t.relatedOrder.Fields()[public] != nil, Zoned: t.args["timeZone"] != nil && clockColumn(c.Type), Groupable: m.allows("stats") && slices.Contains(m.Groups, f), Metrics: metrics[f], Computed: t.computed[f] != nil})
+			Required: mandatory, Nullable: !(c.Required || c.Primary), Writable: writable && actions["update"] != nil, Creatable: add, Operators: ops, Sortable: t.relatedOrder != nil && t.relatedOrder.Fields()[public] != nil, Zoned: t.args["timeZone"] != nil && clockColumn(c.Type), Groupable: m.allows("stats") && slices.Contains(m.Groups, f), Metrics: metrics[f], Computed: t.computed[f] != nil})
 	}
 	return out
 }

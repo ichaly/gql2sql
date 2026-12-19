@@ -62,9 +62,9 @@ func (my *tableSchema) writeInput(column string, create bool) (string, gql.Input
 
 // Build one input per reverse edge. Each level references the same edge
 // types, even when a path returns to a previously visited table.
-func (my *tableSchema) addChildren(roots gql.Fields) {
-	parent := roots[my.model.PublicName]
-	if parent == nil || my.insertFields == nil && parent.Args["changes"] == nil {
+func (my *tableSchema) addChildren() {
+	parent := my.write.Args
+	if parent == nil || my.insertFields == nil && parent["changes"] == nil {
 		return
 	}
 	var attach, detach gql.InputObjectConfigFieldMap
@@ -75,13 +75,12 @@ func (my *tableSchema) addChildren(roots gql.Fields) {
 		target := rel.target
 		fk := rel.keys[0].child
 		back := target.bindings[fk]
-		root := roots[target.model.PublicName]
-		if root != nil && root.Args["changes"] != nil && my.model.allows("list") && my.model.types[my.model.key] != nil && (back != "" || target == my && slices.Contains(my.selfKeys, fk)) {
+		if target.write.Args["changes"] != nil && my.model.allows("list") && my.model.types[my.model.key] != nil && (back != "" || target == my && slices.Contains(my.selfKeys, fk)) {
 			ensureMap(&attach)[name] = &gql.InputObjectFieldConfig{Type: target.attachment(), Description: "将已有记录绑定至父记录，任一不可用时回滚。"}
 			if target == my {
-				parent.Args["returning"] = inputArg(my.where, "自关联 attach 或 detach 后，从本次写入的父行及移入、移出的子行中筛选回读结果。省略时只返回父行。")
+				parent["returning"] = inputArg(my.where, "自关联 attach 或 detach 后，从本次写入的父行及移入、移出的子行中筛选回读结果。省略时只返回父行。")
 			}
-			if parent.Args["changes"] != nil && !target.model.columns[fk].Required {
+			if parent["changes"] != nil && !target.model.columns[fk].Required {
 				ensureMap(&detach)[name] = &gql.InputObjectFieldConfig{Type: target.attachment(), Description: "仅清空当前父记录下指定子记录的外键。"}
 			}
 		}
@@ -92,10 +91,10 @@ func (my *tableSchema) addChildren(roots gql.Fields) {
 		ensureMap(&my.children)[name] = &gql.InputObjectFieldConfig{Type: gql.NewList(required(typ)), Description: "同一事务批量新增子记录，自动绑定父键。每个关联最多 200 条，可逐行省略可选字段。"}
 	}
 	if len(attach) > 0 {
-		parent.Args["attach"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Attachments", Fields: attach}), "配合单条 insert 或按 id 更新，移入已有子记录。不能与 onConflict 同用，自关联要求父记录保持为根节点。")
+		parent["attach"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Attachments", Fields: attach}), "配合单条 insert 或按 id 更新，移入已有子记录。不能与 onConflict 同用，自关联要求父记录保持为根节点。")
 	}
 	if len(detach) > 0 {
-		parent.Args["detach"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Detachments", Fields: detach}), "配合按 id 更新，移出当前子记录。与 attach 同用时主键不得重叠。")
+		parent["detach"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Detachments", Fields: detach}), "配合按 id 更新，移出当前子记录。与 attach 同用时主键不得重叠。")
 	}
 }
 

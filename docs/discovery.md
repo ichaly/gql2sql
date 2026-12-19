@@ -40,6 +40,8 @@ cfg := gql2sql.Config{
 
 ### 覆盖规则
 
+宿主策略用 `Access.Resource` 区分资源，GraphQL 客户端用 `PublicName` 查询。两张表的默认资源名可能相同，例如 `user` 和 `users`。此时构建会列出冲突的物理表。请在 `Discovery.Overrides` 中分别配置 `{Table: "user", Name: "user"}` 和 `{Table: "users", Name: "users"}`，并核对策略匹配的名称。两个根字段仍分别是 `user` 和 `users`。
+
 `Discovery.Overrides` 用物理表名匹配。对自动推断的 `Fields`、`Writable`、`Groups` 和 `Sums`，省略切片表示继承，显式给出切片表示指定范围。例如只开放商品读取和统计，可以保留字段推断，仅设置操作：
 
 ```go

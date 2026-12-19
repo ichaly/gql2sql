@@ -13,13 +13,6 @@ import (
 
 const cursorPrefix = "g2."
 
-// Invert both the comparison and NULL placement for an index scan backwards.
-var reverseDirection = map[string]string{
-	"ASC": "DESC", "DESC": "ASC",
-	"ASC NULLS FIRST": "DESC NULLS LAST", "DESC NULLS LAST": "ASC NULLS FIRST",
-	"ASC NULLS LAST": "DESC NULLS FIRST", "DESC NULLS FIRST": "ASC NULLS LAST",
-}
-
 // Filter traversal is deterministic. Only the joins that determine membership
 // in this list belong in its cursor, never unrelated projected child lists.
 type cursorGrants []Grant
@@ -157,11 +150,7 @@ func (my *tableCompiler) seek(values []any, dirs []string, col func(int) (string
 				columns = append(columns, x)
 			}
 			if len(columns) == len(values) {
-				params := make([]string, len(values))
-				for i, v := range values {
-					params[i] = my.bind(v)
-				}
-				return d.PartitionSeek(columns, params, desc)
+				return d.PartitionSeek(columns, mapSlice(values, my.bind), desc)
 			}
 		}
 	}

@@ -215,3 +215,30 @@ func TestSharedResults(t *testing.T) {
 	c.CacheTables = []string{}
 	check(setup(t, db, d, &c), "two", 7, 4, 3)
 }
+
+func TestCacheTableAllowlist(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, "CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO items VALUES(1,'one'); CREATE TABLE labels(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO labels VALUES (1,'old')")
+	store := &sharedResults{data: map[string]string{}}
+	cfg := engine.Config{Cache: store, CacheNamespace: "app", CacheTables: []string{"items"}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
+		Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "items", CacheTTL: time.Minute}, {Table: "labels", CacheTTL: time.Minute}}}}
+	api := setup(t, db, sqlite.Dialect{}, &cfg)
+	check := func(doc, want string) {
+		t.Helper()
+		data, err := json.Marshal(success(t, api.Execute(t.Context(), doc, "", nil)))
+		if err != nil || string(data) != want {
+			t.Fatalf("%s got %s (%v), want %s", doc, data, err, want)
+		}
+	}
+	const items = "{items{name}}"
+	const original = `{"items":[{"name":"one"}]}`
+	check(items, original)
+	check("{labels{name}}", `{"labels":[{"name":"old"}]}`)
+	exec(t, db, "UPDATE items SET name='two'; UPDATE labels SET name='new'")
+	check(items, original)
+	check("{labels{name}}", `{"labels":[{"name":"new"}]}`)
+	check("{items{name} labels{name}}", `{"items":[{"name":"two"}],"labels":[{"name":"new"}]}`)
+	if store.gets != 2 || store.sets != 1 {
+		t.Fatalf("cache get=%d set=%d", store.gets, store.sets)
+	}
+}

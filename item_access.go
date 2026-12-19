@@ -153,7 +153,7 @@ func (my *Table) ItemAccess(ctx context.Context, r Runner, id any, selection Ite
 		return scope(g)
 	}
 	del := 0
-	if selection.Delete && !my.ReadOnly() && my.Supports("delete") {
+	if selection.Delete && my.Supports("delete") {
 		del = check("delete")
 	}
 	type field struct {
@@ -161,7 +161,7 @@ func (my *Table) ItemAccess(ctx context.Context, r Runner, id any, selection Ite
 		test int
 	}
 	var updates []field
-	if selection.Update && !my.ReadOnly() && my.Supports("update") {
+	if selection.Update && my.Supports("update") {
 		for _, f := range my.Fields() {
 			if !f.Writable || !my.Readable(ctx, f.Column) {
 				continue

@@ -291,7 +291,6 @@ type model struct {
 	conflictKeys                 []catalog.UniqueKey
 	columns                      map[string]catalog.Column
 	types                        map[string]*gql.Scalar
-	object                       *gql.Object
 	links                        map[string]link
 	parents                      []parentLinks
 	many                         map[string]collection
@@ -330,6 +329,8 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		return nil, errors.New("external cache requires a cache namespace")
 	case c.CacheBytes < 0 || c.Cache != nil && c.CacheBytes != 0:
 		return nil, errors.New("cache bytes apply only to the local cache and must be nonnegative")
+	case c.Refresh < 0 || c.Refresh > 0 && c.Refresh < 10*time.Millisecond:
+		return nil, errors.New("refresh must be zero or at least 10ms")
 	case c.MaxRegisteredDefinitions < 0:
 		return nil, errors.New("maximum registered definitions cannot be negative")
 	case c.Analytics && (c.DefaultLimit != 0 || c.MaxLimit != 0):
@@ -359,362 +360,33 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		return nil, errors.New("cursor key must contain 64 bytes")
 	}
 	e.cursors = cursors
-	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
-	models := map[string]*model{}
-	tables := map[string]*model{}
-	pivots := map[string]*model{}
-	auto := c.Resources == nil
-	composite := auto && c.Discovery != nil && c.Discovery.CompositeReads
-	if slices.Contains(c.StripTablePrefixes, "") {
-		return nil, errors.New("empty table prefix")
-	}
-	public := map[string]string{}
 	metadata, err := c.Catalog.Reader(db, dialect)
 	if err != nil {
 		return nil, err
 	}
-	resources, hidden, err := resourcesFor(ctx, db, dialect, c)
+	models, unique, err := e.buildModels(ctx, metadata, c)
 	if err != nil {
 		return nil, err
-	}
-	for _, r := range resources {
-		if r.CacheTTL < 0 {
-			return nil, fmt.Errorf("%s: negative cache TTL", r.Table)
-		}
-		if e.results == nil && (c.CacheTables == nil || len(c.CacheTables) > 0) && (e.revision != nil || r.CacheTTL > 0) {
-			e.results = newResultCache(c, dialect)
-		}
-		if r.PublicName == "" {
-			prefix := ""
-			for _, v := range c.StripTablePrefixes {
-				if len(v) > len(prefix) && strings.HasPrefix(r.Table, v) {
-					prefix = v
-				}
-			}
-			r.PublicName = strcase.ToCamel(strings.TrimPrefix(r.Table, prefix))
-		}
-		if !publicField(r.PublicName) {
-			return nil, fmt.Errorf("invalid public name for %s: %q", r.Table, r.PublicName)
-		}
-		if r.Name == "" {
-			r.Name = resourceName(r.Table)
-		}
-		cols, err := metadata.Columns(ctx, db, r.Table)
-		if err != nil {
-			return nil, err
-		}
-		if err := r.checkView(cols); err != nil {
-			return nil, err
-		}
-		if auto {
-			if err := excludeColumns(hidden, r, cols); err != nil {
-				return nil, err
-			}
-			if r.View == nil && !discoverable(r.Table, cols, composite) {
-				if identifier.MatchString(r.Table) {
-					pivots[r.Table] = pivotModel(r, cols)
-				}
-				continue
-			}
-			if err := infer(&r, cols, hidden[r.Table]); err != nil {
-				return nil, err
-			}
-		}
-		switch {
-		case !identifier.MatchString(r.Name) || !identifier.MatchString(r.Table):
-			return nil, fmt.Errorf("invalid resource %q", r.Name)
-		case models[r.Name] != nil || tables[r.Table] != nil:
-			return nil, fmt.Errorf("duplicate resource %q", r.Name)
-		case len(r.Fields) == 0:
-			return nil, fmt.Errorf("%s: no public fields", r.Table)
-		}
-		m, err := describe(cols, r, c.Analytics, composite)
-		if err != nil {
-			return nil, err
-		}
-		if col := m.Polygon; col != "" {
-			geo, ok := dialect.(catalog.PolygonSource)
-			if !ok || !m.allows("list") || !identifier.MatchString(col) || hidden[r.Table][col] || m.columns[col].Type == "" {
-				return nil, fmt.Errorf("%s: invalid polygon column or dialect", m.Table)
-			}
-			m.polygon, err = geo.PolygonFilter(ctx, db, m.Table, col)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if col := m.Point; col != "" {
-			geo, ok := dialect.(catalog.PointSource)
-			if !ok || !m.allows("list") || !identifier.MatchString(col) || hidden[r.Table][col] || m.columns[col].Type == "" {
-				return nil, fmt.Errorf("%s: invalid point column or dialect", m.Table)
-			}
-			m.points, err = geo.PointFilters(ctx, db, m.Table, col)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if search := m.Search; search.CrossField || search.Columns != nil || search.Config != "" {
-			if !m.allows("list") || len(search.Columns) == 0 || search.CrossField && search.Config != "" {
-				return nil, fmt.Errorf("%s: invalid search configuration", m.Table)
-			}
-			m.Search.Columns = slices.Clone(search.Columns)
-			cols := make([]catalog.Column, len(search.Columns))
-			for i, name := range search.Columns {
-				col := m.columns[name]
-				source := name
-				valid := col.Type == "tsvector" || m.types[name] == gql.String
-				if search.CrossField {
-					valid = m.types[name] != nil && m.Arrays[name].Type == nil && m.TextInputs[name].Key == nil
-					if column, key, member := strings.Cut(name, "."); member {
-						source = column
-						valid = m.types[column] == jsonColumn && m.JSONKeys[column][key].kind() != ""
-					}
-				}
-				if !valid || !identifier.MatchString(source) || slices.Contains(search.Columns[:i], name) || hidden[r.Table][source] {
-					return nil, fmt.Errorf("%s: invalid search column %s", m.Table, name)
-				}
-				cols[i] = col
-			}
-			if !search.CrossField {
-				ft, ok := dialect.(catalog.FullText)
-				if !ok {
-					return nil, fmt.Errorf("%s: unsupported full-text search", m.Table)
-				}
-				m.fullText, err = ft.FullText(ctx, db, m.Table, m.columns[m.key], cols, search.Config)
-				if err != nil {
-					return nil, err
-				}
-				for name := range m.columns {
-					if strings.EqualFold(name, "_gql_rank") || m.fullText.Derived && m.fullText.Headline != nil && strings.HasPrefix(strings.ToLower(name), "_gql_headline_") {
-						return nil, fmt.Errorf("%s.%s conflicts with full text search", m.Table, name)
-					}
-				}
-			}
-		}
-		m.typeName = strcase.ToPascal(r.PublicName)
-		if old := public[m.typeName]; old != "" {
-			return nil, fmt.Errorf("public name collision %s: %s and %s", r.PublicName, old, r.Table)
-		}
-		public[m.typeName] = r.Table
-		m.discovered = auto && r.View == nil
-		m.directRead = c.CacheTables != nil && !slices.Contains(c.CacheTables, r.Table)
-		models[r.Name] = m
-		tables[r.Table] = m
-	}
-	for _, table := range c.CacheTables {
-		if tables[table] == nil {
-			return nil, fmt.Errorf("unknown cache table %q", table)
-		}
-	}
-	if auto && len(models) == 0 && c.Management == nil {
-		return nil, errors.New("no supported resources discovered")
-	}
-	for _, m := range models {
-		if err := m.link(ctx, db, metadata, tables, c.Discovery); err != nil {
-			return nil, err
-		}
-		m.parents = m.parentLinks(dialect)
-		// A visible foreign key that references an ID has the same GraphQL
-		// input type on every dialect, including in composite primary keys.
-		for _, rel := range m.links {
-			if len(rel.keys) == 1 {
-				k := rel.keys[0]
-				if k.child == rel.target.key && m.types[k.parent] != nil {
-					m.types[k.parent] = gql.ID
-				}
-			}
-		}
-	}
-	unique, err := loadKeys(ctx, db, dialect, metadata, c, tables, pivots)
-	if err != nil {
-		return nil, err
-	}
-	if err := connectMany(ctx, db, dialect, metadata, c, tables, pivots, hidden, unique); err != nil {
-		return nil, err
-	}
-	if c.Refresh < 0 || c.Refresh > 0 && c.Refresh < 10*time.Millisecond {
-		return nil, errors.New("refresh must be zero or at least 10ms")
 	}
 	if _, ok := dialect.(catalog.NestedSQL); !ok && len(models) > 0 {
 		return nil, errors.New("dialect must support SQL JSON projection")
 	}
-	compiledTables := map[string]*tableSchema{}
-	var comments catalog.Comments
-	if reader, ok := metadata.(catalog.CommentReader); ok {
-		comments, err = reader.Comments(ctx, db)
-		if err != nil {
-			return nil, err
-		}
-	}
-	numberOutput := gql.String
-	if c.NumericScalars {
-		numberOutput = databaseNumber()
-	}
-	sortType := sortDirections()
-	units := gql.EnumValueConfigMap{
-		"year": {Value: catalog.Year, Description: "年 YYYY"}, "month": {Value: catalog.Month, Description: "月 YYYY-MM"}, "day": {Value: catalog.Day, Description: "日 YYYY-MM-DD"},
-		"quarter": {Value: catalog.Quarter, Description: "季度 YYYY-Q1 至 YYYY-Q4"},
-		"week":    {Value: catalog.Week, Description: "当周周一 YYYY-MM-DD"},
-	}
-	dates := gql.NewEnum(gql.EnumConfig{Name: "DateUnit", Values: maps.Clone(units)})
-	units["hour"] = &gql.EnumValueConfig{Value: catalog.Hour, Description: "小时 YYYY-MM-DDTHH:00"}
-	units["minute"] = &gql.EnumValueConfig{Value: catalog.Minute, Description: "分钟 YYYY-MM-DDTHH:mm"}
-	unit := gql.NewEnum(gql.EnumConfig{Name: "CalendarUnit", Values: units})
-	comparisonTypes := map[string]*gql.InputObject{}
-	buildRead := func(m *model, comments map[string]string) (*tableSchema, error) {
-		return newTableSchema(dialect, m, comments, sortType, dates, unit, comparisonTypes, numberOutput, c.DefaultLimit, c.MaxLimit)
-	}
-	for _, m := range models {
-		for _, op := range m.Operations {
-			if !slices.Contains([]string{"get", "list", "count", "stats", "create", "update", "delete"}, op) {
-				return nil, fmt.Errorf("unknown operation %s.%s", m.Name, op)
-			}
-		}
-		t, err := buildRead(m, comments[m.Table])
-		if err != nil {
-			return nil, err
-		}
-		m.object = t.row
-		compiledTables[m.Table] = t
-	}
-	if err := linkTableSchemas(compiledTables, dialect, unique, buildRead); err != nil {
+	queries, mutations, subscriptions := gql.Fields{}, gql.Fields{}, gql.Fields{}
+	schema := &Schema{engine: e, defaultLimit: c.DefaultLimit, maxLimit: c.MaxLimit, queries: queries, mutations: mutations, subscriptions: subscriptions, actions: c.Actions}
+	if err := schema.buildTables(ctx, metadata, models, unique, c.NumericScalars); err != nil {
 		return nil, err
 	}
-	addRead := func(name string, t *tableSchema, args gql.FieldConfigArgument, description string) {
-		root := &gql.Field{Type: required(gql.NewList(required(t.row))), Args: args, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
-			return executionFrom(p.Context).batch.resolve(t, p)
-		}}
-		queries[name] = root
-		if c.Refresh > 0 {
-			subscriptions[name] = liveField(root, t.model.allows("list") && args["after"] != nil)
-		}
-	}
-	for _, t := range compiledTables {
-		m := t.model
-		name := m.PublicName
-		args := t.args
-		collection := m.allows("list") || m.allows("count") || m.allows("stats")
-		if !collection && args["id"] != nil {
-			args = gql.FieldConfigArgument{"id": inputArg(required(args["id"].Type), "主键。")}
-		}
-		if collection || args["id"] != nil {
-			desc := "查询 " + name + " 的记录或分组。"
-			if m.View != nil {
-				desc += "只读视图。"
-			}
-			if args["id"] != nil {
-				desc += "按唯一键返回零或一行。"
-			}
-			addRead(name, t, args, desc)
-		}
-		mutation := t.mutation(e)
-		m.Acyclic = slices.Clone(m.Acyclic)
-		for i, col := range m.Acyclic {
-			if !slices.Contains(t.selfKeys, col) || m.listColumn(col) || slices.Contains(m.Acyclic[:i], col) {
-				return nil, fmt.Errorf("invalid acyclic relation %s.%s", m.Table, col)
-			}
-			if mutation != nil {
-				mutation.Description += " " + t.names[col] + " 的上级链不能成环。"
-			}
-		}
-		if mutation != nil {
-			mutations[name] = mutation
-		}
-	}
-	for _, t := range compiledTables {
-		t.addChildren(mutations)
-		t.relatedUpdates(mutations)
-		for name, fn := range t.model.Functions {
-			if queries[name] != nil {
-				return nil, fmt.Errorf("duplicate query %q", name)
-			}
-			root, err := t.functionRoot(ctx, db, dialect, name, fn, buildRead)
-			if err != nil {
-				return nil, err
-			}
-			addRead(name, root, root.args, fn.Description)
-		}
-	}
-	var membership *gql.InputObject
-	for _, m := range models {
-		for field, rel := range m.many {
-			if rel.set == "" {
-				continue
-			}
-			if mutations[rel.set] != nil {
-				return nil, fmt.Errorf("duplicate mutation %s", rel.set)
-			}
-			if membership == nil {
-				membership = membershipInput()
-			}
-			mutations[rel.set] = e.setField(m, field, rel, membership)
-		}
-	}
-	for _, group := range []struct {
-		roots   gql.Fields
-		actions map[string]Action
-		read    bool
-	}{{queries, c.Queries, true}, {mutations, c.Actions, false}} {
-		for name, action := range group.actions {
-			m := models[action.Resource]
-			_, conflict := c.Actions[name]
-			if !publicField(name) || group.roots[name] != nil || m == nil || group.read && (conflict || action.Exclusive) {
-				return nil, fmt.Errorf("invalid action %q", name)
-			}
-			if action.Rows != nil {
-				_, reserved := action.Args["returnRows"]
-				if group.read || reserved || action.Type != nil || action.Run != nil || m.key == "" || m.types[m.key] == nil || !m.allows("list") {
-					return nil, fmt.Errorf("invalid row action %q", name)
-				}
-			} else if action.Run == nil || action.Type == nil {
-				return nil, fmt.Errorf("invalid action %q", name)
-			}
-			t := compiledTables[m.Table]
-			if action.AllowEmptyKeys && action.ReadKeys == nil {
-				return nil, fmt.Errorf("missing key selection for %q", name)
-			}
-			if action.ReadKeys != nil {
-				if group.read || action.ByQuery || t == nil || action.Args["keys"] != nil || m.key == "" || m.types[m.key] == nil || m.View != nil || !m.allows("list") {
-					return nil, fmt.Errorf("invalid key selection for %q", name)
-				}
-				for _, column := range action.ReadKeys {
-					if m.types[column] == nil || t.names[column] == "" {
-						return nil, fmt.Errorf("invalid key selection column %q", column)
-					}
-				}
-				action.Args = action.keyArgs()
-			}
-			if action.ByQuery || action.TargetFields != nil || action.UpdateTargets {
-				if !action.ByQuery || group.read || t == nil {
-					return nil, fmt.Errorf("invalid query selector for %q", name)
-				}
-				action.Args = t.queryActionArgs(&action)
-				if action.UpdateTargets && action.Args != nil && !c.ReadOnly {
-					root := mutations[m.PublicName]
-					if len(action.targets) == 0 || root == nil || root.Args["update"] == nil {
-						return nil, fmt.Errorf("invalid update targets for %q", name)
-					}
-					action.Args["patch"] = inputArg(root.Args["update"].Type, "仅按条件选择且指定 expectedCount 时可用。按普通更新权限修改同一批目标，再执行动作，失败一起回滚。")
-				}
-				if action.Args == nil {
-					return nil, fmt.Errorf("invalid query selector for %q", name)
-				}
-			}
-			field := e.action(name, t, action)
-			group.roots[name] = field
-			if group.read && c.Refresh > 0 {
-				subscriptions[name] = field
-			}
-		}
+	if err := schema.registerActions(c, models); err != nil {
+		return nil, err
 	}
 	if len(c.Extensions) > 0 {
-		schema := &Schema{engine: e, defaultLimit: c.DefaultLimit, maxLimit: c.MaxLimit,
-			tables: compiledTables, queries: queries, mutations: mutations, subscriptions: subscriptions, actions: c.Actions, unique: func(names []string) (catalog.KeySets, error) {
-				reader, ok := metadata.(catalog.UniqueKeys)
-				if !ok {
-					return nil, errors.New("unique key discovery unavailable")
-				}
-				return reader.UniqueKeys(ctx, db, names)
-			}}
+		schema.unique = func(names []string) (catalog.KeySets, error) {
+			reader, ok := metadata.(catalog.UniqueKeys)
+			if !ok {
+				return nil, errors.New("unique key discovery unavailable")
+			}
+			return reader.UniqueKeys(ctx, db, names)
+		}
 		for _, extend := range c.Extensions {
 			if extend == nil {
 				return nil, errors.New("nil schema extension")
@@ -723,7 +395,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 				return nil, err
 			}
 		}
-		for _, t := range compiledTables {
+		for _, t := range schema.tables {
 			for name, rel := range t.relations {
 				if !rel.list && rel.target.display != "" {
 					t.displayLinks = append(t.displayLinks, name)
@@ -732,7 +404,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			slices.Sort(t.displayLinks)
 		}
 	}
-	for _, t := range compiledTables {
+	for _, t := range schema.tables {
 		t.describeQueries(queries[t.model.PublicName])
 	}
 	// Extensions and actions share the same business root. Keep configuration
@@ -762,10 +434,9 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 			}
 		}
 		e.managed = true
-	}
-	if e.managed {
-		for _, m := range tables {
-			e.resources = append(e.resources, PublicResource{m.Table, m.Name, m.Tenant, slices.Clone(m.Fields), sortedKeys(m.object.Fields())})
+		for _, t := range schema.tables {
+			m := t.model
+			e.resources = append(e.resources, PublicResource{m.Table, m.Name, m.Tenant, slices.Clone(m.Fields), sortedKeys(t.row.Fields())})
 		}
 		slices.SortFunc(e.resources, func(a, b PublicResource) int { return strings.Compare(a.Table, b.Table) })
 	}
@@ -875,6 +546,359 @@ func (my *Engine) bindDocuments(docs []string) (*Engine, error) {
 }
 
 // Resolve conflict targets and junction uniqueness in the same catalog read.
+func (my *Engine) bindSources(ctx context.Context, m *model, hidden map[string]bool) error {
+	db, dialect := my.db, my.dialect
+	visible := func(col string) bool {
+		return m.allows("list") && identifier.MatchString(col) && !hidden[col] && m.columns[col].Type != ""
+	}
+	var err error
+	if col := m.Polygon; col != "" {
+		geo, ok := dialect.(catalog.PolygonSource)
+		if !ok || !visible(col) {
+			return fmt.Errorf("%s: invalid polygon column or dialect", m.Table)
+		}
+		m.polygon, err = geo.PolygonFilter(ctx, db, m.Table, col)
+		if err != nil {
+			return err
+		}
+	}
+	if col := m.Point; col != "" {
+		geo, ok := dialect.(catalog.PointSource)
+		if !ok || !visible(col) {
+			return fmt.Errorf("%s: invalid point column or dialect", m.Table)
+		}
+		m.points, err = geo.PointFilters(ctx, db, m.Table, col)
+		if err != nil {
+			return err
+		}
+	}
+	if search := m.Search; search.CrossField || search.Columns != nil || search.Config != "" {
+		if !m.allows("list") || len(search.Columns) == 0 || search.CrossField && search.Config != "" {
+			return fmt.Errorf("%s: invalid search configuration", m.Table)
+		}
+		m.Search.Columns = slices.Clone(search.Columns)
+		cols := make([]catalog.Column, len(search.Columns))
+		for i, name := range search.Columns {
+			col := m.columns[name]
+			source := name
+			valid := col.Type == "tsvector" || m.types[name] == gql.String
+			if search.CrossField {
+				valid = m.types[name] != nil && m.Arrays[name].Type == nil && m.TextInputs[name].Key == nil
+				if column, key, member := strings.Cut(name, "."); member {
+					source = column
+					valid = m.types[column] == jsonColumn && m.JSONKeys[column][key].kind() != ""
+				}
+			}
+			if !valid || !identifier.MatchString(source) || slices.Contains(search.Columns[:i], name) || hidden[source] {
+				return fmt.Errorf("%s: invalid search column %s", m.Table, name)
+			}
+			cols[i] = col
+		}
+		if !search.CrossField {
+			ft, ok := dialect.(catalog.FullText)
+			if !ok {
+				return fmt.Errorf("%s: unsupported full-text search", m.Table)
+			}
+			m.fullText, err = ft.FullText(ctx, db, m.Table, m.columns[m.key], cols, search.Config)
+			if err != nil {
+				return err
+			}
+			for name := range m.columns {
+				if strings.EqualFold(name, "_gql_rank") || m.fullText.Derived && m.fullText.Headline != nil && strings.HasPrefix(strings.ToLower(name), "_gql_headline_") {
+					return fmt.Errorf("%s.%s conflicts with full text search", m.Table, name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader, c Config) (map[string]*model, catalog.KeySets, error) {
+	db, dialect := my.db, my.dialect
+	models := map[string]*model{}
+	tables := map[string]*model{}
+	pivots := map[string]*model{}
+	auto := c.Resources == nil
+	composite := auto && c.Discovery != nil && c.Discovery.CompositeReads
+	if slices.Contains(c.StripTablePrefixes, "") {
+		return nil, nil, errors.New("empty table prefix")
+	}
+	public := map[string]string{}
+	resources, hidden, err := resourcesFor(ctx, db, metadata, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range resources {
+		if r.CacheTTL < 0 {
+			return nil, nil, fmt.Errorf("%s: negative cache TTL", r.Table)
+		}
+		if my.results == nil && (c.CacheTables == nil || len(c.CacheTables) > 0) && (my.revision != nil || r.CacheTTL > 0) {
+			my.results = newResultCache(c, dialect)
+		}
+		if r.PublicName == "" {
+			prefix := ""
+			for _, v := range c.StripTablePrefixes {
+				if len(v) > len(prefix) && strings.HasPrefix(r.Table, v) {
+					prefix = v
+				}
+			}
+			r.PublicName = strcase.ToCamel(strings.TrimPrefix(r.Table, prefix))
+		}
+		if !publicField(r.PublicName) {
+			return nil, nil, fmt.Errorf("invalid public name for %s: %q", r.Table, r.PublicName)
+		}
+		if r.Name == "" {
+			r.Name = resourceName(r.Table)
+		}
+		cols, err := metadata.Columns(ctx, db, r.Table)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := r.checkView(cols); err != nil {
+			return nil, nil, err
+		}
+		if auto {
+			if err := excludeColumns(hidden, r, cols); err != nil {
+				return nil, nil, err
+			}
+			if r.View == nil && !discoverable(r.Table, cols, composite) {
+				if identifier.MatchString(r.Table) {
+					pivots[r.Table] = pivotModel(r, cols)
+				}
+				continue
+			}
+			if err := infer(&r, cols, hidden[r.Table]); err != nil {
+				return nil, nil, err
+			}
+		}
+		switch {
+		case !identifier.MatchString(r.Name) || !identifier.MatchString(r.Table):
+			return nil, nil, fmt.Errorf("invalid resource %q", r.Name)
+		case models[r.Name] != nil && models[r.Name].Table != r.Table:
+			return nil, nil, fmt.Errorf("duplicate resource %q for tables %s and %s: specify distinct Resource.Name values", r.Name, models[r.Name].Table, r.Table)
+		case tables[r.Table] != nil:
+			return nil, nil, fmt.Errorf("duplicate resource %q", r.Name)
+		case len(r.Fields) == 0:
+			return nil, nil, fmt.Errorf("%s: no public fields", r.Table)
+		}
+		m, err := describe(cols, r, c.Analytics, composite)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := my.bindSources(ctx, m, hidden[r.Table]); err != nil {
+			return nil, nil, err
+		}
+		m.typeName = strcase.ToPascal(r.PublicName)
+		if old := public[m.typeName]; old != "" {
+			return nil, nil, fmt.Errorf("public name collision %s: %s and %s", r.PublicName, old, r.Table)
+		}
+		public[m.typeName] = r.Table
+		m.discovered = auto && r.View == nil
+		m.directRead = c.CacheTables != nil
+		models[r.Name] = m
+		tables[r.Table] = m
+	}
+	for _, table := range c.CacheTables {
+		if tables[table] == nil {
+			return nil, nil, fmt.Errorf("unknown cache table %q", table)
+		}
+		tables[table].directRead = false
+	}
+	if auto && len(models) == 0 && c.Management == nil {
+		return nil, nil, errors.New("no supported resources discovered")
+	}
+	for _, m := range models {
+		if err := m.link(ctx, db, metadata, tables, c.Discovery); err != nil {
+			return nil, nil, err
+		}
+		m.parents = m.parentLinks(dialect)
+
+	}
+	unique, err := loadKeys(ctx, db, dialect, metadata, c, tables, pivots)
+	if err != nil {
+		return nil, nil, err
+	}
+	return models, unique, connectMany(ctx, db, dialect, metadata, c, tables, pivots, hidden, unique)
+}
+
+func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader, models map[string]*model, unique catalog.KeySets, numericScalars bool) error {
+	db, dialect := my.engine.db, my.engine.dialect
+	my.tables = make(map[string]*tableSchema, len(models))
+	var err error
+	var comments catalog.Comments
+	if reader, ok := metadata.(catalog.CommentReader); ok {
+		comments, err = reader.Comments(ctx, db)
+		if err != nil {
+			return err
+		}
+	}
+	numberOutput := gql.String
+	if numericScalars {
+		numberOutput = databaseNumber()
+	}
+	sortType := sortDirections()
+	units := gql.EnumValueConfigMap{
+		"year": {Value: catalog.Year, Description: "年 YYYY"}, "month": {Value: catalog.Month, Description: "月 YYYY-MM"}, "day": {Value: catalog.Day, Description: "日 YYYY-MM-DD"},
+		"quarter": {Value: catalog.Quarter, Description: "季度 YYYY-Q1 至 YYYY-Q4"},
+		"week":    {Value: catalog.Week, Description: "当周周一 YYYY-MM-DD"},
+	}
+	dates := gql.NewEnum(gql.EnumConfig{Name: "DateUnit", Values: maps.Clone(units)})
+	units["hour"] = &gql.EnumValueConfig{Value: catalog.Hour, Description: "小时 YYYY-MM-DDTHH:00"}
+	units["minute"] = &gql.EnumValueConfig{Value: catalog.Minute, Description: "分钟 YYYY-MM-DDTHH:mm"}
+	unit := gql.NewEnum(gql.EnumConfig{Name: "CalendarUnit", Values: units})
+	comparisonTypes := map[string]*gql.InputObject{}
+	buildRead := func(m *model, comments map[string]string) (*tableSchema, error) {
+		return newTableSchema(dialect, m, comments, sortType, dates, unit, comparisonTypes, numberOutput, my.defaultLimit, my.maxLimit)
+	}
+	for _, m := range models {
+		for _, op := range m.Operations {
+			if !slices.Contains(standardOperations, op) {
+				return fmt.Errorf("unknown operation %s.%s", m.Name, op)
+			}
+		}
+		t, err := buildRead(m, comments[m.Table])
+		if err != nil {
+			return err
+		}
+		my.tables[m.Table] = t
+	}
+	if err := linkTableSchemas(my.tables, dialect, unique, buildRead); err != nil {
+		return err
+	}
+	addRead := func(name string, t *tableSchema, args gql.FieldConfigArgument, description string) {
+		root := &gql.Field{Type: required(gql.NewList(required(t.row))), Args: args, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
+			return executionFrom(p.Context).batch.resolve(t, p)
+		}}
+		my.queries[name] = root
+		if my.engine.refresh > 0 {
+			my.subscriptions[name] = liveField(root, t.model.allows("list") && args["after"] != nil)
+		}
+	}
+	for _, t := range my.tables {
+		m := t.model
+		name := m.PublicName
+		args := t.args
+		collection := m.allows("list") || m.allows("count") || m.allows("stats")
+		if !collection && args["id"] != nil {
+			args = gql.FieldConfigArgument{"id": inputArg(required(args["id"].Type), "主键。")}
+		}
+		if collection || args["id"] != nil {
+			desc := "查询 " + name + " 的记录或分组。"
+			if m.View != nil {
+				desc += "只读视图。"
+			}
+			if args["id"] != nil {
+				desc += "按唯一键返回零或一行。"
+			}
+			addRead(name, t, args, desc)
+		}
+		t.write = t.mutation(my.engine)
+		m.Acyclic = slices.Clone(m.Acyclic)
+		for i, col := range m.Acyclic {
+			if !slices.Contains(t.selfKeys, col) || m.listColumn(col) || slices.Contains(m.Acyclic[:i], col) {
+				return fmt.Errorf("invalid acyclic relation %s.%s", m.Table, col)
+			}
+			if t.write.Args != nil {
+				t.write.Description += " " + t.names[col] + " 的上级链不能成环。"
+			}
+		}
+		if t.write.Args != nil {
+			my.mutations[name] = &t.write
+		}
+	}
+	for _, t := range my.tables {
+		t.addChildren()
+		t.relatedUpdates()
+		for name, fn := range t.model.Functions {
+			if my.queries[name] != nil {
+				return fmt.Errorf("duplicate query %q", name)
+			}
+			root, err := t.functionRoot(ctx, db, dialect, name, fn, buildRead)
+			if err != nil {
+				return err
+			}
+			addRead(name, root, root.args, fn.Description)
+		}
+	}
+	var membership *gql.InputObject
+	for _, m := range models {
+		for field, rel := range m.many {
+			if rel.set == "" {
+				continue
+			}
+			if my.mutations[rel.set] != nil {
+				return fmt.Errorf("duplicate mutation %s", rel.set)
+			}
+			if membership == nil {
+				membership = membershipInput()
+			}
+			my.mutations[rel.set] = my.engine.setField(m, field, rel, membership)
+		}
+	}
+	return nil
+}
+
+func (my *Schema) registerActions(c Config, models map[string]*model) error {
+	for _, group := range []struct {
+		roots   gql.Fields
+		actions map[string]Action
+		read    bool
+	}{{my.queries, c.Queries, true}, {my.mutations, my.actions, false}} {
+		for name, action := range group.actions {
+			m := models[action.Resource]
+			_, conflict := my.actions[name]
+			if !publicField(name) || group.roots[name] != nil || m == nil || group.read && (conflict || action.Exclusive) {
+				return fmt.Errorf("invalid action %q", name)
+			}
+			if action.Rows != nil {
+				_, reserved := action.Args["returnRows"]
+				if group.read || reserved || action.Type != nil || action.Run != nil || m.key == "" || m.types[m.key] == nil || !m.allows("list") {
+					return fmt.Errorf("invalid row action %q", name)
+				}
+			} else if action.Run == nil || action.Type == nil {
+				return fmt.Errorf("invalid action %q", name)
+			}
+			t := my.tables[m.Table]
+			if action.AllowEmptyKeys && action.ReadKeys == nil {
+				return fmt.Errorf("missing key selection for %q", name)
+			}
+			if action.ReadKeys != nil {
+				if group.read || action.ByQuery || action.Args["keys"] != nil || m.key == "" || m.types[m.key] == nil || m.View != nil || !m.allows("list") {
+					return fmt.Errorf("invalid key selection for %q", name)
+				}
+				for _, column := range action.ReadKeys {
+					if m.types[column] == nil || t.names[column] == "" {
+						return fmt.Errorf("invalid key selection column %q", column)
+					}
+				}
+				action.Args = action.keyArgs()
+			}
+			if action.ByQuery || action.TargetFields != nil || action.UpdateTargets {
+				if !action.ByQuery || group.read {
+					return fmt.Errorf("invalid query selector for %q", name)
+				}
+				action.Args = t.queryActionArgs(&action)
+				if action.UpdateTargets && action.Args != nil && !my.ReadOnly() {
+					patch := t.write.Args["update"]
+					if len(action.targets) == 0 || patch == nil {
+						return fmt.Errorf("invalid update targets for %q", name)
+					}
+					action.Args["patch"] = inputArg(patch.Type, "仅按条件选择且指定 expectedCount 时可用。按普通更新权限修改同一批目标，再执行动作，失败一起回滚。")
+				}
+				if action.Args == nil {
+					return fmt.Errorf("invalid query selector for %q", name)
+				}
+			}
+			field := my.engine.action(name, t, action)
+			group.roots[name] = field
+			if group.read && my.engine.refresh > 0 {
+				my.subscriptions[name] = field
+			}
+		}
+	}
+	return nil
+}
+
 func loadKeys(ctx context.Context, db *sql.DB, dialect catalog.Dialect, metadata catalog.ColumnReader, c Config, tables, pivots map[string]*model) (catalog.KeySets, error) {
 	reader, ok := metadata.(catalog.UniqueKeys)
 	if !ok {
@@ -929,6 +953,7 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 	r.Fields = slices.Clone(r.Fields)
 	r.Writable = slices.Clone(r.Writable)
 	r.Presets = slices.Clone(r.Presets)
+	r.Operations = slices.Clone(r.Operations)
 	r.Derived = maps.Clone(r.Derived)
 	r.TextInputs = maps.Clone(r.TextInputs)
 	r.Loaders = maps.Clone(r.Loaders)
@@ -941,10 +966,10 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 			m.keys = append(m.keys, c.Name)
 		}
 	}
-	if len(m.keys) == 1 && !identifier.MatchString(m.keys[0]) {
-		return nil, fmt.Errorf("%s: invalid primary key name", r.Name)
-	}
 	if len(m.keys) == 1 {
+		if !identifier.MatchString(m.keys[0]) {
+			return nil, fmt.Errorf("%s: invalid primary key name", r.Name)
+		}
 		m.key = m.keys[0]
 	} else if r.View == nil && (!composite || len(m.keys) == 0) {
 		return nil, fmt.Errorf("%s: one named primary key required", r.Name)
@@ -1150,16 +1175,11 @@ func (my *Engine) run(ctx context.Context, scope execution, req *operationReques
 			return failure(err.Error())
 		}
 	}
-	control := false
-	if my.managed && (op.Operation == ast.OperationTypeMutation || len(my.documents) > 0) {
-		n, other := rootKinds(parsed, op, ManagementField)
-		control = n > 0 && other == 0
-		if n > 0 && op.Operation == ast.OperationTypeMutation && (other != 0 || n != 1 || !scope.pooled) {
-			return failure("configuration mutation must execute alone")
-		}
-		if !control && req.unregistered {
-			return failure("unregistered document")
-		}
+	if req.management > 0 && op.Operation == ast.OperationTypeMutation && (req.business != 0 || req.management != 1 || !scope.pooled) {
+		return failure("configuration mutation must execute alone")
+	}
+	if req.unregistered && !req.control() {
+		return failure("unregistered document")
 	}
 	external, err := my.rules.check(parsed, op, scope.pooled)
 	if err != nil {
@@ -1169,7 +1189,7 @@ func (my *Engine) run(ctx context.Context, scope execution, req *operationReques
 	pool, canBegin := scope.runner.(interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	})
-	scope.mutation = !control && !external && op.Operation == ast.OperationTypeMutation
+	scope.mutation = !req.control() && !external && op.Operation == ast.OperationTypeMutation
 	if scope.mutation && canBegin {
 		tx, err = pool.BeginTx(ctx, nil)
 		if err != nil {

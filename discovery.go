@@ -26,7 +26,7 @@ type Discovery struct {
 	Overrides          []Resource
 }
 
-func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) ([]Resource, map[string]map[string]bool, error) {
+func resourcesFor(ctx context.Context, db *sql.DB, metadata catalog.ColumnReader, c Config) ([]Resource, map[string]map[string]bool, error) {
 	if c.Resources != nil {
 		if c.Discovery != nil {
 			return nil, nil, errors.New("choose discovery or explicit resources")
@@ -38,7 +38,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		}
 		return c.Resources, nil, nil
 	}
-	names, err := c.CatalogTables(ctx, db, d)
+	names, err := c.catalogTables(ctx, db, metadata)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -55,20 +55,23 @@ func resourcesFor(ctx context.Context, db *sql.DB, d catalog.Dialect, c Config) 
 		}
 		fieldSet(hidden, table)[field] = true
 	}
-	overrides := map[string]Resource{}
-	for _, r := range options.Overrides {
-		if !slices.Contains(names, r.Table) || (hidden[r.Table][""] && r.View == nil) || overrides[r.Table].Table != "" {
+	overrides := make(map[string]*Resource, len(options.Overrides))
+	for i := range options.Overrides {
+		r := &options.Overrides[i]
+		if !slices.Contains(names, r.Table) || (hidden[r.Table][""] && r.View == nil) || overrides[r.Table] != nil {
 			return nil, nil, fmt.Errorf("invalid override %q", r.Table)
 		}
 		overrides[r.Table] = r
 	}
-	var resources []Resource
+	resources := make([]Resource, 0, len(names))
 	for _, table := range names {
 		if hidden[table][""] || catalog.Internal(table) {
 			continue
 		}
-		r := overrides[table]
-		r.Table = table
+		r := Resource{Table: table}
+		if override := overrides[table]; override != nil {
+			r = *override
+		}
 		resources = append(resources, r)
 	}
 	if len(resources) == 0 && c.Management == nil {
@@ -208,6 +211,10 @@ func (my Config) CatalogTables(ctx context.Context, db *sql.DB, d catalog.Dialec
 	if err != nil {
 		return nil, err
 	}
+	return my.catalogTables(ctx, db, metadata)
+}
+
+func (my Config) catalogTables(ctx context.Context, db *sql.DB, metadata catalog.ColumnReader) ([]string, error) {
 	reader, ok := metadata.(catalog.Tables)
 	if !ok {
 		return nil, errors.New("dialect cannot list tables")

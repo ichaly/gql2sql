@@ -47,16 +47,13 @@ func (my *tableCompiler) compileSearch(t *tableSchema, alias string, args map[st
 		if selected[name] == nil {
 			continue
 		}
-		if search.headlines == nil {
-			search.headlines = make(map[string]string)
-		}
 		expr := ft.Headline(alias, param, i)
 		if ft.Derived {
 			key := "_gql_headline_" + strconv.Itoa(i)
 			extra.WriteString("," + expr + " AS " + key)
 			expr = alias + "." + key
 		}
-		search.headlines[name] = expr
+		ensureMap(&search.headlines)[name] = expr
 	}
 	search.SearchSQL = ft.Compile(alias, param, text, ranked, extra.String())
 	if ranked && search.Rank == "" {
@@ -113,7 +110,7 @@ fields:
 			match = column + "=" + my.bind(value)
 		}
 		for _, grant := range extra {
-			match = "(" + match + " AND " + strings.Join(my.scope(alias, grant), " AND ") + ")"
+			match = "(" + match + " AND " + strings.Join(my.appendScope(nil, alias+".", grant.Match), " AND ") + ")"
 		}
 		terms = append(terms, match)
 	}

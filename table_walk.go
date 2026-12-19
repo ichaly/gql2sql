@@ -63,10 +63,10 @@ func (my *tableCompiler) walk(t *tableSchema, args map[string]any, outer, child,
 	id := start + "." + key
 	seed := "SELECT " + id + "," + start + "." + source + ",0," + id
 	if reverse {
-		where := append([]string{condition}, my.scope(start, g)...)
+		where := my.appendScope([]string{condition}, start+".", g.Match)
 		seed += " FROM " + table + " " + start + " WHERE " + strings.Join(where, " AND ")
 	}
-	constraints := append([]string{"_walk._depth<" + my.bind(depth), "_node." + key + "<>_walk._origin"}, my.scope("_node", g)...)
+	constraints := my.appendScope([]string{"_walk._depth<" + my.bind(depth), "_node." + key + "<>_walk._origin"}, "_node.", g.Match)
 	step := "SELECT _node." + key + ",_node." + source + ",_walk._depth+1,_walk._origin FROM " + table + " _node JOIN _walk ON _node." + target + "=_walk._next WHERE " + strings.Join(constraints, " AND ")
 	return result + "." + key + " IN (WITH RECURSIVE _walk(_id,_next,_depth,_origin) AS (" + seed + " UNION ALL " + step + ") SELECT _id FROM _walk WHERE _depth>0)", nil
 }

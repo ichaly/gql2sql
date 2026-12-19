@@ -30,9 +30,8 @@ type Schema struct {
 
 // Table is a read-only handle to a compiled table. Column arguments are physical names.
 type Table struct {
-	engine   *Engine
-	schema   *tableSchema
-	mutation *gql.Field
+	engine *Engine
+	schema *tableSchema
 }
 
 // PageLimits reports the effective SQL page sizes. A zero default means
@@ -47,11 +46,7 @@ func (my *Schema) Table(name string) *Table {
 	if t == nil {
 		return nil
 	}
-	table := &Table{engine: my.engine, schema: t}
-	if !my.ReadOnly() {
-		table.mutation = my.mutations[t.model.PublicName]
-	}
-	return table
+	return &Table{engine: my.engine, schema: t}
 }
 
 // ActionSignature returns callback arguments (excluding generated query selectors and returnRows) and the compiled output for a mutation
@@ -96,11 +91,11 @@ func (my WriteInput) Value(column string) (any, bool) {
 // must be concurrency-safe and return a read-only map. A nil value rejects omission of that field.
 func (my *Schema) InsertDefaults(table, description string, resolve func(context.Context) map[string]any) error {
 	t := my.Table(table)
-	if t == nil || t.ReadOnly() || t.schema.insertFields == nil || description == "" || resolve == nil || t.schema.model.insertDefaults != nil {
+	if t == nil || !t.Supports("create") || description == "" || resolve == nil || t.schema.model.insertDefaults != nil {
 		return fmt.Errorf("invalid or repeated insert defaults on %s", table)
 	}
 	t.schema.model.insertDefaults = resolve
-	t.mutation.Args["insert"].Description += " " + description
+	t.schema.write.Args["insert"].Description += " " + description
 	return nil
 }
 
@@ -146,11 +141,11 @@ func (my *tableSchema) defaults(ctx context.Context) (map[string]any, error) {
 // not database defaults or the previous row. Keep persistent constraints in SQL.
 func (my *Schema) ValidateInput(table, description string, check func(context.Context, WriteInput) error) error {
 	t := my.Table(table)
-	if t == nil || t.ReadOnly() || (t.mutation.Args["insert"] == nil && t.mutation.Args["update"] == nil) || description == "" || check == nil || t.schema.model.validateInput != nil {
+	if t == nil || !t.Supports("create") && !t.Supports("update") || description == "" || check == nil || t.schema.model.validateInput != nil {
 		return fmt.Errorf("invalid or repeated input validation on %s", table)
 	}
 	t.schema.model.validateInput = check
-	t.mutation.Description += " " + description
+	t.schema.write.Description += " " + description
 	return nil
 }
 
@@ -161,11 +156,11 @@ func (my *Schema) ValidateInput(table, description string, check func(context.Co
 // Do not retain or modify keys. Errors are reported privately.
 func (my *Schema) AfterInsert(table, description string, run func(context.Context, Runner, []any) error) error {
 	t := my.Table(table)
-	if t == nil || t.ReadOnly() || t.mutation.Args["insert"] == nil || description == "" || run == nil || t.schema.model.afterInsert != nil {
+	if t == nil || !t.Supports("create") || description == "" || run == nil || t.schema.model.afterInsert != nil {
 		return fmt.Errorf("invalid or repeated insert handler on %s", table)
 	}
 	t.schema.model.afterInsert = run
-	t.mutation.Description += " " + description
+	t.schema.write.Description += " " + description
 	return nil
 }
 
@@ -175,11 +170,11 @@ func (my *Schema) AfterInsert(table, description string, run func(context.Contex
 // public errors. ExecuteOn callers must roll back on any error.
 func (my *Schema) ValidateRows(table, description string, check func(context.Context, Runner, []any) error) error {
 	t := my.Table(table)
-	if t == nil || t.ReadOnly() || (t.mutation.Args["insert"] == nil && t.mutation.Args["update"] == nil) || description == "" || check == nil || t.schema.model.validateRows != nil {
+	if t == nil || !t.Supports("create") && !t.Supports("update") || description == "" || check == nil || t.schema.model.validateRows != nil {
 		return fmt.Errorf("invalid or repeated row validation on %s", table)
 	}
 	t.schema.model.validateRows = check
-	t.mutation.Description += " " + description
+	t.schema.write.Description += " " + description
 	return nil
 }
 
@@ -274,16 +269,22 @@ func (my *Table) Key() string                { return my.schema.model.key }
 func (my *Table) Field(column string) string { return my.schema.names[column] }
 func (my *Table) MaxLimit() int              { return my.schema.maxLimit }
 func (my *Table) Live() bool                 { return my.engine.refresh > 0 }
-func (my *Table) ReadOnly() bool             { return my.mutation == nil }
+func (my *Table) ReadOnly() bool             { return my.schema.write.Args == nil }
+
+// Supports reports compiled standard operations. Allowed checks the caller's grant.
 func (my *Table) Supports(op string) bool {
-	m := my.schema.model
+	t := my.schema
 	switch op {
-	case "create", "update", "delete":
-		if my.ReadOnly() {
-			return false
-		}
+	case "get":
+		return t.args["id"] != nil
+	case "list", "count", "stats":
+		return t.model.allows(op)
+	case "create":
+		return t.write.Args["insert"] != nil
+	case "update", "delete":
+		return t.write.Args[op] != nil
 	}
-	return m.allows(op) && (op != "delete" || m.Delete)
+	return false
 }
 
 // Allowed includes the same fixed-column check as standard writes.
@@ -299,7 +300,7 @@ type transition struct{ column, from string }
 // The optional hook runs on the same transaction after exactly one update.
 func (my *Schema) CompareAndSwap(table, name, column, from, to string, after func(context.Context, Runner, Grant, any) error) error {
 	t := my.tables[table]
-	if t == nil || !publicField(name) || my.queries[name] != nil || my.mutations[name] != nil || from == to || slices.Contains([]string{"get", "create", "list", "count", "stats", "update", "delete"}, name) {
+	if t == nil || !publicField(name) || my.queries[name] != nil || my.mutations[name] != nil || from == to || slices.Contains(standardOperations, name) {
 		return fmt.Errorf("invalid conditional mutation %q", name)
 	}
 	m, d := t.model, my.engine.dialect

@@ -30,7 +30,7 @@ func Prepare(doc string) (string, error) {
 	start := 0
 	lex := lexer.Lex(&source.Source{Body: []byte(doc), Name: "request"})
 	depth := 0
-	for i := 0; i < Tokens; i++ {
+	for range Tokens {
 		tok, err := lex(0)
 		if err != nil {
 			return "", err

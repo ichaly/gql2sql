@@ -15,7 +15,7 @@ import (
 // Only the listed same-name columns can be copied, under both tables' policies.
 func (my *Schema) Restore(table, history, owner string, columns ...string) error {
 	t, h := my.Table(table), my.Table(history)
-	if t == nil || t.ReadOnly() || t.mutation.Args["changes"] == nil || t.mutation.Args["restore"] != nil || len(columns) == 0 {
+	if t == nil || t.schema.write.Args["changes"] == nil || t.schema.write.Args["restore"] != nil || len(columns) == 0 {
 		return fmt.Errorf("invalid snapshot target %s", table)
 	}
 	if h == nil || !h.ReadOnly() || !h.Supports("list") || h.schema.model.analytics ||
@@ -58,7 +58,7 @@ func (my *Schema) Restore(table, history, owner string, columns ...string) error
 		"revision": {Type: required(gql.ID), Description: "所属历史记录的主键。"},
 		"expected": {Type: required(t.schema.where), Description: "当前记录必须满足的条件。"},
 	}})
-	field := t.mutation
+	field := &t.schema.write
 	field.Args["restore"] = inputArg(input, description)
 	run := field.Resolve
 	field.Resolve = func(p gql.ResolveParams) (any, error) {

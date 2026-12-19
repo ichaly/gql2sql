@@ -65,11 +65,7 @@ func (my *Schema) Dependencies(roots ...string) ([]Resource, error) {
 		}
 		visit(t)
 	}
-	resources := make([]Resource, 0, len(sources))
-	for _, name := range sortedKeys(sources) {
-		resources = append(resources, sources[name])
-	}
-	return resources, nil
+	return mapSlice(sortedKeys(sources), func(name string) Resource { return sources[name] }), nil
 }
 
 // Cache stores opaque SQL results. An empty string means a miss. Implementations

@@ -180,6 +180,15 @@ func readRows(ctx context.Context, db Runner, query string, args []any, columns 
 	return records, nil
 }
 
+// mapSlice preserves order and produces a non-nil list, including for empty inputs.
+func mapSlice[T, R any](items []T, fn func(T) R) []R {
+	out := make([]R, len(items))
+	for i, item := range items {
+		out[i] = fn(item)
+	}
+	return out
+}
+
 // Deterministic field order with one allocation for non-empty maps.
 func sortedKeys[V any](m map[string]V) []string {
 	if len(m) == 0 {
