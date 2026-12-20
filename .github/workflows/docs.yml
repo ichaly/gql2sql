@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'README.md'
+      - 'index.md'
       - 'docs/**'
       - 'public/**'
       - 'examples/README.md'

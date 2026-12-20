@@ -2,13 +2,15 @@
 
 gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通业务表，建表并重新构建引擎后即可查询、修改、分页和统计。Query、Mutation 和 Subscription 以表为入口，GraphiQL 自省可查看字段、比较操作、排序和聚合的说明。同库查询中的多个根字段及其嵌套关联共用一条数据 SQL。每次订阅刷新也只执行一条数据 SQL。物理外键可自动生成双向关联；没有外键时，可以只配置业务关系。所有用户共享一份可自省的 schema，宿主在每次请求中决定操作、字段和行权限。
 
-**[在线文档](https://ichaly.github.io/gql2sql/)**　·　**[接入引擎](docs/discovery.md)**　·　**[理解源码](docs/source.md)**　·　**[运行样例](examples/README.md)**
+**[在线文档](https://ichaly.github.io/gql2sql/)**　·　**[接入引擎](docs/guide/connect.md)**　·　**[API 速查](docs/reference.md)**　·　**[理解源码](docs/source.md)**　·　**[运行样例](examples/README.md)**
 
 [v1.0 验收报告](docs/spec/v1.md#release) · [性能基准与复现方法](docs/spec/v1-performance.md#schema-recheck) · [开发计划与用例规格](docs/spec/README.md)
 
 核心包可以单独使用。可选扩展包括[缓存适配器](docs/cache.md#外接存储)、[版本触发器](docs/change.md)、[配置控制台](docs/console.md)、[网关](docs/gateway.md)、[结构迁移](docs/extensions.md#结构迁移)和 [OpenAPI](docs/extensions.md#openapi-查询)。CMS、文件读写和健康检查见[示例](examples/README.md)，业务角色、流程和表结构由宿主定义。
 
 ## 快速开始
+
+第一次使用可以跟着[入门教程](index.md)运行商品查询，继续练习[筛选](docs/guide/read.md)、[分页](docs/guide/page.md)和[写入](docs/guide/write.md)。
 
 使用 Go 1.27.4 或更新版本，启用 CGO 并安装本机 C 编译器。以下样例会创建临时 SQLite 库，查询租户 A 的商品、分类、标签和价格合计。
 

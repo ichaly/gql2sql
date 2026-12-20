@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 96" fill="none">
+  <defs>
+    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">
+      <circle cx="6" cy="6" r="1" fill="#40ae99" opacity=".35"/>
+    </pattern>
+  </defs>
+  <rect width="216" height="96" fill="url(#dots)"/>
+  <g stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+    <path d="M62 48h90m-90-13h17c14 0 13-12 28-12h44M62 61h17c14 0 13 12 28 12h44" stroke="#55baa7" stroke-dasharray="3 5"/>
+    <path d="m145 42 7 6-7 6" stroke="#14ab91"/>
+    <g stroke="#169e86" fill="#e2faf2">
+      <path d="m44 20 24 14v28L44 76 20 62V34z"/>
+      <path d="M20 62 44 20l24 42H20zm0-28 24 42 24-42z" fill="none"/>
+      <g fill="#f8fffe" stroke-width="3">
+        <circle cx="20" cy="34" r="4"/><circle cx="44" cy="20" r="4"/><circle cx="68" cy="34" r="4"/>
+        <circle cx="20" cy="62" r="4"/><circle cx="44" cy="76" r="4"/><circle cx="68" cy="62" r="4"/>
+      </g>
+    </g>
+    <g stroke="#138c80">
+      <path fill="#c7f6e9" d="M157 30v36a22 9 0 0 0 44 0V30"/>
+      <path fill="#e5faf5" d="M157 47v-17h44v17a22 9 0 0 1-44 0Z"/>
+      <ellipse cx="179" cy="30" rx="22" ry="9" fill="#f5fffb"/>
+      <path d="M164 44v2m0 16v2" stroke-width="3"/>
+    </g>
+  </g>
+</svg>

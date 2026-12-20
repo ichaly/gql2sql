@@ -1,5 +1,11 @@
 # 表发现与资源配置
 
+引擎构建时读取数据库结构，生成客户端可以自省的 Schema。以 `order_items` 表的 `unit_price` 列为例，客户端会看到 `orderItems { unitPrice }`。字段使用小驼峰，单复数保持原样。
+
+## 从现有连接池构建
+
+使用已有的 PostgreSQL 连接池和宿主的 `authorize` 策略。默认会发现支持的表和列，接入真实数据前先核对公开范围。只想开放少量指定表时，参考[白名单示例](guide/connect.md#运行只读查询)。
+
 ```go
 pool, err := db.DB() // db 为应用现有的 *gorm.DB；已有 *sql.DB 时直接使用
 if err != nil {

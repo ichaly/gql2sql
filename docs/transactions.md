@@ -1,6 +1,6 @@
 # GORM 与事务
 
-在 GORM 的事务回调中，把当前连接传给引擎：
+普通查询和写入用 `Execute`。需要让 GORM 的更新与 GraphQL 写入一起提交或回滚时，在 GORM 的事务回调中将当前连接传给 `ExecuteOn`。遇到 GraphQL 错误就返回错误，由 GORM 回滚。
 
 ```go
 err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

@@ -1,6 +1,18 @@
-# 本地多对一关联
+# 关联查询
 
-以 `products.category_id → categories.id` 为例，两个表进入同一引擎后，单列物理外键可直接生成 `Products.category`。数据库拆分前没有建外键，也可以在自动发现的基础上补一条逻辑关联：
+商品和分类存在同一个数据库里时，可以在商品查询中直接选择分类。先用[商品示例](../index.md)看结果，再根据自己的表结构配置关系。
+
+```sh
+go run ./examples -query '{ products { name category { name } } }'
+```
+
+```json
+{ "data": { "products": [{ "name": "铅笔", "category": { "name": "文具" } }] } }
+```
+
+## 本地多对一关联
+
+以 `products.category_id → categories.id` 为例，两个表进入同一引擎后，单列物理外键可直接生成 `Products.category`。如果没有物理外键，可以在自动发现的基础上补一条逻辑关联。
 
 ```go
 Discovery: &gql2sql.Discovery{Overrides: []gql2sql.Resource{{

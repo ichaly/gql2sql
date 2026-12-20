@@ -1,6 +1,18 @@
 # 分组与聚合
 
-对于公开了 countryCode 和 price 的商品表，可以直接在 GraphiQL 执行：
+只选择聚合字段会得到一条汇总记录。例如在[商品示例](../index.md)中，下面的查询统计当前租户可见的商品数量和价格之和。
+
+```sh
+go run ./examples -query '{ products { countRows sumPrice } }'
+```
+
+```json
+{ "data": { "products": [{ "countRows": "1", "sumPrice": "3" }] } }
+```
+
+## 按字段分组
+
+需要分组时，加上分组字段。下面的报表假设商品表另有 `countryCode` 字段，可以在对应服务的 GraphiQL 中执行。
 
 ```graphql
 query {

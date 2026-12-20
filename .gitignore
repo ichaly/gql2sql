@@ -52,6 +52,8 @@ go.work.sum
 !/docs/assets/**
 
 # VitePress 文档站
+!/index.md
+!/.vitepress/theme/**
 !/.vitepress/package.json
 !/.vitepress/.npmrc
 !/.vitepress/pnpm-lock.yaml
