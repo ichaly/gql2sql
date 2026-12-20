@@ -13,6 +13,7 @@
 ```sh
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go run ./examples
+CGO_ENABLED=0 go -C examples/modules test ./...
 CGO_ENABLED=0 go -C examples/cms test ./...
 ```
 
@@ -24,7 +25,7 @@ CGO_ENABLED=0 go -C examples/cms test ./...
 sh scripts/test-client.sh
 ```
 
-脚本安装测试依赖并校验根引擎和扩展，无需安装 CMS 前端。未提供临时数据库时只验 SQLite。三库运行见下文。
+脚本安装测试依赖并校验根引擎和扩展。[多实例示例](../docs/modules.md)的三个入口分别用真实自省重建 Schema，校验并执行文档里的查询。无需安装 CMS 前端。未提供临时数据库时只验 SQLite。三库运行见下文。
 
 ## CMS
 

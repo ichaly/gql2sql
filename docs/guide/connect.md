@@ -97,3 +97,5 @@ mux.Handle("/graphql", authenticate(engine))
 ```
 
 中间件负责核验身份并写入请求上下文。上面的本地策略没有验证用户，接入服务前需要替换它。接下来可以用 [HTTP 请求](../http.md)查询，或在 GraphiQL 查看[当前接口的自省结果](../operations.md#graphiql-自省)。
+
+如果文章和作者分属不同数据库，可以分别构建引擎，再挂载统一查询入口。见[多实例与模块组合](../modules.md)。

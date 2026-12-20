@@ -1,5 +1,7 @@
 # 网关组合与跨模块关系
 
+第一次组合两个引擎时，可以先运行[文章和作者的双库示例](modules.md)。用同一组数据对比模块直连和网关查询。
+
 单独提供服务时直接挂载 Engine。可选模块 `gitee.com/ichaly/gql2sql/extensions/gateway` 复用 Nautilus 发现各服务的 Schema，组合 Query 和 Mutation。重复根字段会阻止启动。订阅使用引擎直连入口，跨服务写入由各服务分别提交事务。
 
 独立组合调用 `gateway.Compose(ctx, cfg)`。由[控制台](console.md)按发布版本选择下游时，宿主在 `console.Open` 前设置 `opts.Registry.Gateway = cfg`。两种场景共用同一个组合器，下游地址、认证和传输均由宿主提供。

@@ -39,7 +39,7 @@ const api = [
   })
 ]
 const examples = [
-  group('示例', { '/examples/README': '商品目录', cms: '无头 CMS', adventureworks: 'AdventureWorks' })
+  group('示例', { '/examples/README': '商品目录', modules: '多实例与模块组合', cms: '无头 CMS', adventureworks: 'AdventureWorks' })
 ]
 
 const development = [
