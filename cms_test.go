@@ -26,7 +26,7 @@ func TestCMSAccess(t *testing.T) {
 		MaxLimit:   3,
 		Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {Display: "title"}}, nil)},
 		Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-			if ctx.Value(editor{}) == nil && (a.Action != "list" && a.Action != "get" || slices.Contains(a.Fields, "private_note")) {
+			if ctx.Value(editor{}) == nil && (a.Action != "list" && a.Action != "get" || slices.Contains(a.Fields(), "private_note")) {
 				return engine.Grant{}, errors.New("denied")
 			}
 			return engine.Grant{Tenant: "A"}, nil
@@ -270,12 +270,12 @@ func TestAuthenticatedCustomRead(t *testing.T) {
 			return ctx, nil
 		},
 		Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
-			if !a.Custom || a.Action != "viewer" || a.Resource != "Note" {
+			if !a.Custom || a.Action != "viewer" || a.Resource != "Notes" {
 				return engine.Grant{}, errors.New("denied")
 			}
 			return engine.Grant{Tenant: "A"}, nil
 		},
-		Queries: map[string]engine.Action{"viewer": {Resource: "Note", Type: gql.String, Run: func(_ context.Context, _ engine.Runner, g engine.Grant, _ map[string]any) (any, error) {
+		Queries: map[string]engine.Action{"viewer": {Resource: "Notes", Type: gql.String, Run: func(_ context.Context, _ engine.Runner, g engine.Grant, _ map[string]any) (any, error) {
 			executed++
 			return g.Tenant, nil
 		}}},
@@ -512,7 +512,7 @@ func TestItemAccess(t *testing.T) {
 		type deny struct{}
 		e := setup(t, db, d, &engine.Config{Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"pages": {Display: "title"}}, nil)}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			g := engine.Grant{Tenant: "A"}
-			if ctx.Value(deny{}) != nil || slices.Contains(a.Fields, "secret_note") {
+			if ctx.Value(deny{}) != nil || slices.Contains(a.Fields(), "secret_note") {
 				return g, errors.New("denied")
 			}
 			switch a.Action {
@@ -667,7 +667,7 @@ func TestCMSMixedFields(t *testing.T) {
 		api := setup(t, db, d, &engine.Config{
 			Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"bids": {Display: "price"}}, nil)},
 			Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
-				for _, f := range a.Fields {
+				for _, f := range a.Fields() {
 					if f == "note" || f == "price" && a.Action != "create" {
 						return engine.Grant{}, errors.New("denied")
 					}
@@ -815,10 +815,8 @@ func TestCMSSingleton(t *testing.T) {
 		}
 		reject("expected a unique key")
 		exec(t, db, "CREATE UNIQUE INDEX preferences_tenant ON preferences(tenant_id)")
-		cfg.Resources[0].Delete = true
 		cfg.Resources[0].Operations = []string{"list", "get", "update", "delete"}
 		reject("cannot allow delete")
-		cfg.Resources[0].Delete = false
 		cfg.Resources[0].Operations = []string{"list", "get", "update"}
 		api := setup(t, db, d, &cfg)
 		counter := &counting{Runner: db}
@@ -907,7 +905,7 @@ func TestCMSCollectionProjection(t *testing.T) {
 	exec(t, db, "CREATE TABLE posts(id INTEGER PRIMARY KEY,title TEXT NOT NULL,note TEXT)")
 	var checks []string
 	api := setup(t, db, sqlite.Dialect{}, &engine.Config{Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
-		checks = append(checks, a.Action+":"+strings.Join(a.Fields, ","))
+		checks = append(checks, a.Action+":"+strings.Join(a.Fields(), ","))
 		return engine.Grant{}, nil
 	}, Extensions: []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"posts": {Display: "title"}}, nil)}})
 	defer api.Retire()

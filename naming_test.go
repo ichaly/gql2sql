@@ -18,7 +18,7 @@ func TestPublicContract(t *testing.T) {
 		if a.PublicField("user_id") != "userId" || a.PublicField("unknown") != "" {
 			t.Error("missing policy column mapping")
 		}
-		if a.Resource != "BizShopOrderItem" || a.PublicName != public {
+		if a.Resource != "BizShopOrderItems" || a.PublicName != public {
 			t.Errorf("policy names: %q %q", a.Resource, a.PublicName)
 		}
 		return engine.Grant{Tenant: "A"}, nil
@@ -80,16 +80,18 @@ func TestVariableDefaultIsolation(t *testing.T) {
 func TestResourceNameCollision(t *testing.T) {
 	db := sqliteDB(t)
 	exec(t, db, "CREATE TABLE user(id INTEGER PRIMARY KEY);CREATE TABLE users(id INTEGER PRIMARY KEY);INSERT INTO user VALUES(1);INSERT INTO users VALUES(2)")
+	names := map[string]string{"user": "User", "users": "Users"}
 	cfg := engine.Config{Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
-		if a.Resource != a.PublicName {
+		if a.Resource != names[a.PublicName] {
 			t.Fatalf("resource %q for %q", a.Resource, a.PublicName)
 		}
 		return engine.Grant{}, nil
 	}}
+	cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "users", Name: "User"}}}
 	if _, err := engine.New(t.Context(), db, sqlite.Dialect{}, cfg); err == nil || !strings.Contains(err.Error(), "Resource.Name") {
 		t.Fatalf("expected actionable resource collision: %v", err)
 	}
-	cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "user", Name: "user"}, {Table: "users", Name: "users"}}}
+	cfg.Discovery = nil
 	data := success(t, setup(t, db, sqlite.Dialect{}, &cfg).Execute(t.Context(), "{user{id} users{id}}", "", nil))
 	if !reflect.DeepEqual(data, map[string]any{"user": []any{map[string]any{"id": "1"}}, "users": []any{map[string]any{"id": "2"}}}) {
 		t.Fatal(data)

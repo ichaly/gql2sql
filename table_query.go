@@ -305,8 +305,7 @@ func (my *tableProjection) dimensions() []string {
 			add(cmp.Or(key, f))
 		}
 	}
-	slices.Sort(keys)
-	return slices.Compact(keys)
+	return sortedSet(keys)
 }
 
 func (my *rowPlan) timeBuckets(args, where map[string]any) error {
@@ -379,7 +378,7 @@ func (my *rowPlan) columnJoins(ctx context.Context, withCursor bool) (string, ma
 		}
 		conditions := my.appendScope([]string{link}, child+".", grant.Match)
 		if len(access.measures) > 0 {
-			stats, err := my.engine.authorize(ctx, target, Access{Action: "stats", Measures: access.measures, Fields: access.measures})
+			stats, err := my.engine.authorize(ctx, target, Access{Action: "stats", Measures: access.measures})
 			if err != nil {
 				return "", nil, err
 			}
@@ -1299,7 +1298,6 @@ func (my *rowPlan) authorizePage(ctx context.Context, edge string, page *rowPage
 		action = "get"
 	}
 	access := Access{Unrestricted: args["unrestricted"] == true, Action: action, Function: page.function, Reads: sortedKeys(my.reads), Measures: sortedKeys(my.metrics), Filters: sortedKeys(my.filters)}
-	access.Fields = slices.Concat(access.Reads, access.Measures, access.Filters)
 	grant, err := my.engine.authorize(ctx, m, access)
 	if err != nil {
 		return err
@@ -1355,7 +1353,7 @@ func (my *rowPlan) authorizePage(ctx context.Context, edge string, page *rowPage
 	if args["direction"] != nil {
 		scope := grant
 		if my.grouped {
-			scope, err = my.engine.authorize(ctx, m, Access{Action: "list", Filters: access.Filters, Fields: access.Filters})
+			scope, err = my.engine.authorize(ctx, m, Access{Action: "list", Filters: access.Filters})
 			if err != nil {
 				return err
 			}
@@ -1591,7 +1589,7 @@ func (my *tableProjection) complete(e *Engine, ctx context.Context, r Runner) er
 
 func (my tableRelation) pivotGrant(ctx context.Context, e *Engine) (Grant, error) {
 	keys := []string{my.from, my.to}
-	return e.authorize(ctx, my.pivot, Access{Action: "list", Reads: keys, Fields: keys, Filters: keys[:1:1]})
+	return e.authorize(ctx, my.pivot, Access{Action: "list", Reads: keys, Filters: keys[:1:1]})
 }
 
 func (my *tableCompiler) join(ctx context.Context, rel tableRelation, parent, child string, grants *cursorGrants) (string, error) {

@@ -15,7 +15,7 @@ return gql2sql.Grant{
 }, nil
 ```
 
-策略回调收到的 `Access.Resource` 为配置的宿主资源标识，`Access.PublicName` 为对应的公开集合名。两者均由引擎从资源模型传入，不受请求别名影响。长期保存的规则若使用公开集合名，调整命名时应同步迁移规则。来自 `Authenticate` 的请求身份可以携带当前角色的限制，避免同一请求逐字段查库。参见[角色限制](cms.md#角色限制)。
+策略回调收到的 `Access.Resource` 为[宿主资源标识](discovery.md#覆盖规则)，默认取完整物理表名的 PascalCase，`Access.PublicName` 为对应的公开集合名。两者均由引擎从资源模型传入，不受请求别名影响。长期保存的规则若使用公开集合名，调整命名时应同步迁移规则。来自 `Authenticate` 的请求身份可以携带当前角色的限制，避免同一请求逐字段查库。参见[角色限制](cms.md#角色限制)。
 
 ## 只写授权
 
@@ -140,9 +140,9 @@ return gql2sql.Grant{Tenant: session.MerchantID, Match: map[string]any{"id": ran
 ```go
 g := gql2sql.Grant{Tenant: session.Tenant}
 switch a.Resource {
-case "Deal":
+case "Deals":
     g.Inherit = true
-case "Branch":
+case "Branches":
     g.Match = map[string]any{"id": gql2sql.IDSet(session.BranchIDs)}
 }
 return g, nil
@@ -185,9 +185,9 @@ rights, err := table.ItemAccess(ctx, runner, id, gql2sql.ItemSelection{
 | `Reads`、`Filters` | 返回字段及内部依赖、用于筛选或按主键定位的列 |
 | `Inputs`、`Measures` | 写入参数、分组或求和的列 |
 | `a.PublicField(column)` | 从编译好的映射取物理列或已注册 JSON 路径对应的公开字段名，如 `attrs.weight_grams` 对应 `weightGrams`。不受查询别名影响，未映射返回空字符串 |
-| `a.PublicFields(columns)` | 依次返回这组列对应的公开名。传入 `a.Inputs`、`a.Reads`、`a.Filters`、`a.Measures` 或 `a.Fields`。仅使用类型化 JSON 成员时跳过附带的物理列，整列读取仍包含原列及登记的成员。未映射依赖产生空字符串，白名单需要明确处理 |
+| `a.PublicFields(columns)` | 依次返回这组列对应的公开名。传入 `a.Inputs`、`a.Reads`、`a.Filters`、`a.Measures` 或 `a.Fields()`。仅使用类型化 JSON 成员时跳过附带的物理列，整列读取仍包含原列及登记的成员。未映射依赖产生空字符串，白名单需要明确处理 |
 | `a.CoversFields(columns, grants...)` | 按公开名检查同一行上适用的字段集合能否共同覆盖全部指定列。集合使用 `map[string]bool`，只接受值为 true 的公开名。未映射依赖一律拒绝。星号不代表所有列 |
-| `Fields` | 本次访问涉及的字段并集，适用于统一字段规则 |
+| `a.Fields()` | 按需合并四种用途，按名称排序去重。适用于统一字段规则。只检查特定用途时直接读取对应切片 |
 
 例如仅允许修改 `label` 成员，宿主可在更新策略中逐项检查输入。查询条件、返回字段及租户范围分别校验。需要单独控制物理存储列时可直接检查 `a.Inputs`。
 
@@ -205,7 +205,7 @@ if !a.CoversFields(a.Inputs, map[string]bool{"label": true}) {
 
 ## 搜索字段权限
 
-[跨字段搜索](operations.md#跨字段搜索)先授权显式请求，再逐个将候选列加入 `Reads`、`Filters` 和 `Fields` 请求授权。策略可以用 `engine.ErrFieldDenied` 表示字段不可用。只有隐式候选列会因此被跳过。普通错误、租户不一致、显式字段被拒绝或全文索引任一来源列被拒绝，都会终止请求。策略会被多次调用，适合复用本次请求已加载的权限数据。
+[跨字段搜索](operations.md#跨字段搜索)先授权显式请求，再逐个将候选列加入 `Reads` 和 `Filters` 请求授权。策略可以用 `engine.ErrFieldDenied` 表示字段不可用。只有隐式候选列会因此被跳过。普通错误、租户不一致、显式字段被拒绝或全文索引任一来源列被拒绝，都会终止请求。策略会被多次调用，适合复用本次请求已加载的权限数据。
 
 假设名称仅在分类 1 可读，分数仅在分类 2 可读。搜索 `42` 时，分类 1 只用名称匹配，分类 2 只用分数匹配。外层仍应用显式请求的行范围和原筛选。计数也要检查列表权限。权限范围变化后，旧游标不能继续使用。
 

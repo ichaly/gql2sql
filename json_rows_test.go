@@ -37,7 +37,7 @@ func TestJSONRows(t *testing.T) {
 			if a.Resource == "ProfilesCategoryCounts" && deny == "limited" {
 				return engine.Grant{Match: map[string]any{"category_id": 1}}, nil
 			}
-			if slices.Contains(a.Fields, deny) {
+			if slices.Contains(a.Fields(), deny) {
 				return engine.Grant{}, errors.New("denied")
 			}
 			return engine.Grant{Tenant: "A"}, nil

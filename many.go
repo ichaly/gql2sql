@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
+	"github.com/ettle/strcase"
 )
 
 // MembershipChange contains the authorized parent ID and the two complete
@@ -73,7 +74,7 @@ func connectMany(dialect catalog.Dialect, c Config, tables, pivots map[string]*m
 			p = pivots[r.Table]
 		}
 		if p == nil {
-			p = pivotModel(Resource{Name: resourceName(r.Table), Table: r.Table}, columns[r.Table])
+			p = pivotModel(Resource{Name: strcase.ToPascal(r.Table), Table: r.Table}, columns[r.Table])
 		}
 		if r.Set == "" && r.AfterSet != nil {
 			return fmt.Errorf("%s: AfterSet requires Set", r.Table)
@@ -114,7 +115,7 @@ func connectMany(dialect catalog.Dialect, c Config, tables, pivots map[string]*m
 			if p == nil || names[p.Name] != p {
 				return fmt.Errorf("%s: override requires a supported resource or junction", r.Table)
 			}
-			if r.Operations != nil || r.Writable != nil || r.Delete || r.Groups != nil || r.Sums != nil || len(r.Joins)+len(r.Relations)+len(r.References)+len(r.Loaders) > 0 {
+			if r.Operations != nil || r.Writable != nil || r.Groups != nil || r.Sums != nil || len(r.Joins)+len(r.Relations)+len(r.References)+len(r.Loaders) > 0 {
 				return fmt.Errorf("%s: junction-only overrides accept Name, Tenant and Fields", r.Table)
 			}
 		}

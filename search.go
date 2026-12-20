@@ -73,7 +73,6 @@ fields:
 		for _, candidate := range checks {
 			candidate.Reads = slices.Concat(candidate.Reads, field)
 			candidate.Filters = slices.Concat(candidate.Filters, field)
-			candidate.Fields = slices.Concat(candidate.Fields, field)
 			grant, err := my.engine.authorize(ctx, t.model, candidate)
 			if err == ErrFieldDenied {
 				continue fields

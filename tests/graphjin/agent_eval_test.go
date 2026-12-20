@@ -57,9 +57,9 @@ func TestAgentEvaluation(t *testing.T) {
 			}
 			switch tc.table {
 			case "events":
-				r.Delete = true
+				r.Operations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
 			case "tickets", "orders":
-				r.Delete = true
+				r.Operations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
 				r.Writable = []string{"status"}
 			}
 			cfg.Resources = append(cfg.Resources, r)

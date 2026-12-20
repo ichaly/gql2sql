@@ -224,6 +224,9 @@ func (my Document) apply(base engine.Config, registry Registry) (engine.Config, 
 			rows = append(rows, engine.Resource{Table: r.Table})
 		}
 		v := &rows[i]
+		if explicit && v.Operations == nil && slices.Contains(r.Operations, "delete") {
+			return cfg, errors.New("host disallows delete")
+		}
 		if n := r.CacheSeconds; n != nil {
 			if *n < 0 || *n > 2147483647 {
 				return cfg, errors.New("invalid cache duration")

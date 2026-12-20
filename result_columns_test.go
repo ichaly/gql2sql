@@ -26,7 +26,7 @@ func TestResultColumns(t *testing.T) {
 		exec(t, db, "INSERT INTO col_accounts VALUES(1,2,20,NULL)")
 		type restricted struct{}
 		api := setup(t, db, d, &engine.Config{Discovery: &engine.Discovery{}, StripTablePrefixes: []string{"col_"}, NumericScalars: true, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-			if ctx.Value(restricted{}) != nil && slices.Contains(a.Fields, "amount") {
+			if ctx.Value(restricted{}) != nil && slices.Contains(a.Fields(), "amount") {
 				return engine.Grant{}, errors.New("denied")
 			}
 			return engine.Grant{}, nil

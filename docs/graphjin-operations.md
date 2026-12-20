@@ -2,7 +2,7 @@
 
 [202 个 SQL 用例及三库结果](graphjin-cases.md) · [基线与执行方法](graphjin-compatibility.md) · [当前引擎写法](operations.md)
 
-[下一版设计基线](spec/00-principles.md)统一使用表名和列表返回值，无旧接口兼容要求。本页保留旧引擎与上游原文的对照，供诊断使用。新文档按[目标用例](spec/README.md)编写。
+[项目契约](spec/00-principles.md)使用公开表名和列表返回值。本页说明固定上游样本的统计口径和标准校验结果，按能力查阅[项目用例](spec/README.md)。
 
 ## 本次盘点
 
@@ -30,7 +30,7 @@
 
 参见 GraphQL 规范的[类型系统](https://github.com/graphql/graphql-spec/blob/main/spec/Section%203%20--%20Type%20System.md)与[文档校验](https://github.com/graphql/graphql-spec/blob/main/spec/Section%205%20--%20Validation.md)。
 
-当前引擎的显式等价写法见[旧版基线](graphjin-compatibility.md)。下一版统一在表字段传入 id，参考 [Q01](spec/02-query.md#q01)、[M03](spec/14-mutation.md#m03) 和 [L01](spec/16-subscription.md#l01)。
+[三库对照](graphjin-compatibility.md)分别记录上游原文与项目契约。按主键操作时，在表字段传入 `id`，参考 [Q01](spec/02-query.md#q01)、[M03](spec/14-mutation.md#m03) 和 [L01](spec/16-subscription.md#l01)。
 
 ## 生成离线索引
 

@@ -370,13 +370,13 @@ func TestScopedCrossFieldSearch(t *testing.T) {
 		var denyScore, denyName, restrictStats atomic.Bool
 		cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			g, err := policy(ctx, a)
-			if slices.Contains(a.Fields, "name") {
+			if slices.Contains(a.Fields(), "name") {
 				if denyName.Load() {
 					return g, engine.ErrFieldDenied
 				}
 				g.Match = map[string]any{"band": 1}
 			}
-			if slices.Contains(a.Fields, "score") {
+			if slices.Contains(a.Fields(), "score") {
 				if a.Action == "list" && denyScore.Load() {
 					return g, engine.ErrFieldDenied
 				}

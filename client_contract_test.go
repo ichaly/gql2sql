@@ -39,7 +39,7 @@ func checkGraphQLClient(t *testing.T, db *sql.DB, d catalog.Dialect) {
 		Refresh: 25 * time.Millisecond, DefaultLimit: 12, StripTablePrefixes: []string{"client_"},
 		Resources: []engine.Resource{
 			{Table: "client_categories", Tenant: "tenant", Fields: []string{"id", "title"}},
-			{Table: "client_order_items", Tenant: "tenant", Fields: []string{"id", "category_id", "unit_price"}, Writable: []string{"category_id", "unit_price"}, Relations: map[string]string{"category": "category_id"}, Delete: true, Sums: []string{"unit_price"}},
+			{Table: "client_order_items", Tenant: "tenant", Fields: []string{"id", "category_id", "unit_price"}, Writable: []string{"category_id", "unit_price"}, Relations: map[string]string{"category": "category_id"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}, Sums: []string{"unit_price"}},
 		},
 	}
 	api := setup(t, db, d, &cfg)

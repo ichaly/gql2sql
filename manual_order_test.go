@@ -20,7 +20,7 @@ func TestManualOrder(t *testing.T) {
 		exec(t, db, "INSERT INTO cards VALUES(1,'A',7,1),(2,'A',7,1),(3,'A',NULL,1),(4,'A',NULL,1),(5,'B',NULL,1),(6,'A',NULL,0)")
 		type deny struct{}
 		cfg := engine.Config{Resources: []engine.Resource{{Name: "Card", Table: "cards", Tenant: "tenant", Fields: []string{"id", "manual_rank", "enabled"}, Writable: []string{"manual_rank"}, SortField: "manual_rank"}}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-			if ctx.Value(deny{}) == a.Action && slices.Contains(a.Fields, "manual_rank") {
+			if ctx.Value(deny{}) == a.Action && slices.Contains(a.Fields(), "manual_rank") {
 				return engine.Grant{}, engine.ErrFieldDenied
 			}
 			g, err := policy(ctx, a)

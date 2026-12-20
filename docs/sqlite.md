@@ -25,7 +25,7 @@ if err != nil { return err }
 
 - 文件库使用 `file:` URI。上例为每条连接启用外键，并在写锁冲突时最多等待 5 秒。需要 WAL 时追加 `&_pragma=journal_mode(WAL)`。
 - 内存库使用 `:memory:`，并在建表前调用 `db.SetMaxOpenConns(1)`，保证每次操作访问同一份数据。
-- 日期列默认按 UTC 解析无时区文本。`_timezone=Asia%2FShanghai` 会把无偏移的时间当作上海当地时间，有偏移的时间转换到上海时区。旧驱动的 `_loc` 参数不能直接沿用。
+- 日期列默认按 UTC 解析无时区文本。`_timezone=Asia%2FShanghai` 会把无偏移的时间当作上海当地时间，有偏移的时间转换到上海时区。
 - `DATE`、`DATETIME` 或 `TIMESTAMP` 列以整数存放 Unix 秒或毫秒时，使用 `_inttotime=1` 启用时间转换。默认保留整数值。启用后，绝对值大于 `10¹²` 的整数按毫秒解析，其余按秒解析，较早的毫秒时间戳需要先统一单位。微秒或纳秒需同时指定 `_time_integer_format=unix_micro` 或 `unix_nano`。
 
 ## 表和字段类型

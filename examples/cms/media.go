@@ -141,7 +141,7 @@ func (my *objects) assetVariant(d catalog.Dialect) engine.Action {
 	where := " WHERE a.image_flag=1 AND a.tenant_id=" + d.Bind(1) + " AND a.id=" + d.Bind(2)
 	direct := fields + " FROM app_assets a" + where
 	preset := fields + ",p.width,p.height,p.fit,p.format,p.quality FROM app_assets a JOIN app_asset_presets p ON p.tenant_id=a.tenant_id" + where + " AND p.id=" + d.Bind(3)
-	return engine.Action{Resource: "AppAsset", Type: gql.String, Description: "按预设或指定宽高生成变体，返回 data URL。预设与宽高互斥。", Args: gql.FieldConfigArgument{
+	return engine.Action{Resource: "AppAssets", Type: gql.String, Description: "按预设或指定宽高生成变体，返回 data URL。预设与宽高互斥。", Args: gql.FieldConfigArgument{
 		"id": {Type: gql.NewNonNull(gql.ID)}, "preset": {Type: gql.ID, Description: "当前租户的变体预设 ID。"}, "width": {Type: gql.Int, Description: "焦点裁剪 PNG 宽度，1 至 1024。"}, "height": {Type: gql.Int, Description: "焦点裁剪 PNG 高度，1 至 1024。"},
 	}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 		var url string
@@ -201,14 +201,14 @@ func (my *objects) registerMedia(cfg *engine.Config, d catalog.Dialect) {
 				return nil, unavailable
 			}
 			check := func(resource string, fields ...string) bool {
-				scope, err := policy(ctx, engine.Access{Resource: resource, Action: "list", Fields: fields, Reads: fields})
+				scope, err := policy(ctx, engine.Access{Resource: resource, Action: "list", Reads: fields})
 				return err == nil && scope.Tenant == g.Tenant && len(scope.Match) == 0
 			}
 			if name == "assetVariant" {
-				if !check("AppAsset", "id", "file_data", "image_flag", "focal_x", "focal_y") || a["preset"] != nil && !check("AppAssetPreset", "id", "width", "height", "fit", "format", "quality") {
+				if !check("AppAssets", "id", "file_data", "image_flag", "focal_x", "focal_y") || a["preset"] != nil && !check("AppAssetPresets", "id", "width", "height", "fit", "format", "quality") {
 					return nil, unavailable
 				}
-			} else if !check("AppAsset", "id", "name", "filename_download", "folder_id", "file_data", "mime_type", "file_size") || a["folder"] != nil && !check("AppFolder", "id", "name", "parent_id") {
+			} else if !check("AppAssets", "id", "name", "filename_download", "folder_id", "file_data", "mime_type", "file_size") || a["folder"] != nil && !check("AppFolders", "id", "name", "parent_id") {
 				return nil, unavailable
 			}
 			select {

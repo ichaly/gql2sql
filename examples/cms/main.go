@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -67,8 +68,8 @@ func sampleDialect(driver string) catalog.Dialect {
 }
 
 var translationSources = map[string]engine.Resource{
-	"translationRevision": {Name: "AppTranslationString", Table: "app_translation_strings", Tenant: "tenant_id", Fields: []string{"id", "translation_key", "locale", "text_value"}},
-	"languageRevision":    {Name: "AppLanguage", Table: "app_languages", Tenant: "tenant_id", Fields: []string{"id", "code", "name", "direction", "position"}},
+	"translationRevision": {Name: "AppTranslationStrings", Table: "app_translation_strings", Tenant: "tenant_id", Fields: []string{"id", "translation_key", "locale", "text_value"}},
+	"languageRevision":    {Name: "AppLanguages", Table: "app_languages", Tenant: "tenant_id", Fields: []string{"id", "code", "name", "direction", "position"}},
 }
 
 func translationResources() []engine.Resource {
@@ -107,7 +108,6 @@ func validateLanguages(s *engine.Schema) error {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:18670", "本机监听地址")
 	path := flag.String("db", ":memory:", "SQLite 示例数据库")
-	upgrade := flag.Bool("upgrade-assets", false, "离线升级 SQLite 示例库的 8 MiB 媒体表")
 	flag.Parse()
 	driver, dsn := "sqlite", sqliteDSN(*path)
 	switch os.Getenv("CMS_TEST_DRIVER") {
@@ -115,9 +115,6 @@ func main() {
 		driver, dsn = "pgx", os.Getenv("GQL2SQL_TEST_POSTGRES")
 	case "mysql":
 		driver, dsn = "mysql", os.Getenv("GQL2SQL_TEST_MYSQL")
-	}
-	if *upgrade && (driver != "sqlite" || *path == ":memory:") {
-		log.Fatal("请指定已有 SQLite 示例库 -db")
 	}
 	dialect := sampleDialect(driver)
 	if dsn == "" {
@@ -150,12 +147,6 @@ func main() {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if *upgrade {
-		if err = upgradeAssets(db); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	if err = seed(db, driver); err != nil {
 		log.Fatal(err)
 	}
@@ -260,12 +251,12 @@ func main() {
 type eventSource struct{ table, display, log, key, cols, resource string }
 
 var eventSources = []eventSource{
-	{"app_articles", "title", "app_activity", "article_id", "title,body,author_id,category_id,date,status", "AppArticle"},
-	{"app_translations", "title", "app_translation_history", "translation_id", "title,body,status", "AppTranslation"},
-	{resource: "AppProduct", table: "app_products", display: "name", cols: "name,category_id,price,stock,asset_id,sort_order"},
-	{resource: "AppAsset", table: "app_assets", display: "name", cols: "name,folder_id,filename_download,description,location,mime_type,file_size,width,height,focal_x,focal_y,tags"},
-	{resource: "AppAuthor", table: "app_authors", display: "name", cols: "name,bio"}, {resource: "AppCategory", table: "app_categories", display: "name"},
-	{resource: "AppTag", table: "app_tags", display: "name"}, {resource: "AppFolder", table: "app_folders", display: "name", cols: "name,parent_id"},
+	{"app_articles", "title", "app_activity", "article_id", "title,body,author_id,category_id,date,status", "AppArticles"},
+	{"app_translations", "title", "app_translation_history", "translation_id", "title,body,status", "AppTranslations"},
+	{resource: "AppProducts", table: "app_products", display: "name", cols: "name,category_id,price,stock,asset_id,sort_order"},
+	{resource: "AppAssets", table: "app_assets", display: "name", cols: "name,folder_id,filename_download,description,location,mime_type,file_size,width,height,focal_x,focal_y,tags"},
+	{resource: "AppAuthors", table: "app_authors", display: "name", cols: "name,bio"}, {resource: "AppCategories", table: "app_categories", display: "name"},
+	{resource: "AppTags", table: "app_tags", display: "name"}, {resource: "AppFolders", table: "app_folders", display: "name", cols: "name,parent_id"},
 }
 
 var appearances = []string{"auto", "light", "dark"}
@@ -355,16 +346,16 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 				}
 				return engine.Grant{}, unavailable
 			}
-			if who.id == "" && a.Resource == "AppSiteSetting" {
+			if who.id == "" && a.Resource == "AppSiteSettings" {
 				return engine.Grant{}, unavailable
 			}
-			if a.Resource == "AppLoginProject" {
-				if who.id != "" || a.Action != "list" || a.Custom || a.Related || len(a.Filters) != 0 || len(a.Measures) != 0 || !a.CoversFields(a.Fields, publicLogin) {
+			if a.Resource == "AppLoginProjects" {
+				if who.id != "" || a.Action != "list" || a.Custom || a.Related || len(a.Filters) != 0 || len(a.Measures) != 0 || !a.CoversFields(a.Reads, publicLogin) {
 					return engine.Grant{}, unavailable
 				}
 				return engine.Grant{Tenant: "A"}, nil
 			}
-			if a.Resource == "AppRegistrationSetting" {
+			if a.Resource == "AppRegistrationSettings" {
 				if who.role == "admin" {
 					return engine.Grant{Tenant: who.tenant}, nil
 				}
@@ -384,12 +375,12 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 			}
 			if a.Custom {
 				if fields, ok := flowFields[a.Action]; ok {
-					a.Fields = fields
+					a.Reads, a.Inputs = fields, nil
 					if who.denies(a, updates) {
 						return engine.Grant{}, unavailable
 					}
 					if !who.read {
-						if _, ok := who.permits(a, "read", a.Fields, nil); !ok {
+						if _, ok := who.permits(a, "read", fields, nil); !ok {
 							return engine.Grant{}, unavailable
 						}
 					}
@@ -408,33 +399,33 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 			if source, ok := translationSources[a.Action]; ok {
 				// A revision requires the same whole-tenant read as the label snapshot.
 				a.Action = "list"
-				a.Fields = source.Fields
+				a.Reads, a.Inputs = source.Fields, nil
 			}
 			if !who.read && len(who.permissions) == 0 || who.denies(a, updates) {
 				return engine.Grant{}, engine.ErrFieldDenied
 			}
-			if a.Resource == "AppEvent" && (!who.publish || who.role != "admin" && slices.ContainsFunc(a.Fields, clientField)) {
+			if a.Resource == "AppEvents" && (!who.publish || who.role != "admin" && slices.ContainsFunc(a.Fields(), clientField)) {
 				return engine.Grant{}, unavailable
 			}
-			if a.Resource == "AppStockWatch" || a.Resource == "AppStockEvent" {
+			if a.Resource == "AppStockWatches" || a.Resource == "AppStockEvents" {
 				if who.id == "" || who.id == "admin" || !who.read {
 					return engine.Grant{}, unavailable
 				}
 				return engine.Grant{Tenant: who.id}, nil
 			}
-			if a.Resource == "AppShare" {
+			if a.Resource == "AppShares" {
 				if !who.publish {
 					return engine.Grant{}, unavailable
 				}
 				return engine.Grant{Tenant: who.tenant, Match: map[string]any{"owner_id": who.id}}, nil
 			}
-			if a.Resource == "AppAccount" && !a.Custom && who.hash != "" && who.role != "admin" {
+			if a.Resource == "AppAccounts" && !a.Custom && who.hash != "" && who.role != "admin" {
 				switch a.Action {
 				case "get", "list", "count", "update":
 					// avatar is the allowed relation, not a mapped column. Check its key and every other dependency.
-					fields := a.Fields
+					fields := a.Fields()
 					if slices.Contains(fields, "avatar") {
-						fields = slices.DeleteFunc(slices.Clone(fields), func(f string) bool { return f == "avatar" })
+						fields = slices.DeleteFunc(fields, func(f string) bool { return f == "avatar" })
 					}
 					if !a.CoversFields(fields, profileRead, profile) || !a.CoversFields(a.Inputs, profile) {
 						return engine.Grant{}, unavailable
@@ -442,12 +433,12 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 					return engine.Grant{Tenant: who.tenant, Match: map[string]any{"id": who.id}}, nil
 				}
 			}
-			if (a.Resource == "AppRoleChoice" || a.Resource == "AppDashboardReader" || a.Action == "setDashboardReaders" || a.Action == "setDashboardRoles") && !who.edit {
+			if (a.Resource == "AppRoleChoices" || a.Resource == "AppDashboardReaders" || a.Action == "setDashboardReaders" || a.Action == "setDashboardRoles") && !who.edit {
 				return engine.Grant{}, unavailable
 			}
 			if who.role != "admin" {
 				switch a.Resource {
-				case "AppRole", "AppRestriction", "AppAccount", "AppExtension", "AppFlow", "AppOperation", "AppRun", "AppPolicy", "AppPermission", "AppValidation", "AppFieldDefault", "AppAccountPolicy", "AppRolePolicy", "AppAccessRule":
+				case "AppRoles", "AppRestrictions", "AppAccounts", "AppExtensions", "AppFlows", "AppOperations", "AppRuns", "AppPolicies", "AppPermissions", "AppValidations", "AppFieldDefaults", "AppAccountPolicies", "AppRolePolicies", "AppAccessRules":
 					return engine.Grant{}, errors.New("administrator required")
 				}
 			}
@@ -456,7 +447,7 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 			switch a.Action {
 			case "list", "get", "count", "stats", "assetVariant", "assetArchive", "bookmarks", "saveBookmarks", "deleteBookmarks":
 				if !who.read {
-					if rows, ok = who.permits(a, "read", a.Fields, nil); !ok {
+					if rows, ok = who.permits(a, "read", a.Fields(), nil); !ok {
 						return engine.Grant{}, engine.ErrFieldDenied
 					}
 				}
@@ -470,25 +461,25 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 						return engine.Grant{}, errors.New("read only")
 					}
 				}
-				if (a.Resource == "AppAssetPreset" || a.Resource == "AppTranslationString" || a.Resource == "AppLanguage" || a.Resource == "AppTranslationSetting" || a.Resource == "AppSiteSetting") && who.role != "admin" {
+				if (a.Resource == "AppAssetPresets" || a.Resource == "AppTranslationStrings" || a.Resource == "AppLanguages" || a.Resource == "AppTranslationSettings" || a.Resource == "AppSiteSettings") && who.role != "admin" {
 					return engine.Grant{}, errors.New("read only")
 				}
 			}
 			g := engine.Grant{Tenant: who.tenant}
 			switch a.Resource {
-			case "AppEvent":
+			case "AppEvents":
 				if who.productScope != nil {
 					g.MatchAny = []map[string]any{
 						{"collection": otherSources},
 						{"collection": "products", "category_at_event": who.productScope["category_id"]},
 					}
 				}
-			case "AppProduct", "AppLowStock":
+			case "AppProducts", "AppLowStock":
 				g.Match = who.productScope
-			case "AppDashboardMember", "AppDashboardRole":
+			case "AppDashboardMembers", "AppDashboardRoles":
 				if !who.edit {
 					column, id := "account_id", who.id
-					if a.Resource == "AppDashboardRole" {
+					if a.Resource == "AppDashboardRoles" {
 						column, id = "role_id", who.roleID
 					}
 					if !a.Related || a.Action != "list" || id == "" {
@@ -496,7 +487,7 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 					}
 					g.Match = map[string]any{column: id}
 				}
-			case "AppDashboard":
+			case "AppDashboards":
 				if !who.edit {
 					team := map[string]any{"audience": "team"}
 					if who.id == "" {
@@ -508,32 +499,32 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 						}
 					}
 				}
-			case "AppPanel":
+			case "AppPanels":
 				g.Inherit = !who.edit
-			case "AppAsset":
+			case "AppAssets":
 				if a.Action == "update" && slices.Contains(a.Inputs, "upload_id") {
 					return engine.Grant{}, errors.New("immutable upload id")
 				}
 				if a.Action == "create" {
 					g.Match = map[string]any{"uploaded_by": who.id}
 				}
-			case "AppRole":
+			case "AppRoles":
 				if a.Action == "update" && (slices.Contains(a.Inputs, "parent_id") || slices.Contains(a.Inputs, "name")) {
 					return engine.Grant{}, unavailable
 				}
 				if a.Action == "delete" || a.Action == "update" {
 					g.Match = map[string]any{"builtin": 0}
 				}
-			case "AppFolder":
+			case "AppFolders":
 				if a.Action == "update" && slices.Contains(a.Inputs, "parent_id") {
 					return engine.Grant{}, errors.New("use moveFolders")
 				}
-			case "AppTranslation":
+			case "AppTranslations":
 				g.Inherit = true
 				if a.Action == "update" && (slices.Contains(a.Inputs, "article_id") || slices.Contains(a.Inputs, "locale")) {
 					return engine.Grant{}, errors.New("immutable translation identity")
 				}
-			case "AppComment":
+			case "AppComments":
 				g.Inherit = true
 				if a.Action == "update" && slices.Contains(a.Inputs, "article_id") {
 					return engine.Grant{}, errors.New("cannot move comments")
@@ -541,18 +532,18 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 				if who.ownComments || a.Action == "create" || a.Action == "update" || a.Action == "delete" {
 					g.Match = map[string]any{"author": who.id}
 				}
-			case "AppNotification":
+			case "AppNotifications":
 				g.Match = map[string]any{"recipient": who.id}
 			}
 			if rows != nil {
-				if a.Resource != "AppProduct" && a.Resource != "AppArticle" && a.Resource != "AppLowStock" {
+				if a.Resource != "AppProducts" && a.Resource != "AppArticles" && a.Resource != "AppLowStock" {
 					return engine.Grant{}, unavailable
 				}
 				if !rows.apply(a.Action, &g) {
 					return engine.Grant{}, unavailable
 				}
 			}
-			if (a.Resource == "AppArticle" || a.Resource == "AppTranslation") && (a.Action == "update" || a.Action == "delete" && !who.publish) {
+			if (a.Resource == "AppArticles" || a.Resource == "AppTranslations") && (a.Action == "update" || a.Action == "delete" && !who.publish) {
 				if g.Match == nil {
 					g.Match = map[string]any{}
 				}
@@ -561,8 +552,8 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 			return g, nil
 		},
 		Discovery: &engine.Discovery{Exclude: []string{"app_public_policies", "app_permissions.category_key", "app_permissions.author_key", "app_actor", "app_item_ids", "app_events.change_data", "app_events.category_at_event", "app_products.cover_kind", "app_assets.image_flag", "app_store", "app_storage", "app_uploads", "app_parts", "app_bookmarks", "app_sessions", "app_accounts.avatar_kind", "app_site_settings.image_kind", "app_notification_mail", "app_notification_receipts", "app_accounts.email_notifications", "app_accounts.ui_language", "app_accounts.ui_appearance", "app_accounts.last_page", "app_accounts.password_hash", "app_accounts.otp_secret", "app_accounts.otp_step"}, Overrides: []engine.Resource{
-			{Name: "AppStockEvent", Table: "app_stock_events", Tenant: "owner_ref", Fields: []string{"id", "revision", "delivery_status", "created_at", "seen"}, Operations: []string{"get", "list"}},
-			{Name: "AppStockWatch", Table: "app_stock_watches", Tenant: "owner_ref", Fields: []string{"id", "action_hash", "approved_hash", "rejected_hash", "flow_hash", "approved_flow_hash", "rejected_flow_hash", "flow_preview", "state", "failure_count", "retry_at"}, Operations: []string{"get", "list"}},
+			{Table: "app_stock_events", Tenant: "owner_ref", Fields: []string{"id", "revision", "delivery_status", "created_at", "seen"}, Operations: []string{"get", "list"}},
+			{Table: "app_stock_watches", Tenant: "owner_ref", Fields: []string{"id", "action_hash", "approved_hash", "rejected_hash", "flow_hash", "approved_flow_hash", "rejected_flow_hash", "flow_preview", "state", "failure_count", "retry_at"}, Operations: []string{"get", "list"}},
 			{Table: "app_dashboard_readers", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
 			{Table: "app_role_choices", View: &engine.View{Key: "id"}, Fields: []string{"id", "name"}},
 			{Table: "app_low_stock", View: &engine.View{Key: "id"}, Fields: []string{"id", "name", "stock"}},
@@ -575,8 +566,8 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 			}, JSONKeys: map[string]map[string]engine.JSONKey{"specs": {"weight_grams": {Type: gql.Int, Aggregate: true}, "material": {Type: gql.String}, "recyclable": {Type: gql.Boolean}}}},
 			{Table: "app_articles", Writable: articleFields, Search: engine.Search{CrossField: true, Columns: []string{"id", "title", "body", "status", "date", "author_id", "category_id"}}},
 			{Table: "app_languages", SortField: "position"},
-			{Table: "app_login_projects", Name: "AppLoginProject", View: &engine.View{Key: "id"}, Fields: append([]string{"id", "theme_overrides"}, loginFields...), JSONKeys: themeKeys, Operations: []string{"list"}},
-			{Table: "app_site_settings", Name: "AppSiteSetting", JSONKeys: themeKeys, Writable: []string{"theme_overrides", "name", "tagline", "login_visibility", "public_note", "default_appearance", "project_color", "logo_id", "foreground_id", "background_id", "favicon_id"}, Operations: []string{"get", "list", "create", "update"}},
+			{Table: "app_login_projects", View: &engine.View{Key: "id"}, Fields: append([]string{"id", "theme_overrides"}, loginFields...), JSONKeys: themeKeys, Operations: []string{"list"}},
+			{Table: "app_site_settings", JSONKeys: themeKeys, Writable: []string{"theme_overrides", "name", "tagline", "login_visibility", "public_note", "default_appearance", "project_color", "logo_id", "foreground_id", "background_id", "favicon_id"}, Operations: []string{"get", "list", "create", "update"}},
 			{Table: "app_translation_settings", Writable: []string{"locale", "language_priority", "initial_layout", "language_field", "language_direction_field"}, Operations: []string{"get", "list", "count", "update"}},
 			{Table: "app_translations", Writable: append(translationFields, "locale", "article_id")},
 			{Table: "app_translation_history", Operations: []string{"get", "list", "count"}},
@@ -687,7 +678,7 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 	registerShares(&cfg, collections, d)
 	cfg.Extensions = append(cfg.Extensions, validateRoles, validateLanguages, validateSite, validateContent, commentMentions(d, sec.notices), panelLayout(d), cmsmeta.Register(collections, defaults), store.chunks(), serviceHealth(store, sec.publicURL))
 	registerFolders(&cfg, d)
-	cfg.Actions["moveRoles"] = tree.Move(d, "AppRole", engine.Tree{Table: "app_roles", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
+	cfg.Actions["moveRoles"] = tree.Move(d, "AppRoles", engine.Tree{Table: "app_roles", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
 	registerUploads(&cfg, d)
 	store.registerMedia(&cfg, d)
 	readVersion, openErr := trigger.Open(context.Background(), db, d, translationResources()...)
@@ -699,7 +690,7 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 			return readVersion(ctx, r, engine.Dependency{Table: source.Table, Tenant: g.Tenant})
 		}}
 	}
-	cfg.Queries["currentAccount"] = engine.Action{Resource: "AppAccount", Type: gql.NewNonNull(gql.ID), Run: func(ctx context.Context, _ engine.Runner, _ engine.Grant, _ map[string]any) (any, error) {
+	cfg.Queries["currentAccount"] = engine.Action{Resource: "AppAccounts", Type: gql.NewNonNull(gql.ID), Run: func(ctx context.Context, _ engine.Runner, _ engine.Grant, _ map[string]any) (any, error) {
 		return ctx.Value(identity{}).(session).id, nil
 	}}
 	return cfg
@@ -716,92 +707,84 @@ func uuidDefault(driver string) string {
 	return identity
 }
 
+// Check the fields used by the host itself before serving a persisted demo.
+func checkSchema(db *sql.DB, d catalog.Dialect, tables []string) error {
+	ctx := context.Background()
+	columns, err := d.Columns(ctx, db, append(tables, "app_access_rules", "app_login_projects", "app_dashboard_readers"))
+	if err != nil {
+		return err
+	}
+	for table, cols := range columns {
+		if table != "app_accounts" && table != "app_shares" && slices.ContainsFunc(cols, func(c catalog.Column) bool { return strings.EqualFold(c.Name, "password_hash") }) {
+			return fmt.Errorf("示例库含未授权的凭证表 %s", table)
+		}
+	}
+	for _, rule := range []string{
+		"app_permissions category_key author_key",
+		"app_account_policies id sort account_id",
+		"app_role_policies id sort role_id",
+		"app_access_rules owner_kind",
+		"app_public_policies sort",
+		"app_field_defaults category_id",
+		"app_products sort_order",
+		"app_languages direction name position",
+		"app_site_settings name tagline login_visibility default_appearance theme_overrides public_note project_color logo_id",
+		"app_login_projects default_appearance theme_overrides project_logo public_foreground public_background public_favicon",
+		"app_translation_settings locale language_field language_direction_field",
+		"app_dashboard_members dashboard_id account_id",
+		"app_dashboard_readers name id",
+		"app_dashboard_roles role_id dashboard_id",
+		"app_accounts id theme_overrides ui_appearance email_notifications",
+		"app_notification_mail account_id retry_at message_id",
+		"app_notification_receipts target_id payload_hash batch_id",
+		"app_notifications status sender message comment_id review_run",
+		"app_flows tags description location selection_mode targets confirmation entry_step",
+		"app_operations resolve_step reject_step options output_key",
+		"app_runs collection item_id item_ids trace",
+		"app_extension_packages extension_id version_id archive_hash payload",
+		"app_extensions id tenant_id name kind bundle source release_tag enabled partial_flag operation_key",
+		"app_stock_watches last_data_at absence_at absence_count failure_count retry_at flow_preview",
+		"app_stock_events is_absence delivery_status",
+	} {
+		table, fields, _ := strings.Cut(rule, " ")
+		for name := range strings.SplitSeq(fields, " ") {
+			if !slices.ContainsFunc(columns[table], func(c catalog.Column) bool { return c.Name == name }) {
+				return fmt.Errorf("示例库缺少 %s.%s，请使用完整的示例库", table, name)
+			}
+		}
+	}
+	var id int
+	if err := db.QueryRow("SELECT id FROM app_registration_settings WHERE id=1 AND tenant_id='A' AND email_filter IS NOT NULL AND (default_role IS NULL OR default_role IN (SELECT name FROM app_roles WHERE tenant_id='A')) AND verify_email IN (0,1)").Scan(&id); err != nil {
+		return fmt.Errorf("请检查注册设置表及初始记录: %w", err)
+	}
+	return nil
+}
+
 func seed(db *sql.DB, driver string) error {
-	existsSQL := "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('app_store','app_registrations') ORDER BY name LIMIT 1"
 	if driver == "sqlite" {
 		if _, err := db.Exec("PRAGMA foreign_keys=ON"); err != nil {
 			return err
 		}
 	} else {
-		database, schema := "DATABASE()", "DATABASE()"
+		database := "DATABASE()"
 		if driver == "pgx" {
-			database, schema = "current_database()", "current_schema()"
+			database = "current_database()"
 		}
 		var name string
 		if err := db.QueryRow("SELECT " + database).Scan(&name); err != nil || name != "cms_e2e" {
 			return errors.New("expected isolated cms_e2e database")
 		}
-		existsSQL = "SELECT table_name FROM information_schema.tables WHERE table_schema=" + schema + " AND table_name IN ('app_store','app_registrations') ORDER BY table_name LIMIT 1"
 	}
-	var exists string
-	if err := db.QueryRow(existsSQL).Scan(&exists); err != sql.ErrNoRows {
-		if exists == "app_registrations" {
-			return errors.New("请先迁移旧注册表和账号状态约束")
-		}
-		if err == nil {
-			var id int
-			if err := db.QueryRow("SELECT count(category_key)+count(author_key) FROM app_permissions WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请按分类和作者授权规则迁移策略权限表 app_permissions: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(a.id)+count(r.id)+count(a.sort)+count(r.sort) FROM app_account_policies a,app_role_policies r WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移账号和角色策略关联表的独立主键和排序列: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(v.owner_kind)+count(r.sort) FROM app_access_rules v, app_public_policies r WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移公开访问表、排序列及访问规则视图 app_access_rules: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(category_id) FROM app_field_defaults WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请检查新增默认值表 app_field_defaults: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(sort_order) FROM app_products WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移商品排序列 app_products.sort_order: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(direction)+count(name)+count(position) FROM app_languages WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移内容语言 app_languages.direction、app_languages.name 和 app_languages.position: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(s.name)+count(s.tagline)+count(s.login_visibility)+count(s.default_appearance)+count(p.default_appearance)+count(p.theme_overrides)+count(s.theme_overrides)+count(s.public_note)+count(s.project_color)+count(s.logo_id)+count(p.project_logo)+count(p.public_foreground)+count(p.public_background)+count(p.public_favicon) FROM app_site_settings s,app_login_projects p WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移站点设置 app_site_settings: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(locale)+count(language_field)+count(language_direction_field) FROM app_translation_settings WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移翻译设置 app_translation_settings: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(m.dashboard_id)+count(r.name)+count(g.role_id) FROM app_dashboard_members m JOIN app_dashboard_readers r ON r.id=m.account_id JOIN app_dashboard_roles g ON g.dashboard_id=m.dashboard_id WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移仪表盘共享范围、成员表、角色关联表和读者视图: %w", err)
-			}
-			if _, err := trigger.Open(context.Background(), db, sampleDialect(driver), translationResources()...); err != nil {
-				return fmt.Errorf("请先迁移语言和翻译版本: %w", err)
-			}
-			if err := db.QueryRow("SELECT id FROM app_registration_settings WHERE id=1 AND tenant_id='A' AND email_filter IS NOT NULL AND (default_role IS NULL OR default_role IN (SELECT name FROM app_roles WHERE tenant_id='A')) AND verify_email IN (0,1)").Scan(&id); err != nil {
-				return fmt.Errorf("请检查注册设置表及初始记录: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(a.theme_overrides)+count(a.ui_appearance)+count(a.email_notifications)+count(m.retry_at)+count(m.message_id)+count(r.payload_hash)+count(r.batch_id) FROM app_notification_mail m JOIN app_accounts a ON a.id=m.account_id JOIN app_notification_receipts r ON r.target_id=m.account_id WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移账号外观和邮件偏好、通知投递表、回执表及其触发器: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(status)+count(sender)+count(message)+count(comment_id)+count(review_run) FROM app_notifications WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移通知表 app_notifications 的归档状态、发件人、主题、正文、文章、评论和审批关联: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(f.tags)+count(f.description)+count(f.location)+count(f.selection_mode)+count(f.targets)+count(f.confirmation)+count(f.entry_step)+count(o.resolve_step)+count(o.reject_step)+count(o.options)+count(o.output_key)+count(r.collection)+count(r.item_id)+count(r.item_ids)+count(r.trace) FROM app_flows f, app_operations o, app_runs r WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移流程标签、说明、入口、分支和执行路径: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(extension_id)+count(version_id)+count(archive_hash)+count(payload) FROM app_extension_packages WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移扩展包表 app_extension_packages: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(id)+count(tenant_id)+count(name)+count(kind)+count(bundle)+count(source)+count(release_tag)+count(enabled)+count(partial_flag)+count(operation_key) FROM app_extensions WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移扩展配置表 app_extensions: %w", err)
-			}
-			if err := db.QueryRow("SELECT count(w.last_data_at)+count(w.absence_at)+count(w.absence_count)+count(e.is_absence)+count(w.failure_count)+count(w.retry_at)+count(w.flow_preview)+count(e.delivery_status) FROM app_stock_watches w,app_stock_events e WHERE 1=0").Scan(&id); err != nil {
-				return fmt.Errorf("请先迁移补货提醒和投递表: %w", err)
-			}
-			if driver == "sqlite" {
-				var ddl string
-				if err := db.QueryRow(assetDDL).Scan(&ddl); err != nil {
-					return err
-				}
-				if strings.Contains(ddl, assetCheck(8<<20)) {
-					return errors.New("请先备份并使用 -db 指定原库运行 -upgrade-assets")
-				}
-			}
-		}
+	d := sampleDialect(driver)
+	tables, err := (engine.Config{}).CatalogTables(context.Background(), db, d)
+	if err != nil {
 		return err
+	}
+	if len(tables) != 0 {
+		if !slices.Contains(tables, "app_store") {
+			return errors.New("请使用空库或已初始化的示例库")
+		}
+		return checkSchema(db, d, tables)
 	}
 	pattern := os.Getenv("CMS_REGISTER_EMAIL_FILTER")
 	if pattern == "" {
@@ -822,11 +805,12 @@ func seed(db *sql.DB, driver string) error {
 		return err
 	}
 	defer tx.Rollback()
+	assetCheck := fmt.Sprintf("CHECK(length(file_data)=64 OR (length(file_data)<=%d AND file_data LIKE 'data:%%;base64,%%'))", base64.StdEncoding.EncodedLen(maxFile)+160)
 	ddl := uploadDDL + roleDDL + extensionDDL + flowDDL + `
 CREATE TABLE app_folders(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(255) NOT NULL CHECK(trim(name)<>''),parent_id INTEGER,UNIQUE(id,tenant_id),FOREIGN KEY(parent_id) REFERENCES app_folders(id),FOREIGN KEY(parent_id,tenant_id) REFERENCES app_folders(id,tenant_id));
 CREATE INDEX folder_parent ON app_folders(tenant_id,parent_id,id);
 CREATE TABLE app_asset_presets(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL CHECK(trim(name)<>''),width SMALLINT NOT NULL CHECK(width BETWEEN 1 AND 1024),height SMALLINT NOT NULL CHECK(height BETWEEN 1 AND 1024),fit VARCHAR(12) NOT NULL DEFAULT 'cover' CHECK(fit IN ('cover','contain','inside','fill')),format VARCHAR(8) NOT NULL DEFAULT 'png' CHECK(format IN ('png','jpeg')),quality SMALLINT NOT NULL DEFAULT 85 CHECK(quality BETWEEN 1 AND 100),UNIQUE(tenant_id,name));
-CREATE TABLE app_assets(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL,folder_id INTEGER,preview TEXT,file_data TEXT NOT NULL ` + assetCheck(maxFile) + `,file_version VARCHAR(64) NOT NULL,image_flag SMALLINT NOT NULL CHECK(image_flag IN (0,1)),filename_download VARCHAR(255),description TEXT,tags JSON,location VARCHAR(255),mime_type VARCHAR(128) NOT NULL,file_size INT4 NOT NULL,width SMALLINT,height SMALLINT,focal_x SMALLINT NOT NULL DEFAULT 5000 CHECK(focal_x BETWEEN 0 AND 10000),focal_y SMALLINT NOT NULL DEFAULT 5000 CHECK(focal_y BETWEEN 0 AND 10000),uploaded_by VARCHAR(32) NOT NULL,uploaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,upload_id VARCHAR(36),UNIQUE(tenant_id,upload_id),UNIQUE(id,tenant_id,image_flag),FOREIGN KEY(tenant_id) REFERENCES app_storage(tenant_id),FOREIGN KEY(folder_id) REFERENCES app_folders(id),FOREIGN KEY(folder_id,tenant_id) REFERENCES app_folders(id,tenant_id));
+CREATE TABLE app_assets(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(120) NOT NULL,folder_id INTEGER,preview TEXT,file_data TEXT NOT NULL ` + assetCheck + `,file_version VARCHAR(64) NOT NULL,image_flag SMALLINT NOT NULL CHECK(image_flag IN (0,1)),filename_download VARCHAR(255),description TEXT,tags JSON,location VARCHAR(255),mime_type VARCHAR(128) NOT NULL,file_size INT4 NOT NULL,width SMALLINT,height SMALLINT,focal_x SMALLINT NOT NULL DEFAULT 5000 CHECK(focal_x BETWEEN 0 AND 10000),focal_y SMALLINT NOT NULL DEFAULT 5000 CHECK(focal_y BETWEEN 0 AND 10000),uploaded_by VARCHAR(32) NOT NULL,uploaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,upload_id VARCHAR(36),UNIQUE(tenant_id,upload_id),UNIQUE(id,tenant_id,image_flag),FOREIGN KEY(tenant_id) REFERENCES app_storage(tenant_id),FOREIGN KEY(folder_id) REFERENCES app_folders(id),FOREIGN KEY(folder_id,tenant_id) REFERENCES app_folders(id,tenant_id));
 CREATE INDEX asset_folder ON app_assets(tenant_id,folder_id,id);
 CREATE INDEX asset_uploader ON app_assets(tenant_id,uploaded_by,id);
 CREATE INDEX asset_recent ON app_assets(tenant_id,uploaded_at,id);

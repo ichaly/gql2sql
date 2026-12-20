@@ -627,7 +627,7 @@ func TestAccountLanguage(t *testing.T) {
 	}
 }
 
-func TestLegacyPolicyScope(t *testing.T) {
+func TestRequiredPolicyScope(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -637,7 +637,7 @@ func TestLegacyPolicyScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_permissions") {
-		t.Fatal("missing scope migration", err)
+		t.Fatal("missing policy scope", err)
 	}
 	var id int
 	if err := db.QueryRow("SELECT category_id FROM app_permissions").Scan(&id); err != nil || id != 3 {
@@ -645,7 +645,7 @@ func TestLegacyPolicyScope(t *testing.T) {
 	}
 }
 
-func TestLegacyPolicyBindings(t *testing.T) {
+func TestRequiredPolicyBindings(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -658,7 +658,7 @@ CREATE TABLE app_account_policies(account_id TEXT,policy_id INTEGER,PRIMARY KEY(
 INSERT INTO app_role_policies VALUES(1,1)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "独立主键") {
+	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_account_policies.id") {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"app_role_policies", "app_account_policies"} {
@@ -675,7 +675,7 @@ INSERT INTO app_role_policies VALUES(1,1)`); err != nil {
 	}
 }
 
-func TestLegacyLanguageDirection(t *testing.T) {
+func TestRequiredLanguageColumns(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -740,17 +740,17 @@ func TestLegacyLanguageDirection(t *testing.T) {
 	}
 }
 
-func TestLegacyRegistration(t *testing.T) {
+func TestUnexpectedCredentialTable(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec("CREATE TABLE app_store(id INTEGER PRIMARY KEY);CREATE TABLE app_registrations(password_hash TEXT)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE app_store(id INTEGER PRIMARY KEY);CREATE TABLE app_external_accounts(password_hash TEXT)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "旧注册表") {
-		t.Fatal("legacy registration must block discovery", err)
+	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_external_accounts") {
+		t.Fatal("unexpected credential table must block discovery", err)
 	}
 }
 
@@ -1741,7 +1741,7 @@ func policyStock(t *testing.T) {
 	authorize := cfg.Policy
 	cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 		g, err := authorize(ctx, a)
-		if err == nil && a.Resource == "AppProduct" {
+		if err == nil && a.Resource == "AppProducts" {
 			if g.Match == nil {
 				g.Match = map[string]any{}
 			}

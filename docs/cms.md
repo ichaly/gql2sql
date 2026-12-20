@@ -15,7 +15,7 @@
 go -C examples/cms run .
 ```
 
-示例宿主有独立的 Go 模块，从宿主目录加载 `ui/dist`。从仓库根目录使用上述命令即可。默认使用内存 SQLite，重启恢复示例数据。SQLite 连接开启外键约束和 5 秒锁等待。写事务从开始时就申请写锁。需要保留更改时，传入 `-db /path/to/new-demo.db` 指定独立的新文件。示例只初始化空库，不迁移旧示例库。多个进程共用同一数据库时，先由一个进程完成初始化，再启动其他进程。三库均通过现有 `app_store` 识别已初始化的示例。PostgreSQL 和 MySQL 仍限隔离测试库 `cms_e2e`。不要指向业务库。
+示例宿主有独立的 Go 模块，从宿主目录加载 `ui/dist`。从仓库根目录使用上述命令即可。默认使用内存 SQLite，重启恢复示例数据。SQLite 连接开启外键约束和 5 秒锁等待。写事务从开始时就申请写锁。需要保留更改时，传入 `-db /path/to/new-demo.db` 指定独立的新文件。示例只初始化空库。再次打开时，宿主会核对所需字段和注册设置，检查失败时停止启动。多个进程共用同一数据库时，先由一个进程完成初始化，再启动其他进程。三库均通过现有 `app_store` 识别已初始化的示例。PostgreSQL 和 MySQL 仍限隔离测试库 `cms_e2e`。不要指向业务库。
 
 **示例仅供本机测试。** 未配置任何令牌时，回环地址上的访客具有租户 A 示例管理员权限，能修改账号状态和发布内容。设置下列任意环境变量后，匿名用户可以使用自省、登录和已配置的邀请激活、自助注册与密码找回，访客还可按[公开策略](#访问策略)明确授予的字段和操作读写数据，其他业务读写需要 Bearer 令牌。各固定身份使用不同的随机值，未配置的固定身份不可用。
 
@@ -55,8 +55,6 @@ mutation Activate($code: String!, $password: String!) {
 {"email":["one@example.invalid","two@example.invalid"],"role":"reader","subject":"加入我们的工作台"}
 ```
 
-已有示例库需要先备份，按 [seed](../examples/cms/main.go) 更新账号表的状态约束和撤销触发器，并将 `app_sessions.delivery` 扩为 TEXT，避免加密后的主题被截断。旧库中有邮箱、没有密码且未停用的受邀者需要转成 `invited` 并重新发送邀请。示例启动时只初始化新库。
-
 角色可选本租户内置和[自定义角色](#角色管理)。传入的 `inviteUrl` 必须完整匹配已配置地址。待发凭证和主题一起加密保存，绑定账号和所选地址，发送成功后清除密文。两个动作都只返回成功标记。动态会话有效期 12 小时，服务端保存令牌摘要和 bcrypt 密码散列。用户在「账号安全」中可以续期或修改密码。续期替换当前会话，修改密码会撤销该账号的全部旧会话并为当前设备签发新令牌。切换账号时注销当前动态会话。停用会删除该账号的动态会话和未使用的激活码，恢复账号也无法重用。环境变量中的固定令牌需在部署环境独立轮换。
 
 除固定管理员外，每次业务操作和每轮订阅刷新通过一条参数化查询检查身份、角色和账号状态。普通账号停用后，新请求会被拒绝，活动订阅在下一次刷新时收到会话过期错误并关闭。客户端清除当前令牌和本地列偏好。角色调整后重新进入工作台以刷新界面权限。切换界面语言不会修改内容。
@@ -69,7 +67,7 @@ mutation Activate($code: String!, $password: String!) {
 
 ### 自助注册
 
-默认关闭，登录页和自省都不提供注册入口。启用前设置独立的 `CMS_ADMIN_TOKEN`，通过 `CMS_REGISTER_MODE` 选择注册方式，重启示例生效。已有邮件注册实例需要补上 `CMS_REGISTER_MODE=verify`。模式与地址配置冲突时拒绝启动。
+默认关闭，登录页和自省都不提供注册入口。启用前设置独立的 `CMS_ADMIN_TOKEN`，通过 `CMS_REGISTER_MODE` 选择注册方式，重启示例生效。模式与地址配置冲突时拒绝启动。
 
 | 模式 | 配置与行为 |
 |---|---|
@@ -94,7 +92,7 @@ mutation Verify($code: String!) {
 }
 ```
 
-宿主启用注册后，管理员可以在账号管理的「注册设置」中开关注册、选择默认注册角色和修改邮箱规则。配置邮件验证的宿主还可以切换「注册时验证邮箱」。所有设置在同一个更新中保存，任何原值发生变化都会产生冲突。登录页通过 `registrationSettings(id: 1)` 读取开关。邮件宿主另返回 `verifyEmail`，值为 1 时要求验证。改为 0 后新账号直接生效，不接受指定验证地址，已发链接在有效期内仍能确认原账号。部署为 `direct` 时固定免验证，不公开该字段。旧示例库需为 `app_registration_settings` 补充 `verify_email SMALLINT NOT NULL DEFAULT 1 CHECK (verify_email IN (0,1))`。关闭开关后，服务端拒绝新申请，已发出的有效链接仍可验证。只有管理员可以读取规则或保存设置。保存时校验原值，若其他管理员已修改，请重新打开再编辑。
+宿主启用注册后，管理员可以在账号管理的「注册设置」中开关注册、选择默认注册角色和修改邮箱规则。配置邮件验证的宿主还可以切换「注册时验证邮箱」。所有设置在同一个更新中保存，任何原值发生变化都会产生冲突。登录页通过 `registrationSettings(id: 1)` 读取开关。邮件宿主另返回 `verifyEmail`，值为 1 时要求验证。改为 0 后新账号直接生效，不接受指定验证地址，已发链接在有效期内仍能确认原账号。部署为 `direct` 时固定免验证，不公开该字段。关闭开关后，服务端拒绝新申请，已发出的有效链接仍可验证。只有管理员可以读取规则或保存设置。保存时校验原值，若其他管理员已修改，请重新打开再编辑。
 
 管理员可选择「不分配角色」。保存时传入 `defaultRole: null`，再次编辑用 `isNull: true` 校验原值。未分配角色且没有有效个人策略的账号可登录、修改语言和退出，工作台提示联系管理员。账号仍可使用个人会话和密码操作，不能查看业务集合。管理员给账号分配角色后，下一次请求按新角色授权。清空角色后，个人策略仍然有效。失去发布权限后，已有分享不可访问。
 
@@ -128,17 +126,13 @@ mutation SaveFilter($old: String!, $filter: TextFilter!) {
 }
 ```
 
-**旧示例库迁移**　先备份设置。将 `app_accounts.role` 和 `app_registration_settings.default_role` 改为允许 NULL，改用[角色表外键](#角色管理)，并按新定义重建 `revoke_sessions` 触发器。按 `examples/cms/main.go` 新表定义创建 `app_registration_settings`，保留租户 A 的主键 1 和原开关。将之前部署使用的注册角色填入新增的 `default_role` 列。若已有 `email_filter` 列，直接保留其值。旧列 `email_pattern` 为非空正则时，将其用 JSON 编码为含单个 `regex` 键的对象，原值为空时写入 `{}`。写入 `email_filter` 后核对新旧规则和开关，再切换表。MySQL 使用 `utf8mb4_0900_bin` 保证原值比较区分大小写。尚无设置表时插入主键 1、租户 A、开关 1、初始规则和默认角色。旧环境变量 `CMS_REGISTER_EMAIL_PATTERN` 已移除。
-
 新邮箱、已注册邮箱及触发限流的有效申请均返回相同的受理提示。租户由宿主指定。邮箱去除首尾空白并转为小写，密码要求 12 至 72 字节。密码仅存散列。邮件验证模式下，首次申请创建「未验证」账号。重复申请保留原有密码与资料，替换旧验证码。验证前不能登录。注册与邀请共用内部凭证表，按用途隔离。投递成功清除密文，凭证到期后不可使用。验证时校验用途、有效期、租户及账号状态，在同一事务中消费验证码并激活账号。
 
 注册与密码找回复用[事务提交后通知](transactions.md#事务提交后通知)及同一个投递进程。该示例仅使用本机 SMTP。限流为进程内策略，多实例统一限流、跨实例投递去重未覆盖。
 
-旧演示库需要先备份。建议用新库按 [seed](../examples/cms/main.go) 初始化。保留旧库时需要迁移账号状态约束和凭证撤销触发器，作废旧链接，并将旧申请表 `app_registrations` 移出自动发现的数据库。检测到旧表时宿主拒绝启动，防止暴露内部凭证。
-
 ### 个人资料
 
-邮箱账号登录后，选择「个人资料」并打开本人记录，可分别修改姓、名、职务、所在地和个人简介，并从媒体库选择或清空头像。已保存的图片在编辑器中显示缩略图。显示名称和邮箱只读。修改姓、名不会改动管理员设置的显示名称。旧示例库需在 `app_accounts` 上添加允许为空的 `first_name`、`last_name` 两列，类型为 `VARCHAR(80)`，无需拆分已有显示名称。管理员仍从「账号管理」维护账号。固定的非管理员令牌没有个人资料入口。资料和管理员视图共用 `accounts` 集合及标准编辑器。
+邮箱账号登录后，选择「个人资料」并打开本人记录，可分别修改姓、名、职务、所在地和个人简介，并从媒体库选择或清空头像。已保存的图片在编辑器中显示缩略图。显示名称和邮箱只读。修改姓、名不会改动管理员设置的显示名称。管理员仍从「账号管理」维护账号。固定的非管理员令牌没有个人资料入口。资料和管理员视图共用 `accounts` 集合及标准编辑器。
 
 ```graphql
 query MyProfile {
@@ -149,15 +143,9 @@ mutation EditProfile($id: ID!, $patch: AccountsPatch!) {
 }
 ```
 
-普通邮箱会话只允许访问所在租户的本人记录，服务端对列表、计数和更新使用相同的行条件。角色与账号状态不能用作读取、过滤、排序或写入字段。资料列可以显式传 null 清空。旧示例库需要先备份，缺少文本字段时先补齐。
+普通邮箱会话只允许访问所在租户的本人记录，服务端对列表、计数和更新使用相同的行条件。角色与账号状态不能用作读取、过滤、排序或写入字段。资料列可以显式传 null 清空。
 
-```sql
-ALTER TABLE app_accounts ADD COLUMN title TEXT;
-ALTER TABLE app_accounts ADD COLUMN location TEXT;
-ALTER TABLE app_accounts ADD COLUMN description TEXT;
-```
-
-头像还需要按[示例建表定义](../examples/cms/main.go)补齐可空的 `avatar_id`、固定为 1 的 `avatar_kind`、索引和两条外键。单列外键用于发现媒体关联，复合外键按媒体编号、租户和图片标志共同校验。SQLite 旧库需重建账号表并保留原始数据、索引和触发器。演示库可直接使用新文件启动。仅新增文本字段的旧库无法使用头像功能。
+头像通过 `avatar_id` 关联媒体。[示例表](../examples/cms/main.go)用单列外键发现关联，用复合外键同时校验媒体编号、租户和图片标志。
 
 ### 账号语言
 
@@ -178,16 +166,7 @@ mutation SwitchLanguage($language: AccountLanguage!) {
 }
 ```
 
-`AccountLanguage` 可自省，取值为 `zhCN` 和 `enUS`。只允许已登录的邮箱账号读写自己的语言，接口没有目标账号参数。只有请求偏好时才按主键读取语言，普通集合不公开数据库列。旧示例库启动新版前需备份，并按 [seed](../examples/cms/main.go) 为 `app_accounts` 添加列。新库自动创建。
-
-```sql
-ALTER TABLE app_accounts ADD COLUMN ui_language VARCHAR(5)
-  NOT NULL DEFAULT 'zh-CN' CHECK (ui_language IN ('zh-CN', 'en-US'));
-ALTER TABLE app_accounts ADD COLUMN last_page VARCHAR(512) NOT NULL DEFAULT '';
-ALTER TABLE app_accounts ADD COLUMN theme_overrides JSON;
-ALTER TABLE app_accounts ADD COLUMN ui_appearance VARCHAR(7)
-  NOT NULL DEFAULT 'inherit' CHECK (ui_appearance IN ('inherit', 'auto', 'light', 'dark'));
-```
+`AccountLanguage` 可自省，取值为 `zhCN` 和 `enUS`。只允许已登录的邮箱账号读写自己的语言，接口没有目标账号参数。只有请求偏好时才按主键读取语言，普通集合不公开数据库列。
 
 ### 工作台外观
 
@@ -219,7 +198,7 @@ mutation TrackPage($page: String!) {
 
 传入 `/products/1` 这样的内部路径，空字符串清除记录。路径最长 512 字节，详情编号限英文字母、数字、下划线和短横线。工作台不会记录分享入口、查询参数和新建草稿。停留 250 毫秒后才保存，快速切换页面时合并中间变化。同一标签页按顺序写入，多个浏览器以最后成功写入为准。网络中断或立即关页可能保留上一条记录。
 
-语言与页面共用一次偏好查询。旧版的 `accountLanguage` 查询已替换为 `accountPreferences`，现有示例库需补齐上面的两列。两列都不公开给普通集合。新库的会话撤销触发器只在角色或账号状态变化时处理撤权。
+语言和上次访问页面通过一次 `accountPreferences` 查询读取。普通集合不公开这两列。会话撤销触发器在角色或账号状态变化时处理撤权。
 
 ### 双因素认证与找回密码
 
@@ -410,14 +389,9 @@ mutation AssignInventory {
 
 角色使用 `setRolePolicies`，角色编号为整数。删除策略会同时删除该策略的权限和两类绑定。
 
-升级旧示例库前先备份。一次性测试库可直接重建。保留数据时按 [policyDDL](../examples/cms/policies.go) 和 [seed](../examples/cms/main.go) 对应方言的主键规则迁移。缺少策略表时还需初始化内置策略和角色绑定。
+[策略表](../examples/cms/policies.go)按租户保存账号、角色和公开访问的策略绑定，`app_access_rules` 视图统一提供读取入口。公开策略初始为空。
 
-迁移前备份数据并暂停写入。按[宿主建表定义](../examples/cms/policies.go)重建 `app_account_policies` 和 `app_role_policies`，保留租户外键、级联规则、组合唯一约束和索引。排序列由 SMALLINT 扩至可空的 INT4。已有独立主键的库须原样复制 UUID 和排序值。更早的组合主键库只复制主体、策略、租户三列，由数据库生成 UUID。核对每租户行数、绑定和原有 UUID 后再切换。
-
-新建 `app_public_policies`，初始为空，按租户和策略保证唯一。重建 `app_access_rules` 视图，通过 UNION ALL 合并三张表，保留 `owner_kind`、租户和策略名称。确认三表 UUID 无交集，每租户的视图行数与三表合计相等。启动检查覆盖缺失的表和列，排序列宽度需自行核对。示例不会自动迁移已有数据。
-
-- `app_permissions` 保留策略、分类和租户外键。补齐非空 `field_name` 和可空 `category_id`，缺少这些列的历史记录分别填入 `*` 和 `NULL`。分类仅适用于商品和文章。增加可空的 `author_id`、作者外键及租户联合外键，已有记录填入 `NULL`。作者仅适用于文章。
-- 按表定义增加存储生成列 `category_key` 和 `author_key`，用 `*` 代表该维度不限。将旧唯一约束替换为 `(tenant_id, policy_id, collection, operation, field_name, category_key, author_key)`。SQLite 需要重建表，复制普通列时不要写入生成列。两个生成列均不公开给 GraphQL。
+分类范围适用于商品和文章，作者范围只适用于文章。`app_permissions` 用生成列 `category_key` 和 `author_key` 保证同一范围内的规则唯一，`*` 表示不限。这两列不向 GraphQL 公开。
 
 ### 新增默认值
 
@@ -436,7 +410,7 @@ mutation CreateStockDefault($policy: ID!) {
 
 示例开放商品库存、作者介绍、文章正文、内容翻译正文，以及商品和文章的分类。在「默认值字段」选「分类」后，从「默认分类」选择当前租户的分类。新增时省略分类才会应用默认值。显式传入 `category: null` 保留空值。若行范围已强制指定商品或文章分类，请勿同时配置分类默认值，否则新增会被拒绝。库存允许 0 至 32767。文本字段填写默认文本。账号与角色绑定的多个策略给出相同值时合并，值冲突时须明确填写该字段。暂停策略后下一次请求重新计算。删除策略将级联删除默认值。默认值和手填值共用创建权限及[写入校验](#写入校验)，无权写入的字段不能靠默认值补入。
 
-[示例宿主](../examples/cms/field_defaults.go)在加载账号权限时一并读取默认值，复用[引擎新增默认值](transactions.md#新增默认值)。旧示例库需备份后按 `defaultDDL` 和 [seed](../examples/cms/main.go) 中对应数据库的自增规则创建 `app_field_defaults`，已有旧版表时需按新定义迁移，补齐 `category_id`、外键和取值约束。缺表或缺列时启动检查会提示。
+[示例宿主](../examples/cms/field_defaults.go)在加载账号权限时一并读取默认值，复用[引擎新增默认值](transactions.md#新增默认值)。
 
 ### 写入校验
 
@@ -446,11 +420,11 @@ mutation CreateStockDefault($policy: ID!) {
 - 最小值和最大值按整数大小或 Unicode 码点数比较，包含边界。允许空值，需要非空时另加必填。
 - 账号及角色的所有生效策略共同约束该账号，每条规则都须通过。规则自身不授予写权限，也不按商品分类划分。管理员免检。自定义动作中的直接 SQL 需单独处理。
 
-[示例宿主](../examples/cms/validations.go)在九个集合中开放指定字段，复用[引擎输入校验](transactions.md#写入输入校验)。已有样例库需先按 `validationDDL` 增加 `app_validations` 表，再启动新版本。
+[示例宿主](../examples/cms/validations.go)在九个集合中开放指定字段，复用[引擎输入校验](transactions.md#写入输入校验)。
 
 ### 搜索流程
 
-管理员可以按名称、流程说明、事件和状态搜索自动化流程。流程说明和标签也会显示给有权手动执行该流程的用户，请勿写入内部操作参数。打开手动菜单后，如有多个可用流程，可在本地按名称、说明或标签筛选。再次打开菜单会重新查询。已有数据库需先执行 `ALTER TABLE app_flows ADD COLUMN description VARCHAR(500)`。
+管理员可以按名称、流程说明、事件和状态搜索自动化流程。流程说明和标签也会显示给有权手动执行该流程的用户，请勿写入内部操作参数。打开手动菜单后，如有多个可用流程，可在本地按名称、说明或标签筛选。再次打开菜单会重新查询。
 
 ```graphql
 query FindFlows($text: String!) {
@@ -458,7 +432,7 @@ query FindFlows($text: String!) {
 }
 ```
 
-在「流程标签」中输入文字，按回车添加。已有数据库要给 `app_flows` 增加可空的 `tags` 列，PostgreSQL 用 `TEXT[]`，MySQL 和 SQLite 用 `JSON`。按标签查询使用数组条件，未填标签的记录与显式写入空数组的记录分别用 `isNull: true` 和 `containedIn: []` 筛选。
+在「流程标签」中输入文字，按回车添加。标签保存在 `app_flows.tags`，PostgreSQL 用 `TEXT[]`，MySQL 和 SQLite 用 `JSON`。按标签查询使用数组条件，未填标签的记录与显式写入空数组的记录分别用 `isNull: true` 和 `containedIn: []` 筛选。
 
 ```graphql
 query TaggedFlows {
@@ -470,11 +444,11 @@ query TaggedFlows {
 
 ### 手动执行流程
 
-管理员在「自动化流程」选择手动触发，指定一个或多个目标集合，配置入口步骤和操作后启用。支持文章、译文、商品、资产、作者、分类、标签和文件夹。省略目标时仅适用文章。「显示位置」默认为列表和详情（`both`），可选仅列表（`collection`）或仅详情（`item`）。位置只控制菜单展示，不能代替授权。已有示例库需为 `app_flows` 增加可空的 `location VARCHAR(12)` 列并同步示例约束。详情自动使用当前记录。列表默认必须选择记录，未选择时按钮禁用。成功后清空选择并刷新。设为可选后，未选择记录时也能在集合工具栏执行，传入空列表。每次只对当前集合执行。
+管理员在「自动化流程」选择手动触发，指定一个或多个目标集合，配置入口步骤和操作后启用。支持文章、译文、商品、资产、作者、分类、标签和文件夹。省略目标时仅适用文章。「显示位置」默认为列表和详情（`both`），可选仅列表（`collection`）或仅详情（`item`）。位置只控制菜单展示，不能代替授权。详情自动使用当前记录。列表默认必须选择记录，未选择时按钮禁用。成功后清空选择并刷新。设为可选后，未选择记录时也能在集合工具栏执行，传入空列表。每次只对当前集合执行。
 
 从自省和集合元数据读取可用动作。菜单与执行检查同一组字段权限，文章还需要读取正文和日期。菜单只返回当前租户在该集合启用的手动流程。分享链接无法执行。点击「执行」加流程名直接执行，带省略号的流程需先确认。切换集合或更改选择会清空输入。文章详情有未保存的改动时先保存。
 
-勾选「执行前确认」后，可以直接保存，也可以填写确认说明并添加参数。GraphQL 配置中，`confirmation: {}` 表示只确认，`confirmation: null` 关闭确认。每项设置参数名、显示名称、类型和是否必填。支持单行文本、多行文本、整数、小数、布尔值、日期、时间和日期时间，最多 64 项。日期（date）使用 `YYYY-MM-DD`，时间（time）使用 `HH:mm`，日期时间（dateTime）使用 `YYYY-MM-DDTHH:mm`。这三类值按本地日历字符串传递，不接收时区或秒数。提交时传原生 JSON 对象，例如 `{"reason":"复核","count":0,"approved":false}`。未填的可选参数可省略。服务端在执行前按当前配置检查类型、必填项和未知字段。必填文本不能全为空白，零和否均有效。取消不触发动作。已有示例库需为 `app_flows` 增加可空的 `confirmation JSON` 列及表级约束 `CHECK(confirmation IS NULL OR event='manual')`。
+勾选「执行前确认」后，可以直接保存，也可以填写确认说明并添加参数。GraphQL 配置中，`confirmation: {}` 表示只确认，`confirmation: null` 关闭确认。每项设置参数名、显示名称、类型和是否必填。支持单行文本、多行文本、整数、小数、布尔值、日期、时间和日期时间，最多 64 项。日期（date）使用 `YYYY-MM-DD`，时间（time）使用 `HH:mm`，日期时间（dateTime）使用 `YYYY-MM-DDTHH:mm`。这三类值按本地日历字符串传递，不接收时区或秒数。提交时传原生 JSON 对象，例如 `{"reason":"复核","count":0,"approved":false}`。未填的可选参数可省略。服务端在执行前按当前配置检查类型、必填项和未知字段。必填文本不能全为空白，零和否均有效。取消不触发动作。
 
 ```graphql
 query ManualFlows {
@@ -494,8 +468,6 @@ mutation TriggerFlow($id: ID!, $keys: [ID!]!, $values: JSON) {
 
 最多选择 200 个不同主键，服务端在事务中[核对所选记录](extensions.md#按主键检查动作目标)。整批执行一次，脚本通过 `$trigger.body.collection` 和 `$trigger.body.keys` 读取集合和有序主键。正文、日期检查和文章通知只能用于已选文章。没有失败分支的步骤失败时撤销本次全部写入。同步响应为最后一步的 JSON 文本，无输出时为 null。执行记录保存 `collection`，单条保存 `itemId`，多条或空选择保存有序 `itemIds`。手动触发本身不改变发布状态。
 
-已有样例库需按 [flowDDL](../examples/cms/flows.go) 更新约束。为 `app_flows` 增加可空的 `targets`（PostgreSQL 用 `TEXT[]`，其他两库用 JSON）和 `selection_mode VARCHAR(12)`。将 `app_runs` 的 `article_id`、`article_ids` 改名为 `item_id`、`item_ids`，两列可空。新增 `collection`，历史行回填 `articles` 后设为非空。示例不会自动迁移旧库。
-
 ### 通知收件箱
 
 通知列表和详情中的文章标题可直接打开来源记录。返回收件箱不会自动改变阅读或归档状态。链接使用当前 GraphQL 结果中的关联对象和主键，手动通知没有文章链接。
@@ -512,23 +484,11 @@ mutation {
 
 每次新发送使用新的 `requestId`，最长 128 字节，禁止空白编号和控制字符。发送弹窗在同一次打开期间重试沿用原编号。服务端每次都检查权限和账号状态，按工作区、发送人、请求编号和接收人去重。主题和正文去掉首尾空白后必须与该接收人的首次投递一致。部分接收人重复时只新增其余通知。已读、归档、删除都不会清除回执。关闭后重新打开弹窗会创建新编号。
 
-已有库须先创建内部回执表，保留回执才能阻止旧请求重复投递。表中不存储通知正文或原请求编号。升级前发送的通知没有回执，不能追溯去重。
-
-```sql
-CREATE TABLE app_notification_receipts (
-  event_id VARCHAR(64) NOT NULL,
-  target_id VARCHAR(32) NOT NULL,
-  payload_hash VARCHAR(64) NOT NULL,
-  batch_id VARCHAR(32) NOT NULL,
-  PRIMARY KEY (event_id, target_id)
-);
-```
-
-已有示例库升级前须将 `app_notifications.article_id` 改为可空，保留原外键，扩展 `subject` 为 `VARCHAR(120) NOT NULL`，新增可空的 `sender VARCHAR(32)`、`message TEXT`。未启用归档的库还须在 `app_notifications` 新增 `status VARCHAR(12) NOT NULL DEFAULT 'inbox' CHECK(status IN ('inbox','archived'))`，并将索引 `inbox` 按租户、接收人、位置和编号排序。收件人由服务端身份决定。
+内部回执表用于阻止重复投递，保留回执即可识别已处理的请求。表中不存储通知正文或原请求编号。
 
 ### 补货提醒
 
-使用普通账号登录，进入通知收件箱，选择「补货提醒」。创建后输入模拟的低库存商品数，先预览，再分别批准流程与通知。模拟数量为零时忽略，正数时通知。实际观察时，库存低于 20 的商品数保持正数且连续 24 小时不变会再通知一次。重新启动后从本次观察开始计时。旧规则需要迁移动作摘要并重新批准，不能沿用旧通知的批准。预览不会发送消息。两项都批准后开始观察。临时停用可选择「暂停提醒」，以后选择「恢复提醒」即可沿用原审批和进度。撤回任一项批准后需要重新批准才能启用。账号仍可从原有邮件偏好决定是否收取邮件。旧示例库须先按[示例建表定义](../examples/cms/stock_watch.go)迁移两张表和索引。
+使用普通账号登录，进入通知收件箱，选择「补货提醒」。创建后输入模拟的低库存商品数，先预览，再分别批准流程与通知。模拟数量为零时忽略，正数时通知。实际观察时，库存低于 20 的商品数保持正数且连续 24 小时不变会再通知一次。重新启动后从本次观察开始计时。预览不会发送消息。两项都批准后开始观察。临时停用可选择「暂停提醒」，以后选择「恢复提醒」即可沿用原审批和进度。撤回任一项批准后需要重新批准才能启用。账号仍可从原有邮件偏好决定是否收取邮件。
 
 ```graphql
 mutation CreateStockWatch { createStockWatch }
@@ -594,35 +554,13 @@ mutation Delivery($enabled: Boolean!) {
 
 [投递队列](../examples/cms/notification_mail.go)只保存通知编号、账号编号、邮件编号和下次尝试时间。与站内记录同事务写入，回滚不发信。宿主通过引擎拥有的突变事务注册提交回调，外部事务不能直接使用此回调。启动时检查积压，空闲时等待提交唤醒。发送前重新读取当前账号和通知，通过[共用队列](extensions.md#投递租约与回执)条件更新领取 30 秒投递权，失败后重试。每条待发通知在入队时获得独立 UUID，重试和重启沿用该值。示例向本机 SMTP 接收器发送的 Message-ID 为 `<UUID 的 SHA-256 十六进制摘要@localhost>`，相同正文的新通知也有不同编号。接收器可按此编号去重。SMTP 接收后如果回执丢失或宿主未能删除任务，仍可能多次投递。仅通知邮件使用持久编号。
 
-旧库需按[建表代码](../examples/cms/main.go)为 `app_accounts` 增加 `email_notifications BOOLEAN NOT NULL DEFAULT FALSE`，创建 `app_notification_mail`、外键及索引，安装 `queue_notification`、`cancel_notification` 两个触发器。SQLite 的通知主键使用 AUTOINCREMENT，旧库重建时保留原始编号、外键和索引。历史通知不补寄。
-
-已有投递表升级时先停止全部写入和投递实例并备份。按 [uuidDefault](../examples/cms/main.go) 和建表定义为 `app_notification_mail` 增加非空 `message_id VARCHAR(36)`，默认由数据库逐行生成。SQLite 需重建表，先移除引用旧表的两个触发器，复制待发记录时只指定 notification_id、account_id、retry_at，再恢复外键、索引和触发器。逐条比对这三列并确认每行都有不同的邮件编号后再启用新版。旧版已发出的邮件没有这个编号。
-
-PostgreSQL 18 已验证可直接增加带默认值的列。
-
-```sql
-ALTER TABLE app_notification_mail
-  ADD COLUMN message_id VARCHAR(36) NOT NULL DEFAULT (gen_random_uuid()::text);
-```
-
-MySQL 8.4 对非空表一步增加带 UUID 默认值的列可能报错 1674。临时库保留默认日志配置，分步执行以下语句。每步 DDL 会独立提交，先核对表中已有的列和约束。若回填中断，保留已生成的编号，只处理空值。
-
-```sql
-ALTER TABLE app_notification_mail ADD COLUMN message_id VARCHAR(36);
-UPDATE app_notification_mail SET message_id=UUID() WHERE message_id IS NULL;
-ALTER TABLE app_notification_mail MODIFY COLUMN message_id VARCHAR(36) NOT NULL;
-ALTER TABLE app_notification_mail ALTER COLUMN message_id SET DEFAULT (UUID());
-```
-
 ### 评论提及
 
 新建文章评论时输入 `@账号ID`，例如 `@publisher`。新建或编辑时，能查看账号目录的用户也可点击「@ 提及」选人。提及会插在光标处或替换当前选区。超过 4,000 字符时保留原文并提示缩短。每条评论对同一人只通知一次，编辑时不重复通知。每批新增最多提及 100 个不同账号 ID，超限整批失败。
 
-仅同工作区的活跃账号且能读取文章和评论正文时才收到通知。通知与评论一起提交或回滚。通知保留发送时的原文，后续权限变化不会自动撤回。评论列表和提及通知详情按查看者能读取的账号目录显示姓名。无法读取、账号不存在或目录请求失败时显示「@未知用户」。编辑框保留账号 ID。仅更改账号姓名时，重新打开评论或通知可刷新显示。已有数据库需先完成通知表迁移。
+仅同工作区的活跃账号且能读取文章和评论正文时才收到通知。通知与评论一起提交或回滚。通知保留发送时的原文，后续权限变化不会自动撤回。评论列表和提及通知详情按查看者能读取的账号目录显示姓名。无法读取、账号不存在或目录请求失败时显示「@未知用户」。编辑框保留账号 ID。仅更改账号姓名时，重新打开评论或通知可刷新显示。
 
 点击提及通知中的文章标题，会打开来源评论，显示当前正文。即使评论不在最近 50 条内也可定位。点击「查看最近评论」回到文章讨论。访问旧链接时，评论已删除、当前账号不能读取或评论不属于该文章，均显示「评论不可用」。原评论删除后，收件箱保留通知，文章标题恢复为普通文章链接。
-
-已有示例库需在 `app_notifications` 增加可空的 `comment_id INTEGER`，外键指向 `app_comments(id)`，使用 `ON DELETE SET NULL`，并为该列建立索引。旧通知保持空值，不按正文猜测来源。SQLite 的评论主键应使用 `INTEGER PRIMARY KEY AUTOINCREMENT`，避免旧链接指向新评论。原表未启用时需要重建并保留原始编号、索引和外键。示例不会自动迁移旧库。
 
 ### 角色视图与流程通知
 
@@ -643,8 +581,6 @@ query FlowTrace($id: ID!) {
 }
 ```
 
-已有示例库请先备份并暂停流程。参照[流程表定义](../examples/cms/flows.go)增加 entry_step、resolve_step、reject_step 和 trace。原流程入口设为最小步骤编号，按流程和租户分组，将每个旧步骤的成功目标填为下一编号，末步及失败目标留空。旧执行记录没有路径，回填空数组后再设置非空约束。启动时仅检查结构，迁移与回填由部署方执行。
-
 在「流程操作」中选择「发送通知」，再选「通知角色」。保存后，文章流程通过一条 INSERT SELECT 向当前租户中分配了该角色且状态正常的账号投递。切换到检查正文或日期时清空角色。省略通知目标、为条件步骤设置目标或选择不存在的角色都会导致保存失败。
 
 ```graphql
@@ -652,8 +588,6 @@ mutation SetTarget($id: ID!, $role: String!) {
   operations(id: $id, update: { kind: "notify", role: $role }) { id kind role }
 }
 ```
-
-旧示例库不会自动迁移。新建隔离示例库可直接使用。保留数据时先备份，按[角色表定义](../examples/cms/restrictions.go)建立角色和每个租户的根角色，再将账号、注册设置和角色限制的固定枚举约束替换为租户与角色名联合外键。同时补建 `app_role_choices` 只读视图。按[流程表定义](../examples/cms/flows.go)将原有三类通知操作转换为 `notify` 和对应的角色名。按[建库定义](../examples/cms/main.go)为共享视图增加派生角色列及联合外键。MySQL 的引用列、目标列、共享范围和默认范围均使用大小写敏感排序规则。
 
 ## 扩展管理
 
@@ -727,8 +661,6 @@ mutation SetOutputKey($id: ID!, $key: String) {
 
 处理器拒绝时可沿「条件不满足时步骤」继续，未指定目标则撤销提交。停用或卸载后再执行也会回滚。执行路径中的 `result` 是 JSON 文本，单步最大 64 KiB，每条流程的结果总计最大 1 MiB。
 
-已有库需要迁移 `app_extensions.operation_key` 并创建租户内唯一约束，为内置操作回填名称。按 `examples/cms/flows.go` 更新 `app_operations.kind` 的长度和约束，增加 JSON 列 `options`、可空的 `output_key VARCHAR(64)` 和唯一约束 `(tenant_id, flow_id, output_key)`。MySQL 操作标识和输出键使用大小写敏感排序规则。
-
 ```graphql
 query ExtensionDetails($id: String!) {
   registryExtensionLimit
@@ -747,7 +679,7 @@ mutation Reinstall($id: ID!) { reinstallRegistryExtension(id: $id) }
 mutation Uninstall($id: ID!) { uninstallRegistryExtension(id: $id) }
 ```
 
-存量示例库需要先备份，再按[扩展表定义](../examples/cms/extensions.go)创建表和索引，为每个使用流程的租户登记操作。示例初始数据仅属于 A，其他租户需使用独立 UUID，并将子项的 bundle 指向本租户的包。启动时检查列，不自动迁移已有数据库。
+示例初始数据属于租户 A。其他租户需使用独立 UUID，并将子项的 `bundle` 指向本租户的包。
 
 ## 角色限制
 
@@ -770,8 +702,6 @@ mutation RestrictProductUpdates {
 - `aggregate` 限制计数和聚合，含关联查询与订阅。单独限制 price 会禁止涉及价格的聚合表达式，仍允许 countRows 和库存统计。它不会隐藏明细、独立视图或其他集合中已有的历史记录。
 - 访问规则还约束样例的副本。隐藏库存后，补货清单的行数也能泄露库存范围，因此整张清单不可见。文章和译文历史继承同名字段限制，隐藏文章标题或正文会停用命名版本。活动记录混合多个集合，若某个来源的展示名不可见，统一隐藏活动标签。
 - 分享提供整条记录。发布者失去目标集合任一字段的访问权时，不能新增或修改该集合的分享，已有链接和访客令牌暂停使用。撤销限制后，仍在有效期内且未撤销的链接和令牌重新按原条件验权。管理员分享和流程内部操作沿用宿主策略。行范围下，发布者只能分享范围内的商品。分类或规则变更后，访客每次请求都要重新验权。
-
-新建示例库自动初始化规则表。已有示例库需在升级前备份，并按 [restrictionDDL](../examples/cms/restrictions.go) 和 [seed](../examples/cms/main.go) 中的方言主键规则创建 `app_restrictions`。已有旧版规则表时需为历史规则补齐 field_name 默认值 `*`，重建包含该列的唯一约束和合法值检查。升级字段规则表还需增加可空的 category_id、分类外键及同租户复合外键，重建 operation 和范围约束，并在 app_low_stock 视图中加入 category_id。没有此表时普通账号无法完成身份查询。
 
 ### 行范围
 
@@ -908,12 +838,7 @@ query Inventory {
 
 名称、共享范围和指定名单在一次 GraphQL 请求中保存。选择指定账号和角色时，保存会同时核对两份原名单。有人先修改名单时，名称和范围也会回滚，请重新打开编辑窗口。
 
-宿主在仪表盘上限制读者可见的范围，面板通过外键继承。面板里的指标仍按访问者对数据源的权限计算。读者不能通过 GraphQL 修改共享范围。新示例库自动初始化。旧库请先备份，按[示例建表定义](../examples/cms/main.go)增加 app_dashboard_members、app_dashboard_roles、按账号与角色反查的索引以及 app_dashboard_readers 和 app_role_choices 视图。已有 audience 列时应将检查约束扩展到下列三个值，SQLite 需要重建表并保留面板外键和已有数据。仅缺少该列时使用下列语句。
-
-```sql
-ALTER TABLE app_dashboards ADD COLUMN audience VARCHAR(12) NOT NULL
-  DEFAULT 'team' CHECK (audience IN ('team','editors','selected'));
-```
+宿主在仪表盘上限制读者可见的范围，面板通过外键继承。面板里的指标仍按访问者对数据源的权限计算。读者不能通过 GraphQL 修改共享范围。
 
 ### 面板布局
 
@@ -936,8 +861,6 @@ ALTER TABLE app_dashboards ADD COLUMN audience VARCHAR(12) NOT NULL
 若单个面板未通过策略校验，编辑器标记该面板，提示记录编号与当前语言的字段名，并保留布局。例如高度上限是 6，改为 7 时保存失败，调整为 5 后可以直接重试。并发冲突或无法定位的整批失败不会标记具体面板。归属调整和历史恢复也使用同一套批改提交逻辑，按实际发送的列表定位记录。
 
 布局采用 12 列，面板宽 3 至 12 列，高 3 至 30 行。首次保存前按每行两块自动排列。窄屏阅读按纵坐标、横坐标改为单列，不改写桌面布局。切换集合或主动切换账号前会确认是否放弃未保存的布局。取消会保留当前账号与布局草稿。保存中的布局会阻止主动离开。会话失效时直接退出。刷新或关闭页面时由浏览器决定是否显示提醒。保存时检查每个改动面板的原位置、尺寸和所属仪表盘。若有人先调整或移走其中一个面板，整批保存失败。可再次查看最新布局，按提示合并或刷新。未改动的面板不核对原值，仍参与最终布局的重叠检查。
-
-示例只初始化空库。已有演示库需先备份，按[示例表定义](../examples/cms/main.go)为 `app_panels` 补上筛选列 `criteria JSON`、布局列 `position_x`、`position_y`、`width`、`height`（均为可空 SMALLINT）及联合检查约束。旧面板的四个布局值全部留空。
 
 ## 同时新增关联记录
 
@@ -975,7 +898,7 @@ mutation {
 }
 ```
 
-详情页的两个引用入口分别显示发出的推荐和收到的推荐。两个外键都必填，调整归属时不提供移出。推荐人和被推荐人必须不同，同一方向不可重复推荐。旧示例库需按[示例初始化代码](../examples/cms/main.go)补齐 `app_recommendations`、索引及允许配置推荐关系的策略约束，空库自动初始化。
+详情页的两个引用入口分别显示发出的推荐和收到的推荐。两个外键都必填，调整归属时不提供移出。推荐人和被推荐人必须不同，同一方向不可重复推荐。
 
 ### 修正嵌套输入
 
@@ -1077,27 +1000,11 @@ query ContentLanguages($after: ID) {
 
 管理员可[手动排序](#手动排序)。工作台按排序值升序读取，空值在后，同值按主键排序。跨页时将末行 `cursor` 传入 `after`，监听 `subscription { languageRevision }`。同租户调整顺序、增删、改名或修改书写方向后自动更新，刷新失败保留上次完整选项。文章下的已有译文也按页读取，避免重复提供新增入口。
 
-### 已有示例库
-
-新建示例库由[宿主初始化](../examples/cms/main.go)安装表和变更时钟。保留已有数据时，先在备份副本中迁移并验证。
-
-已建表的库应按需添加可空的 `app_languages.position INT4`、`app_languages.name VARCHAR(120)`、`app_translation_settings.language_field VARCHAR(32) DEFAULT 'code'` 和 `app_translation_settings.language_direction_field VARCHAR(32) DEFAULT 'direction'`。
-
-旧语言表还需检查 `direction VARCHAR(4) NOT NULL DEFAULT 'auto' CHECK(direction IN ('auto','ltr','rtl'))`。MySQL 使用与语言标识相同的二进制排序规则。已有语言默认自动识别方向。旧版独立版本表需按下方步骤迁移，缺少排序、名称、方向或映射列时示例启动会提示迁移。
-
-没有内容语言表的库按以下顺序迁移。
-
-1. 按宿主对应方言的 DDL 建立 `app_languages`，保留 `(tenant_id, code)` 唯一约束和自动主键。按租户填入现有译文的全部语言和仍需开放的语言。
-2. 将 `app_translations.locale` 扩到 35 个字符，移除原固定语言检查，建立 `(tenant_id, locale)` 到 `app_languages(tenant_id, code)` 的复合外键。MySQL 两侧使用相同的二进制排序规则。SQLite 需按新结构重建译文表，保留主键、索引和审计触发器，检查外键完整性。
-3. 按[系统翻译](#系统翻译)的步骤同时安装两张表的触发器。两个资源共用版本表，分别维护租户版本。重启前核对每个租户的译文数、历史关联以及禁止删除已用语言的行为。
-
-完成语言表迁移后，按[示例宿主](../examples/cms/main.go)的方言定义建立 `app_translation_settings`。保留租户与字段名的唯一约束、关联语言的复合外键和两个枚举检查。MySQL 的 `locale` 与语言标识使用相同的二进制排序规则。为每个使用文章翻译的租户插入一条 `field_name = 'translations.articleId'` 的记录，默认语言可为空，优先级默认 `field`，布局默认 `single`。当前只通过工作台修改已有设置。
-
 ## 系统翻译
 
 管理员在「系统翻译」中维护翻译键、语言代码和译文。勾选多条后点「批改译文」，按翻译键和语言分别填写。只提交有变化的译文，不能保存空白内容。如果某条待修改记录的键、语言或译文已变化，整批取消写入并保留草稿。请先复制需要保留的草稿，取消并刷新后再核对。
 
-每个租户内，键与语言的组合唯一。已登录的同租户成员可读取，只有管理员可以修改。新示例库由[初始化程序](../examples/cms/main.go)创建 `app_translation_strings` 和变更时钟。已有示例库先备份，检查语言和翻译表是否齐全，然后执行[版本迁移](change.md)。重复调用可修复未完成的安装，旧版独立时钟由部署方在验证后清理。
+每个租户内，键与语言的组合唯一。已登录的同租户成员可读取，只有管理员可以修改。[示例初始化](../examples/cms/main.go)创建语言表和系统翻译表，通过[触发器扩展](change.md)跟踪两张表的数据版本。
 
 ```go
 if err := trigger.Migrate(ctx, db, dialect,
@@ -1136,8 +1043,6 @@ query CollectionTitles {
 
 外部程序直接写入 `app_product_tags` 时，活动详情用 `tagId` 显示单个标签编号。新增时旧值为空，解除时新值为空，改绑时同时显示旧编号和新编号。把关联从一件商品移到另一件时，原商品记录解除，新商品记录新增。每条记录按商品当时的分类和当前权限过滤，不带账号或操作编号，不能直接撤销。工作台通过 `setProductTags` 替换完整集合时仍只记录一次 `tags`，保留原有的并发校验和撤销功能。
 
-已有示例库需增加中间表的 INSERT、UPDATE、DELETE 三个触发器，更新两端删除触发器、增加反向索引 `product_tags_by_tag` 并更新角色限制表的字段检查约束，详见[建库代码](../examples/cms/main.go)。旧活动不补录。
-
 只修改标签时，在活动详情点击「撤销标签变更」，核对前后编号后确认。工作台从当前可访问的关联商品读取主键，通过 `cms.memberships` 声明的同一突变写回旧集合，`expectedIds` 取活动中记录的新集合。若期间发生其他标签变更、所需标签已删除、商品不可见或修改权限被撤销，恢复不生效。成功恢复会留下当前操作人的新活动，原活动保留。此操作只还原这一次标签变更，不还原商品的其他字段。
 
 商品更新可用「撤销商品变更」一次恢复该活动修改的商品字段、分类或封面关联及规格。恢复只提交本次变更的字段，使用变更后的值作为同一条更新的条件。任一值冲突或权限不足时整次失败，其他人对无关字段的编辑会保留。关联恢复也会重新核验目标权限。
@@ -1148,7 +1053,7 @@ query CollectionTitles {
 
 一次最多取 200 条。若结果满页、变化不连续、存在空快照或差异不可完整读取，只展示所选活动并禁止合并撤销。受分类限制时，`operationVisible` 检查同次操作中全部商品的活动是否在范围内。商品曾在操作中移出允许分类，即使之后回到原分类也不能只撤销可见部分。任何商品被删除或不可访问时停止整批恢复。不同突变和不同集合分别处理。外部 SQL 和没有操作编号的旧记录按单条查看。
 
-规格中的「未设置」表示缺键，`null` 表示键存在但值为空。恢复缺键使用 `removeKeys`，空字符串原样保留。仅还原已登记的成员，不还原整个 JSON 文档的存储形式。旧活动没有键存在性信息，涉及规格时不提供恢复。升级时需重建商品活动触发器。快照被权限过滤、商品已删除或字段不可写时，工作台不提供整次恢复。
+规格中的「未设置」表示缺键，`null` 表示键存在但值为空。恢复缺键使用 `removeKeys`，空字符串原样保留。仅还原已登记的成员，不还原整个 JSON 文档的存储形式。缺少键存在性信息时，工作台不提供规格恢复。快照被权限过滤、商品已删除或字段不可写时，工作台不提供整次恢复。
 
 点击活动行可查看「字段变更」。打开详情时才订阅 `changes`，关闭后取消。新增没有旧值，删除没有新值。字段值以字符串返回，空字符串与 null 分开显示。字段名沿用 GraphQL 公开名，按名称排序。未记录快照的旧活动返回 null，没有可见差异时返回空列表。撤销某列的访问权限后，已打开的详情也会移除这一列。
 
@@ -1167,9 +1072,7 @@ subscription EventDetail($id: ID!) {
 
 活动链接按集合和编号定位。八个记录活动的集合在内部表 `app_item_ids` 保留每个用过的编号，包含初始化数据、手工指定的编号以及自动编号。新增触发器在同一事务写入，回滚后可重试。删除或级联删除不释放编号，避免历史链接和撤销操作落到另一条记录上。不同集合可使用相同编号。该表不对 GraphQL 公开，按累计新增量增长，清理活动时也要保留。
 
-旧示例库迁移时先备份并暂停写入。按 [seed](../examples/cms/main.go) 建立 `app_item_ids`，对每个活动来源将当前表编号与历史 `app_events` 里该集合的 `item_id` 取并集后写入。已清除全部历史的旧编号需从备份补齐。若同一集合已复用编号，需先核实归属并处理旧链接，新增约束不能消除已有歧义。核对自动编号起点高于已登记的最大编号。
-
-按[示例初始化代码](../examples/cms/main.go)创建 `app_actor`，给 `app_events` 补齐可空列 `category_at_event INTEGER`、`actor VARCHAR(32)`、`ip VARCHAR(64)` 和 `change_data TEXT`（MySQL 使用 `LONGTEXT`），并给 `app_actor` 和 `app_events` 都补齐可空列 `user_agent VARCHAR(512)`、`origin VARCHAR(512)` 和 `operation_id VARCHAR(36)`。确认临时上下文表为空后将 `app_actor.operation_id` 设为非空，为活动表建立 `event_operation(tenant_id,operation_id,collection,item_id,id)` 索引。重建活动触发器后恢复写入。历史操作者和客户端信息保留为空。`app_actor`、历史分类列和原始变更列不对 GraphQL 公开。缺少历史分类的商品事件对受限发布者不可见，不按当前分类回填。
+`app_actor`、活动发生时的分类和原始变更数据不向 GraphQL 公开。
 
 [宿主回调](../examples/cms/activity.go)在同一事务内为有编辑权限的身份插入一行临时上下文，结束前删除。触发器按当前连接和租户匹配，使用左连接保留外部写入。SQLite 在开启事务时取得唯一写锁，PostgreSQL 和 MySQL 用连接编号区分并发事务。此设计给这些账号的每次业务突变增加两条 SQL，多根字段共用。活动表保存的地址属于敏感数据，部署前需确定保存期限。
 
@@ -1210,8 +1113,6 @@ subscription {
 
 在商品表格点击「手动排序」，将行内手柄拖到目标行，或点击上移、下移。按钮与拖动调用同一个 [moveTo 突变](operations.md#手动排序)，调整结果会写入数据库。界面只在自省提供该参数且当前账号可调整排序字段时提供入口。切换到其他排序方式后隐藏手柄。筛选只影响页面显示，移位时区间内未显示但有读写权限的记录也会调整。
 
-旧示例库需先备份，在 `app_products` 增加可空的 `sort_order INT4`，按示例更新商品审计触发器和限制表的字段约束。新建隔离库会自动创建这些对象。
-
 ## 服务状态
 
 进入“数据概览”，点击“检查服务状态”查看本次结果。已登录用户可查看版本、默认条数和每页上限。管理员还能查看数据库和已启用的对象存储的响应时间。出现警告时检查耗时，出现异常时检查连接及服务日志。公开地址仅在配置 CMS_PUBLIC_URL 后显示。
@@ -1232,59 +1133,7 @@ query LoginProject {
 }
 ```
 
-已有示例数据库升级时，先在迁移任务中创建 `app_site_settings`。以下为 SQLite 示例。PostgreSQL 将主键列改为 `id INTEGER GENERATED BY DEFAULT AS IDENTITY (START WITH 100) PRIMARY KEY`，MySQL 使用 `id INTEGER PRIMARY KEY AUTO_INCREMENT`。已有表也需支持自动分配主键，起始值要大于现有最大编号。预置记录可省略。
-
-```sql
-CREATE TABLE app_site_settings (
-  id INTEGER PRIMARY KEY,
-  tenant_id VARCHAR(20) NOT NULL UNIQUE,
-  name VARCHAR(120) NOT NULL CHECK (trim(name) <> ''),
-  tagline VARCHAR(255),
-  login_visibility VARCHAR(10) NOT NULL DEFAULT 'private' CHECK (login_visibility IN ('private','public')),
-  default_appearance VARCHAR(8) NOT NULL DEFAULT 'auto' CHECK (default_appearance IN ('auto','light','dark')),
-  theme_overrides JSON,
-  public_note TEXT,
-  project_color VARCHAR(7),
-  logo_id INTEGER,
-  foreground_id INTEGER,
-  background_id INTEGER,
-  favicon_id INTEGER,
-  image_kind SMALLINT NOT NULL DEFAULT 1 CHECK (image_kind=1),
-  FOREIGN KEY (logo_id) REFERENCES app_assets(id),
-  FOREIGN KEY (logo_id, tenant_id, image_kind) REFERENCES app_assets(id, tenant_id, image_flag),
-  FOREIGN KEY (foreground_id) REFERENCES app_assets(id),
-  FOREIGN KEY (foreground_id, tenant_id, image_kind) REFERENCES app_assets(id, tenant_id, image_flag),
-  FOREIGN KEY (background_id) REFERENCES app_assets(id),
-  FOREIGN KEY (background_id, tenant_id, image_kind) REFERENCES app_assets(id, tenant_id, image_flag),
-  FOREIGN KEY (favicon_id) REFERENCES app_assets(id),
-  FOREIGN KEY (favicon_id, tenant_id, image_kind) REFERENCES app_assets(id, tenant_id, image_flag)
-);
-INSERT INTO app_site_settings(id, tenant_id, name) VALUES
-  (1, 'A', '设计手记'), (2, 'B', '摄影手记');
-```
-
-已有站点设置表但缺少登录展示字段时，先在迁移任务中执行以下变更。新建表无需重复执行。
-
-```sql
-ALTER TABLE app_site_settings ADD COLUMN login_visibility VARCHAR(10) NOT NULL DEFAULT 'private' CHECK (login_visibility IN ('private','public'));
-ALTER TABLE app_site_settings ADD COLUMN theme_overrides JSON;
-ALTER TABLE app_site_settings ADD COLUMN public_note TEXT;
-ALTER TABLE app_site_settings ADD COLUMN default_appearance VARCHAR(8) NOT NULL DEFAULT 'auto' CHECK (default_appearance IN ('auto','light','dark'));
-ALTER TABLE app_site_settings ADD COLUMN project_color VARCHAR(7);
-```
-
-已经有表的实例还要按上面的表定义补齐四个图片字段及外键。仅含标志的旧表将 `logo_kind` 改名为 `image_kind`，四组外键复用该列。先移除旧的 `app_login_projects` 视图，再修改表。SQLite 需在迁移任务中重建表并复制原数据。确保媒体库已具有对应的组合唯一键。新建或升级后均需创建登录页视图。
-
-```sql
-CREATE VIEW app_login_projects AS SELECT s.id,s.tenant_id,s.name,s.tagline,s.public_note,s.default_appearance,s.theme_overrides,s.project_color,
- l.preview AS project_logo,f.preview AS public_foreground,b.preview AS public_background,i.preview AS public_favicon
- FROM app_site_settings s
- LEFT JOIN app_assets l ON l.id=s.logo_id AND l.tenant_id=s.tenant_id AND l.image_flag=1
- LEFT JOIN app_assets f ON f.id=s.foreground_id AND f.tenant_id=s.tenant_id AND f.image_flag=1
- LEFT JOIN app_assets b ON b.id=s.background_id AND b.tenant_id=s.tenant_id AND b.image_flag=1
- LEFT JOIN app_assets i ON i.id=s.favicon_id AND i.tenant_id=s.tenant_id AND i.image_flag=1
- WHERE s.login_visibility='public';
-```
+[示例初始化](../examples/cms/main.go)创建站点设置表 `app_site_settings`。公开登录页通过 `app_login_projects` 视图读取允许展示的站点和图片。
 
 ```graphql
 query Site {
@@ -1363,7 +1212,7 @@ mutation RemoveViews($items: [BookmarkKey!]!) {
 
 单值关联默认按显示列排序。要按其他列排，在「排序字段」选择「分类 › id」这样的选项，实际名称随字段译名变化。只列出该账号可读且自省允许排序的目标列。不会再次列出显示列，也不会把一对多集合当成一个值排序。按分类编号升序、空值在后，然后按价格降序时，页面发送 `[{"category":{"id":"ascNullsLast"}},{"price":"desc"}]`。保存的视图用 `category.id` 标识这条路径，恢复前重新校验。
 
-保存视图时按顺序记录全部排序项。例如，先按重量降序、空值在前，同重商品再按价格降序，会发送一个 GraphQL 列表变量 `[{"weightGrams":"descNullsFirst"},{"price":"desc"}]`。视图设置使用 `sorts` 数组，每项包含 `field` 和 `direction`。旧的单列 `sort`、`direction` 配置需重新保存。重开视图时会核对排序字段、方向、重复项和搜索条件。
+保存视图时按顺序记录全部排序项。例如，先按重量降序、空值在前，同重商品再按价格降序，会发送一个 GraphQL 列表变量 `[{"weightGrams":"descNullsFirst"},{"price":"desc"}]`。视图设置使用 `sorts` 数组，每项包含 `field` 和 `direction`。重开视图时会核对排序字段、方向、重复项和搜索条件。
 
 方向来自 `SortDirection` 自省，列的可用条件来自 `cms.fields.operators`。媒体库可按标签交集、包含全部或属于给定集合筛选。文本列支持忽略大小写的通配符匹配，三库示例都可使用正则。SQLite 示例使用[带正则函数的驱动和方言](operations.md)，操作列表仍按自省生成。
 
@@ -1379,7 +1228,7 @@ mutation Tag($name: String!) {
 
 ## 标签搜索
 
-示例在 PostgreSQL 和启用 FTS5 的新 SQLite 库为标签配置[全文检索](operations.md#全文检索)。SQLite 使用 app_tags_search，建库时写入存量标签并建立增删改触发器。旧库没有该索引时继续使用子串搜索。含该索引的库必须始终用启用 FTS5 的程序打开。工作台从自省读取 `search` 参数，列表、订阅和总数使用相同条件。输入 `tea green` 也能找到 `Green Tea`。搜索时可在筛选面板选择按相关度降序排列，保存视图会保留关键词和方向。清空关键词后移除相关度排序，保留其他排序项。没有剩余项时恢复按主键降序。PostgreSQL 使用 simple 配置，SQLite 使用 FTS5 默认分词，两者均未配置中文分词器。未配置全文检索的集合使用[跨字段搜索](#跨字段搜索)。
+示例在 PostgreSQL 和启用 FTS5 的 SQLite 库为标签配置[全文检索](operations.md#全文检索)。SQLite 使用 app_tags_search，建库时写入存量标签并建立增删改触发器。含该索引的库必须始终用启用 FTS5 的程序打开。工作台从自省读取 `search` 参数，列表、订阅和总数使用相同条件。输入 `tea green` 也能找到 `Green Tea`。搜索时可在筛选面板选择按相关度降序排列，保存视图会保留关键词和方向。清空关键词后移除相关度排序，保留其他排序项。没有剩余项时恢复按主键降序。PostgreSQL 使用 simple 配置，SQLite 使用 FTS5 默认分词，两者均未配置中文分词器。未配置全文检索的集合使用[跨字段搜索](#跨字段搜索)。
 
 在支持[全文高亮](operations.md#全文高亮)的集合中，`cms.fields.searchHeadline` 给出该列可选择的高亮字段名。工作台只在表格搜索时追加投影。高亮片段去掉命中标记后与显示值一致时，工作台用文本节点和 `mark` 显示命中词。片段被截短或内容不同时保留原显示值。清除搜索后恢复普通列表。
 
@@ -1608,32 +1457,9 @@ MySQL 示例默认将 CMS 连接的 `sort_buffer_size` 上限设为 4 MiB。显�
 
 **存储配额** 按租户计算，示例中每个租户默认 100 MiB。只累计原始文件字节，同内容的不同记录分别占用配额，不计预览、临时分片和 Base64 开销。实际数据库占用会更高。编辑者查询上传状态可见 `usedBytes` 和 `limitBytes`。本地单文件新增和替换在发送分片前预检，网址导入在暂存后预检，批量编辑已有记录时以数据库判定为准。每次新增、替换和删除都会在同一事务内更新用量。超限时文件、用量、活动记录和分片清理一起回滚。
 
-#### 扩大媒体表容量
+#### 文件大小与分片上传
 
-新示例库支持每份原件最多 50 MiB。内联存储会把原件编码为 data URL，最大长度为 69,905,228 字符，包含预留的 160 个前缀字符。MySQL 内联部署先将服务端 `max_allowed_packet` 设为 128 MiB 并重连，宿主从服务端读取包上限。S3 部署的媒体表只存 64 位摘要。
-
-从上一版 8 MiB 示例库升级前，停止写入，等待上传结束并备份数据库。SQLite 预留重建表和事务日志所需的磁盘空间。仅对使用原始长度约束的 SQLite 示例文件运行以下命令。升级会在事务内复制数据，恢复索引与触发器并校验外键，不重放审计或配额增量。成功后按原命令启动。
-
-```sh
-go -C examples/cms run . -db /path/to/demo.db -upgrade-assets
-```
-
-PostgreSQL 和 MySQL 仅用于隔离的 `cms_e2e` 测试库。若要保留旧数据，先核对原约束名及 11,184,972 的旧长度上限，再按所用数据库执行对应语句。
-
-```sql
--- PostgreSQL
-ALTER TABLE app_assets DROP CONSTRAINT app_assets_file_data_check,
-  ADD CONSTRAINT app_assets_file_data_check CHECK(length(file_data)=64 OR
-    (length(file_data)<=69905228 AND file_data LIKE 'data:%;base64,%'));
-
--- MySQL 8.4
-ALTER TABLE app_assets DROP CHECK app_assets_chk_1,
-  MODIFY file_data LONGTEXT NOT NULL,
-  ADD CONSTRAINT asset_data_length CHECK(length(file_data)=64 OR
-    (length(file_data)<=69905228 AND file_data LIKE 'data:%;base64,%'));
-```
-
-**更早版本还需先迁移文件结构。** 文件表需增加可空的 `upload_id VARCHAR(36)`、唯一约束 `(tenant_id,upload_id)` 及只读 `file_version` 列，回填规范数据 URL 的 SHA-256。S3 部署可复用 `file_data` 的已有摘要。扩大内联文件长度约束，保证数据库支持单条 50 MiB 原件编码后的写入。临时分片改用二进制列，SQLite、PostgreSQL、MySQL 分别使用 BLOB、BYTEA、MEDIUMBLOB。升级前应让原有上传完成或过期，旧 Base64 文本分片不能当作新分片使用。为每个租户建立 `app_storage` 记录，按已有文件的 `SUM(file_size)` 回填用量并设置足够的上限，再添加外键和更新媒体审计触发器。启动不会自动升级已有 SQLite 表。
+每份原件最多 50 MiB。内联存储会把原件编码为 data URL，最大长度为 69,905,228 字符，包含预留的 160 个前缀字符。MySQL 内联部署先将服务端 `max_allowed_packet` 设为 128 MiB 并重连，宿主从服务端读取包上限。S3 部署的媒体表只存 64 位摘要。
 
 网络中断后重新保存即可续传。刷新页面后须重新选择相同文件并填写表单。每个账号最多暂存 8 份上传，从首片开始有效一小时。取消上传会清除本次分片。过期内容立即停止对外可用，下一次成功写入首片时清理。
 
@@ -1694,7 +1520,7 @@ mutation ReplaceFile($id: ID!, $version: String!, $sha256: String!) {
 | `CMS_S3_ACCESS_KEY`、`CMS_S3_SECRET_KEY` | 仅由宿主进程读取，勿写入前端或仓库 |
 | `CMS_S3_REGION` | 可选的签名区域 |
 
-首次绑定时，`app_store` 记录存储后端标识及数据库随机命名空间。缺少必需参数、桶不可访问或后端与已有记录不一致会阻止启动。旧示例库还需要迁移存储配置表和文件列约束，已有内联原件不能直接改成 S3 配置。**不要让独立运行的数据库副本共用同一桶下的同一命名空间**，副本可能回收另一方仍在引用的文件。
+首次绑定时，`app_store` 记录存储后端标识及数据库随机命名空间。缺少必需参数、桶不可访问或后端与已有记录不一致会阻止启动。已有内联原件不能直接切换到 S3。**不要让独立运行的数据库副本共用同一桶下的同一命名空间**，副本可能回收另一方仍在引用的文件。
 
 对象按数据库命名空间、租户摘要和内容摘要隔离。数据库保存规范数据 URL 的 SHA-256，桶里是原始文件字节，上传分片协议仍使用原始字节的 SHA-256。相同租户的同内容记录可引用同一对象，配额按每条记录的大小累计。编辑器替换文件时使用旧记录的 `fileVersion` 做等值校验。S3 模式下 `fileData`只支持等值、不等值和判空，不参与排序或分组。
 
@@ -1747,14 +1573,14 @@ mutation Restore($input: ArticlesRestore!) {
 - 管理员在「自动化流程」新建暂停的流程，选择文章审核事件，在「流程操作」中添加顺序唯一的步骤，再启用流程。可检查正文或日期非空，或通知指定角色的活跃账号。按流程编号从各自入口沿分支执行，每个非空流程成功后写一条「执行记录」。条件失败且未指定处理分支或执行出现错误时，状态、通知、审计和执行记录一同回滚。暂不记录失败尝试，译本不触发文章流程。
 - CSV 导出范围是选中记录或当前页，使用公开列名。导入上限 800000 字节、200 行，批量要求每行有主键和相同的可创建列。
 - 媒体库侧栏可查看全部文件、我的文件、最近上传、未归档文件或某一目录的直接文件。「我的文件」按登录账号筛选。「最近上传」保留上传时间严格晚于五天前同一时刻的文件，计算条件时按浏览器本地日历减五天，再用 UTC 与示例库比较。若页面长期打开，切换视图后重新计算时间范围。选择目录会保留现有搜索和筛选，打开文件再关闭或使用浏览器返回时按网址恢复筛选。侧栏展开时读取下级，主区进入目录时读取直属子目录，每次最多显示 50 个，点击「更多文件夹」继续加载。单文件新增和批量上传默认选中当前目录，可在提交前改选。「移入新文件夹」在当前目录下创建下级，在全部文件等跨目录视图中则创建顶级文件夹。
-- 文件夹详情可沿路径跳转、新建下级和移动目录。路径先展示最近 16 级，点击省略号可继续向上展开，每次最多 16 级。下级按主键排序，每页最多 50 个，使用「上一页」和「下一页」浏览。打开下级后可沿路径返回上级首页。翻页期间目录可能因其他人的移动而变化。移动在事务中检查完整上级链和原位置，拒绝跨租户、环路和过期提交。同级和跨级均可重名，当前选项中同名目录显示记录编号。旧示例库需单独移除 `app_folders` 上的 `(tenant_id, name)` 唯一约束，并将名称列调整为 `VARCHAR(255)`。启动时不会自动迁移旧表。商品详情可选择同租户的图片作为封面。图片详情的「查看引用」按需列出有权查看的商品，每次最多 50 条。点击商品名可回到编辑页。删除图片前，先清空或替换所有引用它的商品封面。
+- 文件夹详情可沿路径跳转、新建下级和移动目录。路径先展示最近 16 级，点击省略号可继续向上展开，每次最多 16 级。下级按主键排序，每页最多 50 个，使用「上一页」和「下一页」浏览。打开下级后可沿路径返回上级首页。翻页期间目录可能因其他人的移动而变化。移动在事务中检查完整上级链和原位置，拒绝跨租户、环路和过期提交。同级和跨级均可重名，当前选项中同名目录显示记录编号。商品详情可选择同租户的图片作为封面。图片详情的「查看引用」按需列出有权查看的商品，每次最多 50 条。点击商品名可回到编辑页。删除图片前，先清空或替换所有引用它的商品封面。
 - 启用实时刷新时直接显示订阅首帧。满页且允许计数时，额外查询一次总数。短页根据偏移和行数计算。其他会话仅修改页外数据且当前页投影不变时，总数需要手动刷新。未开启订阅时列表与计数合并为一个查询。
 - 在更多操作中保存私人、角色或团队视图。视图按租户和集合保存搜索、筛选、排序、列及布局。视图弹窗按名称、编号稳定排序，每页订阅 25 条。翻页时停止上一页订阅。末页清空自动退回前页。GraphQL 的 `bookmarks` 支持 `offset` 和 `limit`，默认返回前 200 条，`hasMore` 表示后续还有可见配置。仅创建人可以修改和删除。编辑时默认保留原布局和筛选，可选择以当前配置替换。服务端核对版本号后才会更新，共享视图不会授予额外数据权限。个人可设自己的默认视图，管理员还可指定角色和团队默认值。进入工作台时按个人、角色、团队依次取首个匹配项。删除后下次加载会回退。日历按本地月份查询日期字段，点击某日新增会预填日期。
 - 文章详情按需打开评论、内容翻译、历史版本和命名版本。评论作者由授权策略填写，最近 50 条实时更新。命名版本和历史记录按编号从新到旧排列，每次读取 20 条，点击「加载更早版本」沿游标继续。命名版本保存标题与正文，在原文仍为草稿且两侧未冲突时合并。若原文已改动，保留候选版本供核对。
 - [内容语言](#内容语言)由管理员配置，译文按文章和语言唯一，使用与原文相同的审批动作和历史恢复流程。未翻译的语言显示新增入口，不用原文冒充译文。
 - 数据概览汇总可计数的集合。仪表盘支持新建、复制、重命名、删除和面板管理。复制时输入新名称，按已加载的可见面板快照复制配置与布局，之后可独立编辑。按实例页长上限用游标读取仪表盘目录，只取编号、名称和可见的共享范围，切换时中止旧请求。超过 50 个可见面板时，点击复制才会重新分页读取完整配置。一次最多复制 200 个可见面板，超过上限会提示且不写入。跨页读取不保证同一时点的快照。指标和分组由授权元数据重新校验，多个面板用一份带别名的 GraphQL 文档请求。每个仪表盘展示前 50 个面板，每个分组面板按指标降序显示前 20 项。
 
-更多边界见 [Directus 功能对照](spec/23-directus.md)。本机示例初始化需要新的空库。升级旧库前应单独迁移英文标题、审核状态、历史表和媒体元数据。旧库需要将 image 迁移为 file_data，回填类型、大小、图片标记及尺寸，增加封面类型外键及变体预设表。焦点列默认为 5000。
+更多边界见 [Directus 功能对照](spec/23-directus.md)。
 
 ## 测试记录
 

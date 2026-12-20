@@ -81,7 +81,7 @@ func (my *Table) CanFilter(ctx context.Context, name string) bool {
 		return false
 	}
 	allowed := func(m *model, cols []string) bool {
-		_, err := my.engine.authorize(ctx, m, Access{Action: "list", Fields: cols, Filters: cols})
+		_, err := my.engine.authorize(ctx, m, Access{Action: "list", Filters: cols})
 		return err == nil
 	}
 	if col := t.physical[name]; col != "" {
@@ -120,7 +120,7 @@ func (my *Table) membershipAccess(ctx context.Context, name string) (Grant, Gran
 		return Grant{}, Grant{}, false
 	}
 	fields := []string{m.key, name}
-	read, err := my.engine.authorize(ctx, m, Access{Action: "list", Fields: fields, Reads: fields, Filters: []string{m.key}})
+	read, err := my.engine.authorize(ctx, m, Access{Action: "list", Reads: fields, Filters: []string{m.key}})
 	if err != nil {
 		return Grant{}, Grant{}, false
 	}
@@ -141,7 +141,7 @@ func (my *Table) Readable(ctx context.Context, column string) bool {
 	} else if t.name(column) == "" {
 		return false
 	}
-	a := Access{Action: "list", Fields: reads, Reads: reads}
+	a := Access{Action: "list", Reads: reads}
 	if calc != nil && calc.measure != "" {
 		a.Measures = []string{calc.measure}
 	}
@@ -169,7 +169,6 @@ func (my *Table) GroupRanks(ctx context.Context) iter.Seq2[string, string] {
 			if calc.measure != "*" {
 				a.Measures = []string{calc.measure}
 			}
-			a.Fields = slices.Concat(a.Reads, a.Measures)
 			if my.Allowed(ctx, a) && !yield(calc.Column, name) {
 				return
 			}

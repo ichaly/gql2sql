@@ -39,10 +39,10 @@ func TestMediaScope(t *testing.T) {
 		query, resource, column string
 		args                    map[string]any
 	}{
-		{"assetVariant", "AppAsset", "file_data", map[string]any{"id": "1", "width": 1, "height": 1}},
-		{"assetVariant", "AppAssetPreset", "quality", map[string]any{"id": "1", "preset": "2"}},
-		{"assetArchive", "AppAsset", "filename_download", map[string]any{"ids": []any{"1"}}},
-		{"assetArchive", "AppFolder", "parent_id", map[string]any{"folder": "1"}},
+		{"assetVariant", "AppAssets", "file_data", map[string]any{"id": "1", "width": 1, "height": 1}},
+		{"assetVariant", "AppAssetPresets", "quality", map[string]any{"id": "1", "preset": "2"}},
+		{"assetArchive", "AppAssets", "filename_download", map[string]any{"ids": []any{"1"}}},
+		{"assetArchive", "AppFolders", "parent_id", map[string]any{"folder": "1"}},
 	} {
 		for _, deny := range []bool{true, false} {
 			checked := false

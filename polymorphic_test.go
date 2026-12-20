@@ -36,7 +36,7 @@ func TestUnionContract(t *testing.T) {
 	ctx := context.WithValue(t.Context(), identity{}, "A")
 	type deny struct{}
 	cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-		if denied, _ := ctx.Value(deny{}).(string); slices.Contains(a.Fields, denied) {
+		if denied, _ := ctx.Value(deny{}).(string); slices.Contains(a.Fields(), denied) {
 			return engine.Grant{}, errors.New("denied")
 		}
 		return policy(ctx, a)

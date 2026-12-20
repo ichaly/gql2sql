@@ -131,11 +131,11 @@ func TestSpecification(t *testing.T) {
 			if flag, ok := ctx.Value(revoked{}).(*atomic.Bool); ok && flag.Load() {
 				return engine.Grant{}, errors.New("revoked")
 			}
-			if denied, ok := ctx.Value(denyField{}).(string); ok && slices.Contains(a.Fields, denied) {
+			if denied, ok := ctx.Value(denyField{}).(string); ok && slices.Contains(a.Fields(), denied) {
 				return engine.Grant{}, errors.New("denied")
 			}
 			grant, err := policy(ctx, a)
-			if value, ok := ctx.Value(categoryScope{}).(string); ok && a.Resource == "Category" {
+			if value, ok := ctx.Value(categoryScope{}).(string); ok && a.Resource == "Categories" {
 				if value == "read" && slices.Contains(a.Reads, "name") {
 					return engine.Grant{}, errors.New("denied")
 				}
@@ -144,7 +144,7 @@ func TestSpecification(t *testing.T) {
 				}
 				grant.Match = map[string]any{"id": 8}
 			}
-			if ctx.Value(restricted{}) != nil && a.Resource == "Product" {
+			if ctx.Value(restricted{}) != nil && a.Resource == "Products" {
 				if a.Action == "delete" || slices.Contains(a.Reads, "price") {
 					return engine.Grant{}, errors.New("denied")
 				}
@@ -1135,7 +1135,7 @@ func TestSpecification(t *testing.T) {
 				{Table: "public_products", Fields: resource.Fields},
 				{Table: "public_products", View: &engine.View{}},
 				{Table: "public_products", View: &engine.View{Key: "unknown"}, Fields: []string{"name", "unknown"}},
-				{Table: "public_products", View: resource.View, Fields: resource.Fields, Delete: true},
+				{Table: "public_products", View: resource.View, Fields: resource.Fields, Operations: []string{"delete"}},
 				{Table: "public_products", View: resource.View, Fields: resource.Fields, Writable: []string{"name"}},
 			} {
 				explicit.Resources[0] = invalid

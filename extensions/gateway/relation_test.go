@@ -82,7 +82,7 @@ func setup(t testing.TB, multi bool) *fixture {
 		}
 		e, err := engine.New(t.Context(), db, sqlite.Dialect{}, engine.Config{Resources: []engine.Resource{r}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			user, _ := ctx.Value(subject{}).(string)
-			if user == "" || user == "schema" || slices.Contains(a.Fields, "phone") || user == "limited" && slices.Contains(a.Fields, "customer") {
+			if user == "" || user == "schema" || slices.Contains(a.Fields(), "phone") || user == "limited" && slices.Contains(a.Fields(), "customer") {
 				return engine.Grant{}, errors.New("denied")
 			}
 			tenant := ""
@@ -340,7 +340,7 @@ func TestSubscriptionSQLCount(t *testing.T) {
 	// Release each snapshot separately so an extra timer tick cannot skew the count.
 	ticks := make(chan struct{}, 1)
 	cfg := engine.Config{Refresh: 10 * time.Millisecond, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-		if a.Resource == "Parent" {
+		if a.Resource == "Parents" {
 			select {
 			case <-ticks:
 			case <-ctx.Done():

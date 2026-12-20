@@ -299,7 +299,7 @@ func Register(config map[string]Collection, defaults Defaults) engine.Extension 
 			for _, item := range entries {
 				m := item.table
 				allowed := func(action string, cols ...string) bool {
-					a := engine.Access{Action: action, Fields: cols}
+					a := engine.Access{Action: action}
 					switch action {
 					case "list":
 						a.Reads = cols
@@ -371,7 +371,7 @@ func Register(config map[string]Collection, defaults Defaults) engine.Extension 
 					}
 					if parent := c.parent; parent != nil {
 						reads := []string{parent.Key(), meta["reverse"].(string)}
-						if !parent.Allowed(p.Context, engine.Access{Action: "list", Reads: reads, Filters: []string{parent.Key()}, Fields: reads}) || !m.Allowed(p.Context, engine.Access{Action: "list", Filters: []string{c.name}, Fields: []string{c.name}}) {
+						if !parent.Allowed(p.Context, engine.Access{Action: "list", Reads: reads, Filters: []string{parent.Key()}}) || !m.Allowed(p.Context, engine.Access{Action: "list", Filters: []string{c.name}}) {
 							meta["reverse"] = ""
 						}
 					}

@@ -2,17 +2,6 @@
 
 已有管理端可以直接使用 [GraphQL 配置工作区](config-storage.md)。宿主按[控制台接入步骤](console.md#挂载到已有应用)调用 `console.Open` 并设置 `Enabled: true`。使用自己的前端时，可只将返回的处理器挂到 `/graphql`。宿主的 `Identify` 从认证上下文获取有权管理整个模块的操作人，业务 `Policy` 独立授权。
 
-## 从旧关系接口迁移
-
-本次移除 `admin.Open`、`Server.Settings`、`Relations` 和 `ImportRelations`。删除宿主上的 `/admin/relations` 路由。旧文件只包含关系，不能直接作为工作区版本历史打开。保留原件，在配置控制台的设置页导入，核对转换后的资源和中间表，预览后再发布。导入会替换当前编辑内容，已有配置请先导出并合并要保留的设置。直接接入的前端可按下述结构构造完整文档。
-
-| 原操作 | 工作区操作 |
-|---|---|
-| 读取物理表与约束 | engineCatalog，可按表名搜索和分页 |
-| 读取关系 JSON 和 ETag | engineConfig 的 document 和 revision |
-| 带 If-Match 写入并热加载 | saveEngineConfigDraft 保存完整文档，previewEngineConfig 预览，publishEngineConfig 发布 |
-| 恢复历史关系 | engineConfigHistory 读取已发布版本，预览该文档后调用 restoreEngineConfig |
-
 ## 配置一个没有物理外键的关联
 
 假设 shop 模块中 items.label_id 指向 labels.id。先读取编辑版本、运行版本和物理目录。管理目录可能包含业务 API 不公开的表和字段。
@@ -26,7 +15,7 @@ query {
 }
 ```
 
-以下示例从空配置开始。将旧文件 joins 中每张表的映射转换成对应资源的 joins 列表。已有 many 配置仍放在文档顶层，字段含义见[多对多关联](many.md)。保存的是完整文档，请保留其他配置。
+以下示例从空配置开始。在来源表的 `resources[].joins` 声明关联。[多对多关系](many.md)使用文档顶层的 `many`。保存的是完整文档，请保留其他配置。
 
 ```json
 {

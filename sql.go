@@ -1,6 +1,7 @@
 package gql2sql
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,22 +37,22 @@ func (my *statement) match(col string, value any) {
 	}
 	my.conditions = append(my.conditions, expr)
 }
-func matchIDs[T any](stmt *statement, column string, ids []T) {
-	stmt.conditions = append(stmt.conditions, inList(stmt, stmt.dialect.Quote(column), ids))
+func (my *statement) matchIDs[T any](column string, ids []T) {
+	my.conditions = append(my.conditions, my.inList(my.dialect.Quote(column), ids))
 }
-func inList[T any](stmt *statement, expr string, ids []T) string {
+func (my *statement) inList[T any](expr string, ids []T) string {
 	if len(ids) == 0 {
 		return "1=0"
 	}
-	return expr + " IN " + bindList(stmt, ids)
+	return expr + " IN " + my.bindList(ids)
 }
-func bindList[T any](stmt *statement, ids []T) string {
-	offset := len(stmt.args)
-	stmt.args = slices.Grow(stmt.args, len(ids))
+func (my *statement) bindList[T any](ids []T) string {
+	offset := len(my.args)
+	my.args = slices.Grow(my.args, len(ids))
 	for _, id := range ids {
-		stmt.args = append(stmt.args, id)
+		my.args = append(my.args, id)
 	}
-	return catalog.BindRows(stmt.dialect, 1, len(ids), offset)
+	return catalog.BindRows(my.dialect, 1, len(ids), offset)
 }
 func (my *statement) where() string {
 	if len(my.conditions) == 0 {
@@ -190,6 +191,12 @@ func mapSlice[T, R any](items []T, fn func(T) R) []R {
 		out[i] = fn(item)
 	}
 	return out
+}
+
+// sortedSet sorts and compacts a caller-owned slice in place.
+func sortedSet[S ~[]E, E cmp.Ordered](values S) S {
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 // Deterministic field order with one allocation for non-empty maps.

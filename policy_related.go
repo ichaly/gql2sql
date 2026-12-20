@@ -124,7 +124,7 @@ func (my MemberOf) scope(ctx context.Context, e *Engine, m *model, tenant string
 		return memberScope{}, errors.New("invalid membership scope")
 	}
 	keys := []string{c.from, c.to}
-	g, err := e.authorize(ctx, c.pivot, Access{Related: true, Action: "list", Fields: keys, Reads: keys, Filters: keys})
+	g, err := e.authorize(ctx, c.pivot, Access{Related: true, Action: "list", Reads: keys, Filters: keys})
 	if err != nil {
 		return memberScope{}, err
 	}

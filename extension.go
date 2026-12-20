@@ -374,7 +374,7 @@ func (my *Table) Lookup(reads []string, match string, projection func(catalog.Di
 		if len(keys) == 0 || len(keys) > 200 {
 			return nil, errors.New("invalid lookup size")
 		}
-		g, err := my.engine.authorize(ctx, m, Access{Action: "get", Reads: slices.Clone(reads), Filters: slices.Clone(filters), Fields: slices.Concat(reads, filters)})
+		g, err := my.engine.authorize(ctx, m, Access{Action: "get", Reads: slices.Clone(reads), Filters: slices.Clone(filters)})
 		if err != nil {
 			return nil, err
 		}

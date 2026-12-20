@@ -127,7 +127,7 @@ func registerUploads(cfg *engine.Config, d catalog.Dialect) {
 		"offset":     {Type: gql.NewNonNull(gql.Int)}, "chunkSize": {Type: gql.NewNonNull(gql.Int)}, "maxSize": {Type: gql.NewNonNull(gql.Int)},
 	}})
 	statusSQL := "SELECT COALESCE(u.received,0),s.used_bytes,s.limit_bytes FROM app_storage s LEFT JOIN app_uploads u ON u.upload_key=" + b(1) + " AND u.expires>" + b(2) + " WHERE s.tenant_id=" + b(3)
-	cfg.Queries["uploadStatus"] = engine.Action{Resource: "AppAsset", Args: keyArg, Type: status, Description: "按原始字节的小写 SHA-256 查询当前账号的续传位置和大小限制，单位为字节。", Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
+	cfg.Queries["uploadStatus"] = engine.Action{Resource: "AppAssets", Args: keyArg, Type: status, Description: "按原始字节的小写 SHA-256 查询当前账号的续传位置和大小限制，单位为字节。", Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
 		key, err := uploadKey(ctx, a["sha256"].(string))
 		if err != nil {
 			return nil, err
@@ -150,7 +150,7 @@ func registerUploads(cfg *engine.Config, d catalog.Dialect) {
 		}
 		return map[string]any{"usedBytes": float64(used), "limitBytes": float64(limit), "offset": n, "chunkSize": partSize, "maxSize": maxFile}, rows.Err()
 	}}
-	cfg.Actions["cancelUpload"] = engine.Action{Resource: "AppAsset", Args: keyArg, Type: gql.Boolean, Description: "删除当前账号的临时分片。", Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
+	cfg.Actions["cancelUpload"] = engine.Action{Resource: "AppAssets", Args: keyArg, Type: gql.Boolean, Description: "删除当前账号的临时分片。", Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
 		key, err := uploadKey(ctx, a["sha256"].(string))
 		if err != nil {
 			return nil, err
@@ -158,7 +158,7 @@ func registerUploads(cfg *engine.Config, d catalog.Dialect) {
 		_, err = r.ExecContext(ctx, "DELETE FROM app_uploads WHERE upload_key="+b(1), key)
 		return true, err
 	}}
-	cfg.Actions["uploadChunk"] = engine.Action{Resource: "AppAsset", Type: gql.Int, Description: "offset 为 0 时创建上传。按 uploadStatus 指定字节数发送标准 Base64 分片，末片可不足，返回下次偏移。完成后把 sha256 写入 fileData。", Args: gql.FieldConfigArgument{"sha256": arg(gql.String), "size": arg(gql.Int), "offset": arg(gql.Int), "data": arg(gql.String)}, Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
+	cfg.Actions["uploadChunk"] = engine.Action{Resource: "AppAssets", Type: gql.Int, Description: "offset 为 0 时创建上传。按 uploadStatus 指定字节数发送标准 Base64 分片，末片可不足，返回下次偏移。完成后把 sha256 写入 fileData。", Args: gql.FieldConfigArgument{"sha256": arg(gql.String), "size": arg(gql.Int), "offset": arg(gql.Int), "data": arg(gql.String)}, Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
 		key, err := uploadKey(ctx, a["sha256"].(string))
 		if err != nil {
 			return nil, err

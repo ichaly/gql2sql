@@ -294,7 +294,7 @@ func TestUniqueArrayRelation(t *testing.T) {
 		cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if a.PublicName == "labels" {
 				key := []string{"slug"}
-				if !slices.Equal(a.Filters, key) || !slices.Equal(a.Reads, key) || !slices.Equal(a.Fields, key) {
+				if !slices.Equal(a.Filters, key) || !slices.Equal(a.Reads, key) || !slices.Equal(a.Fields(), key) {
 					t.Errorf("unexpected target grant: %+v", a)
 				}
 				return engine.Grant{}, fmt.Errorf("slug denied")

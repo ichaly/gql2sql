@@ -48,7 +48,7 @@ func (my *marketplace) installActions(cfg *engine.Config, d catalog.Dialect) {
 		if op == "install" {
 			args = gql.FieldConfigArgument{"extension": id, "version": id}
 		}
-		cfg.Actions[op+"RegistryExtension"] = engine.Action{Resource: "AppExtension", Type: gql.NewNonNull(gql.Boolean), Args: args, Description: "管理当前租户的市场扩展包和配置。无权限沙箱流程操作会加载并注册。", Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
+		cfg.Actions[op+"RegistryExtension"] = engine.Action{Resource: "AppExtensions", Type: gql.NewNonNull(gql.Boolean), Args: args, Description: "管理当前租户的市场扩展包和配置。无权限沙箱流程操作会加载并注册。", Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 			return true, my.changePackage(ctx, r, d, g.Tenant, op, a)
 		}}
 	}

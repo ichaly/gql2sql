@@ -201,7 +201,7 @@ func TestActionSelector(t *testing.T) {
 				if mode == "scope" {
 					g.Match = map[string]any{"id": 3}
 				}
-			} else if mode == "hiddenTitle" && slices.Contains(a.Fields, "title") {
+			} else if mode == "hiddenTitle" && slices.Contains(a.Fields(), "title") {
 				return g, engine.ErrFieldDenied
 			} else if mode == "relation" && slices.Contains(a.Filters, "label") {
 				return g, errors.New("denied")

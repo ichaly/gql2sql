@@ -109,7 +109,7 @@ func TestAdminOperations(t *testing.T) {
 			for _, id := range []int{1, 2, 3, 4} {
 				check(id)
 			}
-			for _, block = range []string{"Label", "ItemLabel"} {
+			for _, block = range []string{"Labels", "ItemLabels"} {
 				check(1)
 			}
 			block = ""

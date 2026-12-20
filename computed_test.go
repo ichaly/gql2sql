@@ -25,7 +25,7 @@ func TestComputedContract(t *testing.T) {
 	fields := map[string]engine.Computed{}
 	cfg := engine.Config{
 		Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-			if deny, _ := ctx.Value(denied{}).(string); deny != "" && slices.Contains(a.Fields, deny) {
+			if deny, _ := ctx.Value(denied{}).(string); deny != "" && slices.Contains(a.Fields(), deny) {
 				return engine.Grant{}, errors.New("denied")
 			}
 			return policy(ctx, a)

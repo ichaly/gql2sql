@@ -40,7 +40,7 @@ func checkAnnotation(t *testing.T, db *sql.DB, d database, docs map[int]string) 
 	ctx := context.WithValue(t.Context(), actor{}, "A")
 	calls := 0
 	b := d.dialect.Bind
-	approve := engine.Action{Resource: "Annotation", Exclusive: true, ReadKeys: []string{"content"}, Rows: func(ctx context.Context, r engine.Runner, g engine.Grant, args row) ([]any, error) {
+	approve := engine.Action{Resource: "Annotations", Exclusive: true, ReadKeys: []string{"content"}, Rows: func(ctx context.Context, r engine.Runner, g engine.Grant, args row) ([]any, error) {
 		calls++
 		keys := args["keys"].([]any)
 		if len(keys) != 1 {
@@ -136,7 +136,7 @@ func checkInvoice(t *testing.T, db *sql.DB, d database, docs map[int]string) {
 	type actor struct{}
 	ctx := context.WithValue(t.Context(), actor{}, "A")
 	b := d.dialect.Bind
-	pay := engine.Action{Resource: "Invoice", ReadKeys: []string{"status"}, Rows: func(ctx context.Context, r engine.Runner, g engine.Grant, args row) ([]any, error) {
+	pay := engine.Action{Resource: "Invoices", ReadKeys: []string{"status"}, Rows: func(ctx context.Context, r engine.Runner, g engine.Grant, args row) ([]any, error) {
 		keys := args["keys"].([]any)
 		if len(keys) != 1 {
 			return nil, errors.New("one invoice required")
@@ -218,7 +218,7 @@ func checkWriteRoots(t *testing.T, db *sql.DB, d database, docs map[int]string) 
 			t.Fatal(err)
 		}
 		defer db.Exec("DROP TABLE " + table)
-		cfg.Resources = append(cfg.Resources, engine.Resource{Table: table, Fields: []string{"id", "name", "workflow"}, Writable: []string{"name", "workflow"}, Delete: true})
+		cfg.Resources = append(cfg.Resources, engine.Resource{Table: table, Fields: []string{"id", "name", "workflow"}, Writable: []string{"name", "workflow"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}})
 	}
 	api, err := engine.New(t.Context(), db, d.dialect, cfg)
 	if err != nil {
@@ -368,7 +368,7 @@ func TestAgentApproval(t *testing.T) {
 		)
 		for i := range cfg.Resources {
 			r := &cfg.Resources[i]
-			r.Delete = true
+			r.Operations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
 			r.Writable = r.Fields[1:]
 		}
 		api := exampleEngine(t, db, d, cfg)

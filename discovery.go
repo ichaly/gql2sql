@@ -11,7 +11,6 @@ import (
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	gql "github.com/gql-go/graphql"
-	"github.com/jinzhu/inflection"
 )
 
 // Discovery applies exceptions to resources inferred from the live database.
@@ -65,7 +64,7 @@ func resourcesFor(ctx context.Context, db *sql.DB, metadata catalog.ColumnReader
 	}
 	resources := make([]Resource, 0, len(names))
 	for _, table := range names {
-		if hidden[table][""] || catalog.Internal(table) {
+		if hidden[table][""] {
 			continue
 		}
 		r := Resource{Table: table}
@@ -110,7 +109,7 @@ func (my *Resource) checkView(cols []catalog.Column) error {
 	if !view {
 		return nil
 	}
-	if len(my.Fields) == 0 || len(my.Writable) > 0 || my.Delete || len(my.Presets) > 0 || len(my.Derived) > 0 || len(my.TextInputs) > 0 {
+	if len(my.Fields) == 0 || len(my.Writable) > 0 || len(my.Presets) > 0 || len(my.Derived) > 0 || len(my.TextInputs) > 0 {
 		return fmt.Errorf("%s: a view requires explicit fields and is read-only", my.Table)
 	}
 	for _, op := range my.Operations {
@@ -185,7 +184,6 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 			r.Sums = append(r.Sums, c.Name)
 		}
 	}
-	r.Delete = r.Delete || r.View == nil
 	for _, f := range r.Fields {
 		if hidden[f] {
 			return fmt.Errorf("%s.%s is excluded", r.Table, f)
@@ -194,17 +192,7 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 	return nil
 }
 
-func resourceName(table string) string {
-	var name strings.Builder
-	for word := range strings.SplitSeq(inflection.Singular(table), "_") {
-		if word != "" {
-			name.WriteString(strings.ToUpper(word[:1]) + word[1:])
-		}
-	}
-	return name.String()
-}
-
-// CatalogTables lists physical tables and only the views registered by the host.
+// CatalogTables lists non-internal tables and views registered by the host.
 // The engine and configuration console use the same set of eligible sources.
 func (my Config) CatalogTables(ctx context.Context, db *sql.DB, d catalog.Dialect) ([]string, error) {
 	metadata, err := my.Catalog.Reader(db, d)
@@ -223,6 +211,7 @@ func (my Config) catalogTables(ctx context.Context, db *sql.DB, metadata catalog
 	if err != nil {
 		return nil, err
 	}
+	names = slices.DeleteFunc(names, catalog.Internal)
 	rules := my.Resources
 	if my.Discovery != nil {
 		rules = my.Discovery.Overrides

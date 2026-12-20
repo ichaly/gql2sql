@@ -33,14 +33,14 @@ query Next($last: ID!) { products(after: $last, limit: 2) { id } }
 
 - 变量 `{"last":"1"}`
 - 预期结果　只剩 2。传 2 得空页。
-- 执行检查　按主键升序排除起点，拒绝与非零 offset 混用。旧加密格式不要求兼容。
+- 执行检查　按主键升序排除起点，拒绝与非零 offset 混用。
 - 原文与断言　[Example_queryWithBackwardCompatibleCursor](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L2492) · [Example_queryWithCursorPagination1](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1636) · [Example_queryWithCursorPagination2](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1692) · [Example_queryWithCursorShortLastPage](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1803)
 
 [整数边界与原始文本](22-compatibility.md#原始主键与游标文本)核对 after 和 before。十进制字符串保留大整数精度。负数按有符号 64 位、非负数按无符号 64 位检查格式与上限，物理列的实际可用范围仍由数据库类型决定。非整数列不做这项转换。
 
 ## P03 复合排序的续读位置 {#p03}
 
-[关联筛选与续读](22-compatibility.md#关联筛选与续读)核对嵌套布尔条件下目标表和多对多中间表的授权。权限范围变化时在数据 SQL 前拒绝旧游标。仅用于展示的子列表不会改变父级游标范围。[列值列表](04-order.md#按输入列表排序)的列名和有序值同时参与游标校验。旧版仅绑定主键列表值的令牌须从首页重新获取。
+[关联筛选与续读](22-compatibility.md#关联筛选与续读)核对嵌套布尔条件下目标表和多对多中间表的授权。权限范围变化时在数据 SQL 前拒绝旧游标。仅用于展示的子列表不会改变父级游标范围。[列值列表](04-order.md#按输入列表排序)的列名和有序值同时参与游标校验。
 
 三库 · [主场景已接入规格回归](22-compatibility.md#三库规格入口)，边界见下文
 
@@ -60,7 +60,7 @@ GraphJin 的[命名游标约定](https://github.com/dosco/deeporg/blob/555f86664
 
 [TestAggregateExpression](../../aggregate_test.go) 验证按单个 `aggregate(expr: ...)` 排序的分组。游标绑定公式输入及关联读取、统计两层授权。变更响应别名可续读，改常量、改操作数或撤权在执行前拒绝。公式投影只绑定一次参数，多根查询共用一条 SQL。
 
-[TestCursorDateOrder](../../cursor_test.go) 用并列时间戳逐条续页，校验直接读取和多根查询的游标一致。SQLite 和 MySQL 驱动可能改变时间的文本格式，游标取数据库原始排序值，客户端仍接收统一的日期格式。升级前若使用了时间列排序，建议从第一页重新生成游标。
+[TestCursorDateOrder](../../cursor_test.go) 用并列时间戳逐条续页，校验直接读取和多根查询的游标一致。SQLite 和 MySQL 驱动可能改变时间的文本格式，游标取数据库原始排序值，客户端仍接收统一的日期格式。
 
 ### 分区续页
 

@@ -6,7 +6,7 @@
 
 独立组合调用 `gateway.Compose(ctx, cfg)`。由[控制台](console.md)按发布版本选择下游时，宿主在 `console.Open` 前设置 `opts.Registry.Gateway = cfg`。两种场景共用同一个组合器，下游地址、认证和传输均由宿主提供。
 
-原先通过 `gateway.New` 传入 URL 列表的宿主，改用 `gateway.Compose`。把每个地址写入 `gateway.Config.Services` 中一个有唯一名称的 `gateway.Service`，将原传输器传给 `Config.Transport`。纯 HTTPS 服务与本地引擎共用[同一配置](#关系配置)。
+用 `gateway.Compose` 组合服务。在 `gateway.Config.Services` 中为每个 `gateway.Service` 指定唯一名称，按需设置 `Config.Transport`。纯 HTTPS 服务与本地引擎共用[同一配置](#关系配置)。
 
 ## 组合入口的公开范围
 

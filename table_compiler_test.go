@@ -50,10 +50,10 @@ func TestTableCompiler(t *testing.T) {
 			t.Cleanup(func() { exec(t, db, "DROP TABLE products"); exec(t, db, "DROP TABLE countries") })
 			denyPrice, denyJoin := false, false
 			cfg := engine.Config{Refresh: 20 * time.Millisecond, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
-				if denyJoin && a.Resource == "Product" && slices.Contains(a.Fields, "country_id") {
+				if denyJoin && a.Resource == "Products" && slices.Contains(a.Fields(), "country_id") {
 					return engine.Grant{}, errors.New("denied join key")
 				}
-				for _, f := range a.Fields {
+				for _, f := range a.Fields() {
 					if denyPrice && f == "price" {
 						return engine.Grant{}, errors.New("denied")
 					}
@@ -336,7 +336,7 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 		{Table: "offer_prices", View: &engine.View{Key: "offer"}, Fields: []string{"offer", "price"}},
 		{Table: "snapshot", View: &engine.View{Key: "offer"}, Fields: []string{"offer", "price"}},
 	}}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
-		if deny && a.Resource == "Offer" && slices.Contains(a.Filters, "item") {
+		if deny && a.Resource == "Offers" && slices.Contains(a.Filters, "item") {
 			return engine.Grant{}, errors.New("restricted item key")
 		}
 		return engine.Grant{}, nil

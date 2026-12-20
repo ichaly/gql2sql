@@ -41,7 +41,7 @@ func registerImports(cfg *engine.Config, d catalog.Dialect, raw string) error {
 		"mimeType": {Type: gql.NewNonNull(gql.String), Description: "根据文件内容识别的类型。"},
 	}})
 	cfg.Actions["importFile"] = engine.Action{
-		Resource: "AppAsset", Type: gql.NewNonNull(result),
+		Resource: "AppAssets", Type: gql.NewNonNull(result),
 		Description: "从宿主允许的来源取得单个文件，暂存到当前账号。使用返回的 sha256 保存或取消上传。",
 		Args:        gql.FieldConfigArgument{"url": {Type: gql.NewNonNull(gql.String), Description: "完整文件网址，不支持重定向或登录凭证。"}},
 		Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {

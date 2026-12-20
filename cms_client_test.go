@@ -18,9 +18,9 @@ func TestCMSClient(t *testing.T) {
 		exec(t, db, "CREATE TABLE app_posts(id INTEGER PRIMARY KEY,tenant VARCHAR(4) NOT NULL,post_title VARCHAR(32) NOT NULL,workflow_state VARCHAR(16) NOT NULL,private_note VARCHAR(32))")
 		defer exec(t, db, "DROP TABLE app_posts")
 		exec(t, db, "INSERT INTO app_posts VALUES (1,'A','first','draft','note'),(2,'A','second','live',NULL),(3,'B','third','draft','internal'),(4,'A','fourth','draft',NULL)")
-		cfg := engine.Config{StripTablePrefixes: []string{"app_"}, Resources: []engine.Resource{{Table: "app_posts", Tenant: "tenant", Fields: []string{"id", "post_title", "workflow_state", "private_note"}, Writable: []string{"post_title"}, Delete: true}}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+		cfg := engine.Config{StripTablePrefixes: []string{"app_"}, Resources: []engine.Resource{{Table: "app_posts", Tenant: "tenant", Fields: []string{"id", "post_title", "workflow_state", "private_note"}, Writable: []string{"post_title"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}}}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			g, err := policy(ctx, a)
-			if g.Tenant == "B" && (a.Action != "list" && a.Action != "get" || slices.Contains(a.Fields, "private_note")) {
+			if g.Tenant == "B" && (a.Action != "list" && a.Action != "get" || slices.Contains(a.Fields(), "private_note")) {
 				return engine.Grant{}, engine.ErrFieldDenied
 			}
 			if a.Action == "update" || a.Action == "delete" {

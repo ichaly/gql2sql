@@ -265,6 +265,5 @@ func (my *model) inputNames(names []string, rows ...map[string]any) []string {
 			}
 		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	return sortedSet(names)
 }

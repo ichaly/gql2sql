@@ -173,13 +173,28 @@ func (my *Workspace) published(ctx context.Context) (Version, error) {
 	}
 	return my.store.latest(ctx, "publish")
 }
-func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catalog.Snapshot) (*active, error) {
-	baseConfig := my.options.Base
-	baseConfig.Catalog = snapshot
+func decodeDocument(data []byte) (Document, error) {
 	var doc Document
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
+		return doc, err
+	}
+	if doc.Tables != nil {
+		for _, path := range doc.Exclude {
+			if !strings.Contains(path, ".") {
+				return doc, errors.New("exclude only accepts column paths when tables is set")
+			}
+		}
+	}
+	return doc, nil
+}
+
+func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catalog.Snapshot) (*active, error) {
+	baseConfig := my.options.Base
+	baseConfig.Catalog = snapshot
+	doc, err := decodeDocument(data)
+	if err != nil {
 		return nil, err
 	}
 	if doc.Tables != nil {
@@ -190,18 +205,13 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 		// Validate selected names and derive exclusions in catalog order.
 		hidden := make(map[string]bool, len(names))
 		for _, name := range names {
-			if !catalog.Internal(name) {
-				hidden[name] = true
-			}
+			hidden[name] = true
 		}
 		for _, name := range doc.Tables {
 			if _, ok := hidden[name]; !ok {
 				return nil, fmt.Errorf("unknown table %s", name)
 			}
 			hidden[name] = false
-		}
-		for _, name := range doc.Exclude {
-			delete(hidden, name)
 		}
 		for _, name := range names {
 			if hidden[name] && (baseConfig.Resources == nil || my.rules[name] != nil) {
@@ -514,6 +524,9 @@ func (my *Workspace) configure(name, actor string, args map[string]any, p gql.Re
 		return nil, err
 	}
 	if name == "saveEngineConfigDraft" {
+		if _, err := decodeDocument(data); err != nil {
+			return nil, err
+		}
 		settings, err := options(data)
 		if err != nil {
 			return nil, err

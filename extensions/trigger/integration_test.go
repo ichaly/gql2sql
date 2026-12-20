@@ -36,7 +36,7 @@ func policy(ctx context.Context, a engine.Access) (engine.Grant, error) {
 	return engine.Grant{Tenant: tenant}, nil
 }
 func configured() *engine.Config {
-	return &engine.Config{Policy: policy, Resources: []engine.Resource{{Name: "Product", Table: "products", Tenant: "tenant", Fields: []string{"id", "name"}, Writable: []string{"name"}, Delete: true}}}
+	return &engine.Config{Policy: policy, Resources: []engine.Resource{{Name: "Product", Table: "products", Tenant: "tenant", Fields: []string{"id", "name"}, Writable: []string{"name"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}}}}
 }
 func database(t testing.TB, driver, dsn string) *sql.DB {
 	t.Helper()
@@ -317,8 +317,8 @@ func observerFixture(t *testing.T, db *sql.DB, d catalog.Dialect) *engine.Engine
 	exec(t, db, `INSERT INTO saved_docs VALUES(1,'A','live_routes','subscription',true),(2,'A','stale_routes','subscription',true),(3,'A','user_subscription','subscription',false),(4,'A','plain_query','query',false),(5,'B','stale_routes','subscription',true),(6,'A','generated_query','query',true)`)
 	exec(t, db, "INSERT INTO observers VALUES(1,'A',1)")
 	return setup(t, db, d, &engine.Config{Policy: policy, Resources: []engine.Resource{
-		{Table: "saved_docs", Tenant: "owner_ref", Fields: []string{"id", "name", "kind", "managed"}, Delete: true},
-		{Table: "observers", Relations: map[string]string{"doc": "doc_id"}, Tenant: "owner_ref", Fields: []string{"id", "doc_id"}, Delete: true},
+		{Table: "saved_docs", Tenant: "owner_ref", Fields: []string{"id", "name", "kind", "managed"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}},
+		{Table: "observers", Relations: map[string]string{"doc": "doc_id"}, Tenant: "owner_ref", Fields: []string{"id", "doc_id"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}},
 	}})
 }
 

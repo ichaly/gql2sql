@@ -90,12 +90,8 @@ func (my *tableSchema) addChildren() {
 		typ := gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Nested" + strcase.ToPascal(name) + "Row", Fields: target.withChildren(back)})
 		ensureMap(&my.children)[name] = &gql.InputObjectFieldConfig{Type: listOf(typ), Description: "同一事务批量新增子记录，自动绑定父键。每个关联最多 200 条，可逐行省略可选字段。"}
 	}
-	if len(attach) > 0 {
-		parent["attach"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Attachments", Fields: attach}), "配合单条 insert 或按 id 更新，移入已有子记录。不能与 onConflict 同用，自关联要求父记录保持为根节点。")
-	}
-	if len(detach) > 0 {
-		parent["detach"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Detachments", Fields: detach}), "配合按 id 更新，移出当前子记录。与 attach 同用时主键不得重叠。")
-	}
+	my.objectArg(parent, "attach", "Attachments", attach, "配合单条 insert 或按 id 更新，移入已有子记录。不能与 onConflict 同用，自关联要求父记录保持为根节点。")
+	my.objectArg(parent, "detach", "Detachments", detach, "配合按 id 更新，移出当前子记录。与 attach 同用时主键不得重叠。")
 }
 
 func (my *tableSchema) attachment() *gql.InputObject {
@@ -431,7 +427,7 @@ func (my *tableSchema) lockMatches(ctx context.Context, e *Engine, r Runner, s *
 func (my *tableSchema) checkTargets(e *Engine, ctx context.Context, r Runner, g Grant, key string, ids map[string]bool, s statement) error {
 	s.dialect = e.dialect
 	s.restrict(g.Match)
-	matchIDs(&s, key, sortedKeys(ids))
+	s.matchIDs(key, sortedKeys(ids))
 	found, err := e.queryKeys(ctx, r, my.model.lockQuery(&s, e.dialect.Quote(key), 0), s.args, nil)
 	if err != nil {
 		return err
@@ -503,7 +499,7 @@ func (my *Engine) targetGrant(ctx context.Context, m *model, column, tenant stri
 	if used != nil {
 		filters = sortedKeys(used)
 	}
-	g, err := my.authorize(ctx, m, Access{Action: "list", Fields: filters, Reads: key, Filters: filters})
+	g, err := my.authorize(ctx, m, Access{Action: "list", Reads: key, Filters: filters})
 	if err == nil && tenant != "" && m.Tenant != "" && g.Tenant != tenant {
 		return Grant{}, errors.New("relation target unavailable")
 	}

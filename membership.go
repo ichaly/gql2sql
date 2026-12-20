@@ -204,7 +204,7 @@ func (my *Engine) replaceMembers(ctx context.Context, src *model, field string, 
 func (my *Engine) lockMembers(ctx context.Context, db Runner, m *model, scope map[string]any, ids []string, kind string) error {
 	s := statement{dialect: my.dialect}
 	s.restrict(scope)
-	matchIDs(&s, m.key, ids)
+	s.matchIDs(m.key, ids)
 	col := my.dialect.Quote(m.key)
 	query := m.lockQuery(&s, col, 0)
 	raw, err := my.queryKeys(ctx, db, query, s.args, nil)
@@ -223,7 +223,7 @@ func (my *Engine) lockMembers(ctx context.Context, db Runner, m *model, scope ma
 func (my *Engine) readMembers(ctx context.Context, db Runner, c collection, scope map[string]any, ids []string, sets map[string]*memberSet) error {
 	s := statement{dialect: my.dialect}
 	s.restrict(scope)
-	matchIDs(&s, c.from, ids)
+	s.matchIDs(c.from, ids)
 	q := my.dialect.Quote
 	pair := q(c.from) + "," + q(c.to)
 	query := "SELECT " + pair + " FROM " + catalog.TableSQL(my.dialect, c.pivot.Table) + s.where() + " ORDER BY " + pair + " LIMIT " + s.bind(200*len(ids)+1) + my.dialect.(lockingDialect).LockRows()
@@ -248,7 +248,7 @@ func (my *Engine) membershipScope(ctx context.Context, c collection) (map[string
 	fields := []string{c.from, c.to}
 	var scope map[string]any
 	for _, op := range []string{"list", "create", "delete"} {
-		a := Access{Action: op, Fields: fields}
+		a := Access{Action: op}
 		switch op {
 		case "list":
 			a.Reads = fields
@@ -277,7 +277,7 @@ func (my *Engine) membershipScope(ctx context.Context, c collection) (map[string
 }
 
 func (my *Engine) membershipGrants(ctx context.Context, src *model, field string, c collection) (Grant, Grant, map[string]any, error) {
-	parent, err := my.authorize(ctx, src, Access{Action: c.set, Custom: true, Fields: []string{src.key, field}, Filters: []string{src.key}, Inputs: []string{field}})
+	parent, err := my.authorize(ctx, src, Access{Action: c.set, Custom: true, Filters: []string{src.key}, Inputs: []string{field}})
 	if err != nil {
 		return Grant{}, Grant{}, nil, err
 	}

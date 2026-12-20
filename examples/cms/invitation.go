@@ -14,7 +14,7 @@ import (
 )
 
 func (my security) invitation(d catalog.Dialect) engine.Action {
-	return engine.Action{Resource: "AppAccount", Type: gql.NewNonNull(gql.Boolean),
+	return engine.Action{Resource: "AppAccounts", Type: gql.NewNonNull(gql.Boolean),
 		Args: gql.FieldConfigArgument{
 			"email":     {Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Description: "1 至 100 个邮箱。已激活和已停用的账号会跳过。"},
 			"role":      {Type: gql.NewNonNull(gql.String)},

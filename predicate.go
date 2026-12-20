@@ -123,7 +123,7 @@ func (my tableRelation) filterKeys(name string, parent, target map[string]bool) 
 
 func (my *tableCompiler) filterGrant(ctx context.Context, rel tableRelation, used map[string]bool, where map[string]any, grants *cursorGrants) (Grant, error) {
 	filters := sortedKeys(used)
-	g, err := my.engine.authorize(ctx, rel.target.model, Access{Action: "list", Fields: filters, Filters: filters})
+	g, err := my.engine.authorize(ctx, rel.target.model, Access{Action: "list", Filters: filters})
 	if err == nil && rel.walk == nil {
 		err = rel.checkPartition(g, where)
 	}
@@ -493,7 +493,7 @@ func (my *tableCompiler) columnPredicate(t *tableSchema, alias, field string, in
 			case len(items) == 0:
 				return "1=0", nil
 			}
-			return column + " " + op + " " + bindList(&my.statement, items), nil
+			return column + " " + op + " " + my.bindList(items), nil
 		}
 		if op == "LIKE" {
 			return my.textMatch(column, key, value.(string)), nil

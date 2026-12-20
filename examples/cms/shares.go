@@ -35,9 +35,9 @@ CREATE INDEX share_access ON app_share_sessions(share_id,expires);
 `
 
 var shareTargets = map[string]struct{ table, column, resource, zh, en string }{
-	"articles": {"app_articles", "article_id", "AppArticle", "文章", "Article"},
-	"products": {"app_products", "product_id", "AppProduct", "商品", "Product"},
-	"assets":   {"app_assets", "asset_id", "AppAsset", "文件", "File"},
+	"articles": {"app_articles", "article_id", "AppArticles", "文章", "Article"},
+	"products": {"app_products", "product_id", "AppProducts", "商品", "Product"},
+	"assets":   {"app_assets", "asset_id", "AppAssets", "文件", "File"},
 }
 
 func registerShares(cfg *engine.Config, collections map[string]cmsmeta.Collection, d catalog.Dialect) {
@@ -52,7 +52,7 @@ func registerShares(cfg *engine.Config, collections map[string]cmsmeta.Collectio
 	id := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)}
 	text := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)}
 	number := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.Int)}
-	cfg.Actions["saveShare"] = engine.Action{Resource: "AppShare", Type: gql.ID, Args: gql.FieldConfigArgument{
+	cfg.Actions["saveShare"] = engine.Action{Resource: "AppShares", Type: gql.ID, Args: gql.FieldConfigArgument{
 		"id": {Type: gql.ID}, "collection": text, "item": id, "name": text, "password": {Type: gql.String}, "starts": number, "ends": number, "limit": number,
 	}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 		collection := a["collection"].(string)
@@ -121,7 +121,7 @@ func registerShares(cfg *engine.Config, collections map[string]cmsmeta.Collectio
 	}}
 	info := gql.NewObject(gql.ObjectConfig{Name: "ShareInfo", Fields: gql.Fields{"name": {Type: gql.NewNonNull(gql.String)}, "protected": {Type: gql.NewNonNull(gql.Boolean)}}})
 	valid := " WHERE id=" + b(1) + " AND starts<=" + b(2) + " AND (ends=0 OR ends>" + b(3) + ") AND (use_limit=0 OR uses<use_limit) AND " + ownerActive
-	cfg.Queries["shareInfo"] = engine.Action{Resource: "AppShare", Type: info, Args: gql.FieldConfigArgument{"id": id}, Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
+	cfg.Queries["shareInfo"] = engine.Action{Resource: "AppShares", Type: info, Args: gql.FieldConfigArgument{"id": id}, Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
 		now := time.Now().Unix()
 		rows, err := r.QueryContext(ctx, "SELECT name,(password_hash IS NOT NULL) FROM app_shares"+valid, a["id"], now, now)
 		if err != nil {
@@ -139,7 +139,7 @@ func registerShares(cfg *engine.Config, collections map[string]cmsmeta.Collectio
 		return map[string]any{"name": name, "protected": locked}, nil
 	}}
 	attempts := rate.NewLimiter(5, 20)
-	cfg.Actions["accessShare"] = engine.Action{Resource: "AppShare", Type: gql.String, Args: gql.FieldConfigArgument{"id": id, "password": {Type: gql.String}}, Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
+	cfg.Actions["accessShare"] = engine.Action{Resource: "AppShares", Type: gql.String, Args: gql.FieldConfigArgument{"id": id, "password": {Type: gql.String}}, Run: func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
 		if !attempts.Allow() {
 			return nil, unavailable
 		}

@@ -71,7 +71,7 @@ func TestFunctionResult(t *testing.T) {
 			case "absent":
 				g.Match = map[string]any{"amount": 20}
 			case "deny":
-				if slices.Contains(a.Fields, "total") || slices.Contains(a.Fields, "payload.net_total") {
+				if slices.Contains(a.Fields(), "total") || slices.Contains(a.Fields(), "payload.net_total") {
 					return engine.Grant{}, errors.New("denied")
 				}
 			}

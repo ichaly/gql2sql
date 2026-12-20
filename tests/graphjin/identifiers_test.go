@@ -36,8 +36,8 @@ func TestCompilerIdentifiers(t *testing.T) {
 		exec("INSERT INTO " + crm + " VALUES (7,'customer')")
 		exec("INSERT INTO da VALUES (1,'record',7)")
 		cfg := engine.Config{NumericScalars: true, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Resources: []engine.Resource{
-			{Table: "da", Fields: []string{"id", "name", "crm_id"}, Writable: []string{"name"}, Delete: true, Relations: map[string]string{"crm": "crm_id"}},
-			{Table: "CRM", PublicName: "customer", Fields: []string{"Id", "Name"}, Writable: []string{"Name"}, Delete: true},
+			{Table: "da", Fields: []string{"id", "name", "crm_id"}, Writable: []string{"name"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}, Relations: map[string]string{"crm": "crm_id"}},
+			{Table: "CRM", PublicName: "customer", Fields: []string{"Id", "Name"}, Writable: []string{"Name"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}},
 		}}
 		if d.name == "postgres" {
 			exec(`CREATE SCHEMA "Archive"`)
@@ -49,7 +49,7 @@ func TestCompilerIdentifiers(t *testing.T) {
 				t.Fatal(err)
 			}
 			d.dialect = dialect
-			cfg.Resources = append(cfg.Resources, engine.Resource{Table: "DA", PublicName: "archivedDa", Fields: []string{"ID"}})
+			cfg.Resources = append(cfg.Resources, engine.Resource{Table: "DA", Name: "ArchiveDa", PublicName: "archivedDa", Fields: []string{"ID"}})
 		}
 		api, err := engine.New(ctx, db, d.dialect, cfg)
 		if err != nil {

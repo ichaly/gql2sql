@@ -1,10 +1,16 @@
 # gql2sql 开发计划
 
-**[v1.0 六项验收已通过](v1.md#release)。** 下文保留阶段计划与证据。 P0 已记录确认的设计决策，P1 已整理 20 类、72 个目标 Case，并关联固定基线中全部 202 个 SQL 测试。已合并表操作入口，首批规格接入三库测试，[独立 CMS](../cms.md) 已有可运行示例。当前可执行 API 见[使用文档](../operations.md)，目标 API 见[命名与类型](01-naming.md)。
+本文按能力索引 20 类用例、固定上游对照和验收证据。当前接口以[使用文档](../operations.md)、[命名与类型](01-naming.md)和实际自省为准。基准数据见[验收记录](v1.md#release)。
 
 ## 当前目标与验收
 
 **2026-12-20 暂缓正式定版。** 保留已有验收记录。下一步通过新 CMS 的实际业务场景复核引擎能力，再决定发布范围。通用能力留在核心或可选扩展，业务规则留在宿主。
+
+[权限和资源契约](19-permission.md#字段用途与操作范围)统一使用 `Resource.Operations`、保留单复数的权限标识和按需计算的 `Access.Fields()`。已完成[Go 1.27 泛型与分配复核](core-review.md#generic-access)，覆盖引擎和六个扩展。标准客户端和三库回归见[本轮验证](core-review.md#generic-checks)。
+
+[业务目录与配置](20-introspection.md#business-catalog)以 1.0 契约为准。内部表统一使用 `__gql2sql_` 前缀。控制台只导入完整的配置文档，指定表清单时只能按字段排除。CMS 在空库初始化，重启时批量检查表结构。
+
+2026-12-20，三库回归、竞态、静态检查、构建和标准客户端通过。控制台浏览器验证导入失败不覆盖编辑内容。CMS 的租户、语言、字段映射、多实例投递和文件上传专项三库各 6 项通过。GraphJin 项目契约首轮 PostgreSQL 的 `Example_queryWithFragments3` 显式对照进程超时。保持原超时和断言，单例 3/3，完整重跑 PostgreSQL 对照 202/202。合并本轮 MySQL 和 SQLite 各 162/162，严格验收 526/526，`project.tsv` 与基线一致。
 
 [多实例与模块组合](../modules.md)以两个 SQLite 库演示按模块配置实例、直连和网关关联。[自省与隔离验证](20-introspection.md#module-composition)覆盖三个入口、文档查询及并发身份。该示例独立构建，不计入历史 GraphJin 和 CMS 用例数。
 
@@ -60,13 +66,13 @@
 
 2026-12-19，[核心库重构与精简](22-compatibility.md#core-refactor)。构建、标准操作能力、查询选集与排序、写入授权和变更 SQL 已收敛。非扩展生产代码 16,792 → 16,777 行，距 10,000 行还有 6,777 行。GraphJin 项目契约 526/526，新增 0、回退 0。三库完整回归通过，CMS 浏览器 627/627。SQLite 新旧分页对照每版 240 次，结果顺序、SQL 和绑定参数一致。下批评估排序、投影与游标共享编译结果的收益，保留权限、事务和方言边界。
 
-2026-12-19，完成 [SQL 结果缓存接入](24-revisions.md#接入与职责)。[引擎](../cache.md)默认直读，支持有界本地缓存、宿主存储及独立的 [gocache 适配器](../../extensions/cache/cache.go)。[控制台](../console.md#查询结果缓存)通过宿主登记名选择存储与版本源，控制根表范围与保留时间。[OpenAPI](../extensions.md#远端结果缓存)移除响应缓存，授权时返回游标可见范围。旧版管理配置字段 `cache` 迁为 `revisionSource`。[本轮基准](24-revisions.md#接入后复测)发现并修复连续未命中的额外调度开销。GraphJin 项目契约 526/526，新增 0、回退 0。三库 Redis 与触发器组合 24/24，CMS 浏览器专项 12/12。优化后重新验证三库缓存隔离、版本失效、混合来源和并发取消，详见[分阶段回归](24-revisions.md#功能回归记录)。
+2026-12-19，完成 [SQL 结果缓存接入](24-revisions.md#接入与职责)。[引擎](../cache.md)默认直读，支持有界本地缓存、宿主存储及独立的 [gocache 适配器](../../extensions/cache/cache.go)。[控制台](../console.md#查询结果缓存)通过宿主登记名选择存储与版本源，控制根表范围与保留时间。[OpenAPI](../extensions.md#远端结果缓存)移除响应缓存，授权时返回游标可见范围。[本轮基准](24-revisions.md#接入后复测)发现并修复连续未命中的额外调度开销。GraphJin 项目契约 526/526，新增 0、回退 0。三库 Redis 与触发器组合 24/24，CMS 浏览器专项 12/12。优化后重新验证三库缓存隔离、版本失效、混合来源和并发取消，详见[分阶段回归](24-revisions.md#功能回归记录)。
 
 2026-12-19，CMS 前端迁至 `examples/cms/ui/`。标准 GraphQL 客户端及测试脚本位于 `tests/client/`，浏览器矩阵位于 `tests/cms/`，GraphJin 独立模块在 `tests/graphjin/`。浏览器和客户端共用测试目录的锁文件。生产依赖与运行步骤见[测试说明](../../tests/README.md)。迁移前后 526 条项目契约结果逐条一致，CMS 三库浏览器专项 27/27。详见[目录迁移验证](../verification.md#test-layout)。
 
 2026-12-19，[触发器扩展](../change.md)独立维护版本。`__gql2sql_revisions` 与 `__gql2sql_config` 共用内部前缀。宿主显式调用 `trigger.Migrate`，`trigger.Open` 只核验和读版本。[查询缓存](../cache.md)默认关闭。主键点查直读。多表一次取齐所有版本，没有配置版本源时允许普通数据显式设置 `CacheTTL`，版本源出错直接查库。
 
-GraphJin 三库项目契约 526/526，新增 0、回退 0。三库触发器迁移、关联失效和控制台目录验证通过。CMS 语言与翻译三库浏览器专项 9/9。旧版每表独立时钟切换前须按迁移说明核对写入来源。[SQLite 批写实测](24-revisions.md#measurements)超出 5% 目标，已确认接受本次写入开销，保留性能待办。
+GraphJin 三库项目契约 526/526，新增 0、回退 0。三库触发器迁移、关联失效和控制台目录验证通过。CMS 语言与翻译三库浏览器专项 9/9。[SQLite 批写实测](24-revisions.md#measurements)超出 5% 目标，已确认接受本次写入开销，保留性能待办。
 
 2026-12-18，[控制台与网关精简](22-compatibility.md#console-gateway-slim)。两个扩展的 Go 生产代码合计从 3,120 行降至 3,088 行。控制台合并目录查询和宿主约束处理。网关统一用 `gateway.Compose` 接入，原 URL 列表调用者见[接入说明](../gateway.md)。核心、方言和 CMS 未改动。
 
@@ -92,13 +98,13 @@ GraphJin 三库项目契约 526/526，新增 0、回退 0。三库触发器迁�
 
 2026-12-18，验收提交 `980a72c`。GraphJin SQL 项目契约 526/526，已发布指南标准校验 162/162 段，三库双存储浏览器 1284/1284。详见[最终验收报告](v1.md#release)。v1.0 到此结束，以下为历史交接记录。
 
-已复核[文档与关系](v1-graphjin.md#compiler-documents)、[条件与分页](v1-graphjin.md#compiler-predicates)、[外键与数据源权限](v1-graphjin.md#compiler-sources)、[缓存与登记文档](v1-graphjin.md#compiler-cache)、[写入与事务](v1-graphjin.md#compiler-writes)、[分析与空间](v1-graphjin.md#compiler-analysis)、[投影与发布](v1-graphjin.md#compiler-projection)、[宿主和订阅](v1-graphjin.md#compiler-host)，共 702/702 个 compiler 来源位置，含动态调用与排除项。[集成来源](v1-graphjin.md#integration-sources)已关联 276 个位置与声明，[经营分析示例](v1-graphjin.md#dashboard-examples)复核 24 个位置。[制造业查询](v1-graphjin.md#manufacturing)复核其余 9 份示例。[外围数据库和服务](v1-graphjin.md#surface-core-tests)复核 167 个位置，修复 OpenAPI 文本声明和响应校验。[服务控制面](v1-graphjin.md#surface-control)核对 92 个位置，修复同前缀业务类型遗漏。[其他服务与工具](v1-graphjin.md#surface-tools)复核余下 58 个位置，other-surface 已分类 317/317。[查询依据与错误恢复](v1-graphjin.md#suite-grounding)新增 50 个位置，[代理操作与写入结果](v1-graphjin.md#suite-episodes)复核 210 个位置，另合并已查的 9 个同一行多列位置，[审批与动作分类](v1-graphjin.md#suite-approval)核对 28 个位置并修复网关待审突变的跨服务分派。[排序与聚合](v1-graphjin.md#suite-ranked)直接核对 53 个来源位置，[评估与宿主边界](v1-graphjin.md#suite-eval-host)核对另 81 个位置。[演示负载和服务端登记文档](v1-graphjin.md#suite-service-docs)核对 65 个位置。[服务端权限和配置发布](v1-graphjin.md#suite-service-roles)核对 78 个位置。[跨服务关系、写入和订阅](v1-graphjin.md#suite-service-stream)核对 114 个位置。[任务、会话和评估工具](v1-graphjin.md#suite-service-journal)核对 80 个位置。other-suite 已分类 801/801。[工作流目录](v1-graphjin.md#workflow-catalog)的两个原脚本已通过三库验证。[三库标准客户端](v1.md#client)已覆盖两张关联表启用的全部字段、参数和枚举值。[组合网关与可选子图](v1.md#client-gateway)已核对三个订单后端，修复额外公开的组合字段与指令、共享变量竞态。[OpenAPI 扩展](v1.md#client-openapi)已修正响应可空性并通过三库客户端验证。[文件扩展](v1.md#client-files)已核对三库自省、游标和租户授权。[集合投影](v1.md#cms-projection)已减少未选择字段的权限检查和分配。[CMS 元数据与记录权限](v1.md#client-cms)已修复只读实例状态名丢失并通过三库客户端验证。[七模块依赖和独立构建](v1.md#module-audit)已复核。[健康检查与运行事件](v1.md#client-services)、[配置工作区](v1.md#client-management)已通过三库客户端验证。旧关系 HTTP 接口已移除。[迁移扩展与枚举](v1.md#client-migrate)已通过三库客户端验证。[编号规格原文](v1.md#client-spec)按库去重 211/211。[六类基准及波动复测](v1-performance.md#schema-recheck)保留 350 条样本。[公开指南](v1.md#guide-client)校验 162/162 段。[操作、事务和多对多](v1.md#guide-writes)已按配置执行 54/54 段。[网关和扩展](v1.md#guide-services)新增 19 段原文执行，三库专项 31/31。严格对照、浏览器矩阵和干净目录示例已复核。
+已复核[文档与关系](v1-graphjin.md#compiler-documents)、[条件与分页](v1-graphjin.md#compiler-predicates)、[外键与数据源权限](v1-graphjin.md#compiler-sources)、[缓存与登记文档](v1-graphjin.md#compiler-cache)、[写入与事务](v1-graphjin.md#compiler-writes)、[分析与空间](v1-graphjin.md#compiler-analysis)、[投影与发布](v1-graphjin.md#compiler-projection)、[宿主和订阅](v1-graphjin.md#compiler-host)，共 702/702 个 compiler 来源位置，含动态调用与排除项。[集成来源](v1-graphjin.md#integration-sources)已关联 276 个位置与声明，[经营分析示例](v1-graphjin.md#dashboard-examples)复核 24 个位置。[制造业查询](v1-graphjin.md#manufacturing)复核其余 9 份示例。[外围数据库和服务](v1-graphjin.md#surface-core-tests)复核 167 个位置，修复 OpenAPI 文本声明和响应校验。[服务控制面](v1-graphjin.md#surface-control)核对 92 个位置，修复同前缀业务类型遗漏。[其他服务与工具](v1-graphjin.md#surface-tools)复核余下 58 个位置，other-surface 已分类 317/317。[查询依据与错误恢复](v1-graphjin.md#suite-grounding)新增 50 个位置，[代理操作与写入结果](v1-graphjin.md#suite-episodes)复核 210 个位置，另合并已查的 9 个同一行多列位置，[审批与动作分类](v1-graphjin.md#suite-approval)核对 28 个位置并修复网关待审突变的跨服务分派。[排序与聚合](v1-graphjin.md#suite-ranked)直接核对 53 个来源位置，[评估与宿主边界](v1-graphjin.md#suite-eval-host)核对另 81 个位置。[演示负载和服务端登记文档](v1-graphjin.md#suite-service-docs)核对 65 个位置。[服务端权限和配置发布](v1-graphjin.md#suite-service-roles)核对 78 个位置。[跨服务关系、写入和订阅](v1-graphjin.md#suite-service-stream)核对 114 个位置。[任务、会话和评估工具](v1-graphjin.md#suite-service-journal)核对 80 个位置。other-suite 已分类 801/801。[工作流目录](v1-graphjin.md#workflow-catalog)的两个原脚本已通过三库验证。[三库标准客户端](v1.md#client)已覆盖两张关联表启用的全部字段、参数和枚举值。[组合网关与可选子图](v1.md#client-gateway)已核对三个订单后端，修复额外公开的组合字段与指令、共享变量竞态。[OpenAPI 扩展](v1.md#client-openapi)已修正响应可空性并通过三库客户端验证。[文件扩展](v1.md#client-files)已核对三库自省、游标和租户授权。[集合投影](v1.md#cms-projection)已减少未选择字段的权限检查和分配。[CMS 元数据与记录权限](v1.md#client-cms)已修复只读实例状态名丢失并通过三库客户端验证。[七模块依赖和独立构建](v1.md#module-audit)已复核。[健康检查与运行事件](v1.md#client-services)、[配置工作区](v1.md#client-management)已通过三库客户端验证。[迁移扩展与枚举](v1.md#client-migrate)已通过三库客户端验证。[编号规格原文](v1.md#client-spec)按库去重 211/211。[六类基准及波动复测](v1-performance.md#schema-recheck)保留 350 条样本。[公开指南](v1.md#guide-client)校验 162/162 段。[操作、事务和多对多](v1.md#guide-writes)已按配置执行 54/54 段。[网关和扩展](v1.md#guide-services)新增 19 段原文执行，三库专项 31/31。严格对照、浏览器矩阵和干净目录示例已复核。
 
 引擎基准复核版本 1418cdc。严格项目 SQL 526/526，新增 0、回退 0。通过自省生成两个租户共 894 个根选择，修复多根和嵌套表达式升序排序。三层写入冲突、取消与通知、共享订阅计划已跑三库专项。[性能报告](v1-performance.md)给出 17 个子场景与 60000 次订阅资源诊断，嵌套分页每页少 210 次分配。CMS 分阶段全量与后续修复的首次失败、复测、代码范围分别见[验收记录](v1.md#分阶段证据)。
 
 已按固定来源登记 [57 个独立声明](v1-graphjin.md)，补三库文档登记、嵌套数据、网关、迁移来源和 PostgreSQL 跨模式目录专项。工作流源码和目录修订仍有差异。[15 条需复核记录](v1-graphjin.md#需要复核的-15-条来源记录)已补三库验证。来源现按文件、行和列定位。已关联[控制面 15 组和注释服务 1 组动态调用](v1-graphjin.md#control-pairs)，修复业务列与管理根同名时遗漏字段坐标的问题。按固定来源继续核对 other-suite 的断言或排除理由。将公开类型与客户端校验、实际授权及示例逐项关联。尚未完成全项目的扩展卸载审查和公开 API 文档全量复核。不得将 SQL 满分、示例子集或编译通过视为 v1.0 正式验收。
 
-前批[媒体容量与中断恢复](23-directus.md#媒体容量与中断恢复)以 50 MiB 原件验证三库内联与 S3 存储，上传、下载、替换、断点与取消专项共 18/18。三种旧库升级实验 3/3。三库双存储浏览器按名称核齐 214 × 6，共 1,284/1,284。分段优化后受影响的 9 项另验通过，不重复计数。[SQLite 内联读取](22-compatibility.md#内联文件分段读取)实测 67 段的 SQL 总耗时下降约 32%。媒体表和 UI 属于示例，未向引擎增加文件业务接口。[聚合列与远程关联路径](22-compatibility.md#聚合列与远程关联路径)增加代理套件 26 个来源位置的证据，三库竞态 6/6。严格项目集成 526/526，新增 0、回退 0。编译器与 Directus 完整操作新增均为 0。
+前批[媒体容量与中断恢复](23-directus.md#媒体容量与中断恢复)以 50 MiB 原件验证三库内联与 S3 存储，上传、下载、替换、断点与取消专项共 18/18。三库双存储浏览器按名称核齐 214 × 6，共 1,284/1,284。分段优化后受影响的 9 项另验通过，不重复计数。[SQLite 内联读取](22-compatibility.md#内联文件分段读取)实测 67 段的 SQL 总耗时下降约 32%。媒体表和 UI 属于示例，未向引擎增加文件业务接口。[聚合列与远程关联路径](22-compatibility.md#聚合列与远程关联路径)增加代理套件 26 个来源位置的证据，三库竞态 6/6。严格项目集成 526/526，新增 0、回退 0。编译器与 Directus 完整操作新增均为 0。
 
 前批[写入字段提示和订阅登记](22-compatibility.md#写入字段提示和订阅登记)按实际输入类型提供公开候选。代理对照 40 个来源位置，三库专项 6/6。严格对照 526/526，新增 0、回退 0，编译器和 Directus 完整操作新增均为 0。[模型附件发送前复核](23-directus.md#模型附件发送前复核)三库专项 6/6。最终摘要实现用[库存纠错](21-cms.md#库存字段纠错)、多附件、分片、8 MiB 替换与原件取消五项在三库双存储验证 30/30。上批完整矩阵不重复计入本批。
 
@@ -110,12 +116,11 @@ GraphJin 三库项目契约 526/526，新增 0、回退 0。三库触发器迁�
 
 前批[主键续页](22-compatibility.md#原始主键与游标文本)修复非数字位置在三库行为不一致的问题，编译器新增 5 个来源位置的证据。[代理统计](22-compatibility.md#代理查询的统计证据)另验 25 个查询位置，包含存量计数、别名和隐藏关联。审批期间库存改变后[模型收到最新值](https://gitee.com/ichaly/gql2sql/blob/81d7c707d92d380e7f4f343e174fd6261c18c21a/docs/spec/21-cms.md#工具审批)，不计自然语言回答质量。GraphJin SQL 项目契约 526/526，回退 0。[批量核对键和版本](22-compatibility.md#批量核对键和版本)供[多份模型附件](23-directus.md#多份模型附件)使用。浏览器三库双存储合并 1,266/1,266，新增 12，Directus 完整操作新增 0。
 
-
-前批[审批通知](22-compatibility.md#审批通知与决定)通用任务回滚和示例收件箱三库各新增 3/3。旧库升级实验 3/3。三库双存储浏览器专项 126/126。GraphJin 项目 SQL 集成 526/526，回退 0。编译器来源与 Directus 完整操作新增均为 0。
+前批[审批通知](22-compatibility.md#审批通知与决定)通用任务回滚和示例收件箱三库各新增 3/3。三库双存储浏览器专项 126/126。GraphJin 项目 SQL 集成 526/526，回退 0。编译器来源与 Directus 完整操作新增均为 0。
 
 前批[通知重试与归属](22-compatibility.md#通知重试与归属)通用回执和双订阅三库各新增 3/3。[发送响应丢失和重放](23-directus.md#通知提交重试)与相关流程浏览器 78/78，回退 0。项目 SQL 集成 526/526，编译器来源和 Directus 完整操作新增均为 0。
 
-前批[生成失联恢复](22-compatibility.md#生成失联恢复)三库新增 3/3，相关七项合计 21/21，四进程恢复实验 3/3。[预生成续跑 SQL](22-compatibility.md#续跑-sql-预生成)降低单次分配，复用 Threads 时生效。[通知邮件编号](23-directus.md#通知邮件编号)三库双存储浏览器 66/66，其中新增 6，回退 0，旧表升级另验 3/3。GraphJin 项目 SQL 集成首轮 526/526，回退 0。编译器来源和 Directus 完整操作新增均为 0。
+前批[生成失联恢复](22-compatibility.md#生成失联恢复)三库新增 3/3，相关七项合计 21/21，四进程恢复实验 3/3。[预生成续跑 SQL](22-compatibility.md#续跑-sql-预生成)降低单次分配，复用 Threads 时生效。[通知邮件编号](23-directus.md#通知邮件编号)三库双存储浏览器 66/66，其中新增 6，回退 0。GraphJin 项目 SQL 集成首轮 526/526，回退 0。编译器来源和 Directus 完整操作新增均为 0。
 
 上批[委派工作流的写入审批](22-compatibility.md#委派工作流的写入审批)在公共执行路径按选中的操作限制委派写入。通用三库竞态新增 3/3，同批事务范围回归 3/3。示例后台生成任务统一带入限制，三库竞态 15/15，三库双存储浏览器专项 30/30。另核对代理层八个位置，编译器来源和 Directus 完整操作新增均为 0。SQL 集成首轮 525/526，复合主键筛选复测三次通过，合并 526/526。SQLite 单聚合保留上游跳过记录，项目独立验证。外部投递与模型失联见本批记录。
 

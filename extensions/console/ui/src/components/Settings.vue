@@ -5,7 +5,7 @@ import SelectionTags from './SelectionTags.vue'
 import RemoveAction from './RemoveAction.vue'
 import type { tableScope } from '../tableScope'
 import DocumentSignatures from './DocumentSignatures.vue'
-import type { Config, Bindings, Resource, State } from '../api'
+import { preview, type Config, type Bindings, type State } from '../api'
 const props = defineProps<{
   doc: Config
   hostReadOnly: boolean
@@ -68,21 +68,7 @@ async function importFile(f: File | null | undefined) {
     const value = JSON.parse(await f.text())
     if (!value || typeof value !== 'object' || Array.isArray(value))
       throw new Error('配置应为 JSON 对象')
-    if (value.joins) {
-      const rows: Resource[] = value.resources ?? []
-      for (const [table, joins] of Object.entries(value.joins)) {
-        let row = rows.find((x) => x.table === table)
-        if (!row) {
-          row = { table }
-          rows.push(row)
-        }
-        row.joins = Object.entries(joins as Record<string, { column: string; table: string }>).map(
-          ([name, j]) => ({ name, ...j }),
-        )
-      }
-      value.resources = rows
-      delete value.joins
-    }
+    await preview(value)
     emit('replace', value)
     importError.value = ''
   } catch (e) {

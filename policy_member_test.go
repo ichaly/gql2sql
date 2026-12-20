@@ -40,9 +40,9 @@ func TestMemberOf(t *testing.T) {
 			id := ctx.Value(identity{}).(string)
 			g := engine.Grant{Tenant: "A"}
 			switch a.Resource {
-			case "Ticket":
+			case "Tickets":
 				g.Inherit = true
-			case "TeamPerson":
+			case "TeamPeople":
 				if id == "denied" {
 					return engine.Grant{}, engine.ErrFieldDenied
 				}
@@ -50,7 +50,7 @@ func TestMemberOf(t *testing.T) {
 					g.Tenant = "B"
 				}
 				g.Match = map[string]any{"active": 1}
-			case "Team":
+			case "Teams":
 				member := engine.MemberOf{Field: "people", ID: id}
 				if id == "bad" {
 					member.Field = "missing"

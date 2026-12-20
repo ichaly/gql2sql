@@ -54,7 +54,7 @@ query {
 
 示例的分母包括所有可见采购数量。若部分商品不可见或价格为空，这些行只参与分母。单值关联使用左连接，关联目标同时受读取和统计策略限制。多个操作数引用同一关联时共用连接。禁止通过列表关联展开行数。
 
-每次 `related` 后选择一个关联，再用 `column` 取值或继续选择关联。原先的 `related: {product: price}` 统一改为 `related: {product: {column: price}}`。最多经过三层，公共路径只连接一次。以下示例要求客户与用户都公开数值度量。仅有主键和外键时，自动发现不会把主键列为度量。请在 `Discovery.Overrides` 中为 `customers` 和 `users` 分别配置 `Sums: []string{"id"}`。
+每次 `related` 后选择一个关联，再用 `column` 取值或继续选择关联。例如，读取商品价格用 `related: {product: {column: price}}`。最多经过三层，公共路径只连接一次。以下示例要求客户与用户都公开数值度量。仅有主键和外键时，自动发现不会把主键列为度量。请在 `Discovery.Overrides` 中为 `customers` 和 `users` 分别配置 `Sums: []string{"id"}`。
 
 ```graphql
 {

@@ -195,7 +195,7 @@ func fixturePolicy(cfg *up.Config, discovery *engine.Discovery) engine.Policy {
 			return engine.Grant{}, errors.New("query not allowed")
 		}
 		if len(q.Columns) > 0 {
-			for _, column := range a.Fields {
+			for _, column := range a.Fields() {
 				if column != "*" && !slices.Contains(q.Columns, column) {
 					return engine.Grant{}, errors.New("column not allowed")
 				}

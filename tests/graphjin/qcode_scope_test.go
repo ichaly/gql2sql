@@ -40,7 +40,7 @@ func checkScopes(t *testing.T, db *sql.DB, d database, docs map[int]string, comp
 	defer exec("DROP TABLE scope_products")
 	exec("INSERT INTO scope_products VALUES(1,'x',10),(2,'y',10),(3,'z',11)")
 	var scope engine.Grant
-	api, err := engine.New(ctx, db, d.dialect, engine.Config{NumericScalars: true, Resources: []engine.Resource{{Table: "scope_products", PublicName: "products", Fields: []string{"id", "name", "price"}, Writable: []string{"name"}, Delete: true}}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return scope, nil }})
+	api, err := engine.New(ctx, db, d.dialect, engine.Config{NumericScalars: true, Resources: []engine.Resource{{Table: "scope_products", PublicName: "products", Fields: []string{"id", "name", "price"}, Writable: []string{"name"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}}}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return scope, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

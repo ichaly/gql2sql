@@ -18,7 +18,7 @@ if err != nil { return err }
 
 `gitee.com/ichaly/gql2sql/auth` 提供共享的 `auth.Config`。宿主从已认证的 context 返回 `auth.Identity{User, Tenant}`，再为每个模块绑定名字。同进程可以共用一个 Casbin SyncedEnforcer；独立部署时，各进程可加载同一策略库。策略存储和多实例变更通知由宿主选择 Casbin Adapter 和 Watcher。引擎每次访问都批量校验操作和所用字段，撤权在本地 Enforcer 加载后生效。
 
-使用内置模型时，下面四条策略允许租户 A 的 Alice 列出客户姓名并按主键过滤：
+策略对象由模块名和 [资源标识](discovery.md#覆盖规则) 组成。表 `customers` 默认对应 `crm.Customers`。下面使用显式配置 `Resource{Name: "Customer", Table: "customers"}`，与网关示例一致，允许租户 A 的 Alice 列出客户姓名并按主键过滤。
 
 ```csv
 g, user:alice, role:sales, tenant:A

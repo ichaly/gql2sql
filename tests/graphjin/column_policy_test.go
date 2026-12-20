@@ -76,7 +76,7 @@ func checkColumnPolicy(t *testing.T, db *sql.DB, d catalog.Dialect, cases invent
 			columns = []string{"price", "created_at"}
 		}
 		for _, column := range columns {
-			if slices.Contains(a.Fields, column) {
+			if slices.Contains(a.Fields(), column) {
 				denied = column
 				return engine.Grant{}, engine.ErrFieldDenied
 			}

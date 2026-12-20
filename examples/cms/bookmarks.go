@@ -51,7 +51,7 @@ func registerBookmarks(cfg *engine.Config, d catalog.Dialect) cmsmeta.Defaults {
 		return views, rows.Err()
 	}
 	// Account names and roles are resolved from the authenticated context, never from saved filters.
-	cfg.Queries = map[string]engine.Action{"bookmarks": {Resource: "AppArticle", Type: gql.NewNonNull(page), Args: gql.FieldConfigArgument{
+	cfg.Queries = map[string]engine.Action{"bookmarks": {Resource: "AppArticles", Type: gql.NewNonNull(page), Args: gql.FieldConfigArgument{
 		"id":         {Type: gql.ID, Description: "按编号筛选当前集合中的可见视图。"},
 		"collection": arg(gql.String),
 		"limit":      {Type: gql.Int, DefaultValue: 200, Description: "每页 1 至 200 条。"},
@@ -100,7 +100,7 @@ func registerBookmarks(cfg *engine.Config, d catalog.Dialect) cmsmeta.Defaults {
 		"name": {Type: gql.NewNonNull(gql.String)}, "audience": {Type: gql.NewNonNull(gql.String)}, "settings": {Type: gql.NewNonNull(gql.String)},
 	}})
 	for action, typ := range map[string]*gql.InputObject{"saveBookmarks": input, "deleteBookmarks": key} {
-		cfg.Actions[action] = engine.Action{Resource: "AppArticle", Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.ID))),
+		cfg.Actions[action] = engine.Action{Resource: "AppArticles", Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.ID))),
 			Description: "一次提交同一集合的 1 至 200 个视图，按输入顺序返回编号。修改和删除须提供当前版本，任一失败整批回滚。",
 			Args:        gql.FieldConfigArgument{"collection": arg(gql.String), "items": arg(gql.NewList(gql.NewNonNull(typ)))},
 			Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {

@@ -4,6 +4,12 @@
 
 以下为目标规格。每例独立恢复数据，适用 P0 权限和 SQL 预算。来源链接指向原始文档、变量和断言，使用相同能力的样例共用一份目标规格。
 
+## 字段用途与操作范围
+
+[字段检查](../../policy_fields_test.go)分别保留返回、筛选、聚合、输入四种用途。策略调用 `Access.Fields()` 时才生成独立的有序并集。同一字段参与多个用途时只出现一次，修改并集不影响原始切片。[公开命名](01-naming.md)与权限标识分别校验。
+
+[标准操作](../../readonly_test.go)使用 `Resource.Operations`，自动发现和显式资源的删除默认值见[声明可用操作](../discovery.md#声明可用操作)。未开放时自省中无删除参数。开放后由策略拒绝的删除不能改变数据库记录。[控制台](../../extensions/console/workspace_test.go)不能超出宿主允许的操作。
+
 ## 角色查询与身份有效性
 
 对照 [role_query_graphql_test.go](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/role_query_graphql_test.go)。[三库专项](../../tests/graphjin/role_lookup_test.go)用 Authenticate 在当前 Runner 上执行宿主私有 GraphQL 文档，业务 schema 仅发布 id 和 email。角色列和匹配规则留在宿主。固定来源的七处文档中六处用于正反例，第 108 行关联字符串规则的初始化错误，项目没有同样的配置语言，不计为已执行。

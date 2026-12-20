@@ -25,12 +25,16 @@ type ReadRange struct {
 // contained in a broader interval. Never mutate the host's role definitions.
 func (my ReadRanges) normalize(m *model, access Access) (ReadRanges, error) {
 	ranges := make(ReadRanges, len(my))
+	var fields []string
 	for i, r := range my {
 		if r.Min > r.Max {
 			return nil, errors.New("invalid read range")
 		}
 		if r.Columns != nil {
-			for _, f := range access.Fields {
+			if fields == nil {
+				fields = access.Fields()
+			}
+			for _, f := range fields {
 				if f != "*" && !slices.Contains(r.Columns, f) {
 					if m.exposed[f].scalar != nil {
 						return nil, fmt.Errorf("access denied to field %s", strcase.ToCamel(f))

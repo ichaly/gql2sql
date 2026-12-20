@@ -84,7 +84,7 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 				params[k] = &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)}
 			}
 		}
-		cfg.Actions[name] = engine.Action{Resource: "AppAccount", Type: out, Args: params, Run: run}
+		cfg.Actions[name] = engine.Action{Resource: "AppAccounts", Type: out, Args: params, Run: run}
 	}
 	issue := func(ctx context.Context, r engine.Runner, id string) (string, error) {
 		token := newToken()
@@ -304,7 +304,7 @@ func registerAccounts(cfg *engine.Config, d catalog.Dialect, sec security) {
 		})
 	}
 	registerPreferences(cfg, d, sec.smtp != "")
-	cfg.Queries["twoFactorEnabled"] = engine.Action{Resource: "AppAccount", Type: gql.NewNonNull(gql.Boolean), Run: func(ctx context.Context, _ engine.Runner, _ engine.Grant, _ map[string]any) (any, error) {
+	cfg.Queries["twoFactorEnabled"] = engine.Action{Resource: "AppAccounts", Type: gql.NewNonNull(gql.Boolean), Run: func(ctx context.Context, _ engine.Runner, _ engine.Grant, _ map[string]any) (any, error) {
 		return ctx.Value(identity{}).(session).factor, nil
 	}}
 	register("generateTwoFactorSecret", []string{"password"}, enrollment, func(ctx context.Context, r engine.Runner, _ engine.Grant, a map[string]any) (any, error) {
@@ -430,7 +430,7 @@ func registerPreferences(cfg *engine.Config, d catalog.Dialect, mail bool) {
 		}
 		return result, nil
 	}
-	cfg.Queries["accountPreferences"] = engine.Action{Resource: "AppAccount", Description: "当前邮箱账号的工作台偏好。", Type: gql.NewNonNull(prefs), Run: read}
+	cfg.Queries["accountPreferences"] = engine.Action{Resource: "AppAccounts", Description: "当前邮箱账号的工作台偏好。", Type: gql.NewNonNull(prefs), Run: read}
 	for _, field := range []struct {
 		action, key, column, description string
 		typ                              *gql.NonNull
@@ -444,7 +444,7 @@ func registerPreferences(cfg *engine.Config, d catalog.Dialect, mail bool) {
 			continue
 		}
 		update := "UPDATE app_accounts SET " + field.column + "=" + b(1) + scope(2)
-		cfg.Actions[field.action] = engine.Action{Resource: "AppAccount", Description: field.description, Type: field.typ, Args: gql.FieldConfigArgument{field.key: {Type: field.typ}},
+		cfg.Actions[field.action] = engine.Action{Resource: "AppAccounts", Description: field.description, Type: field.typ, Args: gql.FieldConfigArgument{field.key: {Type: field.typ}},
 			Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 				value := a[field.key]
 				if path, ok := value.(string); ok && field.key == "lastPage" && path != "" && (len(path) > 512 || !workspacePage.MatchString(path)) {

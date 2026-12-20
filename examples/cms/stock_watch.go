@@ -56,7 +56,7 @@ func registerStockWatch(cfg *engine.Config, db *sql.DB, d catalog.Dialect, notic
 		return nil, err
 	}
 	w := &stockWatch{box, db, d, flow, action, notices}
-	const resource = "AppStockWatch"
+	const resource = "AppStockWatches"
 	b := d.Bind
 	cfg.Actions["createStockWatch"] = engine.Action{Resource: resource, Type: gql.NewNonNull(gql.ID), Description: "为本人创建一条待审核的补货提醒。", Run: func(ctx context.Context, r engine.Runner, g engine.Grant, _ map[string]any) (any, error) {
 		id := rand.Text()

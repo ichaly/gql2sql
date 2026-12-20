@@ -23,7 +23,7 @@ import (
 func sendNotification(d catalog.Dialect, notices mailWake) engine.Action {
 	active := "SELECT id FROM app_accounts WHERE tenant_id=" + d.Bind(1) + " AND status='active' AND id IN "
 	const insert = "INSERT INTO app_notifications(tenant_id,recipient,sender,subject,message) VALUES "
-	return engine.Action{Resource: "AppNotification", Description: "向同一工作区的 1 至 100 位不同的活跃账号发送站内通知。", Type: gql.NewNonNull(gql.Boolean), Args: gql.FieldConfigArgument{
+	return engine.Action{Resource: "AppNotifications", Description: "向同一工作区的 1 至 100 位不同的活跃账号发送站内通知。", Type: gql.NewNonNull(gql.Boolean), Args: gql.FieldConfigArgument{
 		"requestId":  {Type: gql.NewNonNull(gql.ID), Description: "同一次发送重试沿用原编号。新通知使用新编号，每个接收人只投递一次。"},
 		"recipients": {Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.ID)))},
 		"subject":    {Type: gql.NewNonNull(gql.String)},

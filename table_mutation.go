@@ -51,9 +51,7 @@ func (my *tableSchema) conflictDescription() string {
 		return "仅用于提供显式主键的单行 insert。其他约束错误仍会中止事务。"
 	}
 	names := sortedKeys(keys)
-	for _, name := range names {
-		m.conflictKeys = append(m.conflictKeys, keys[name])
-	}
+	m.conflictKeys = mapSlice(names, func(name string) catalog.UniqueKey { return keys[name] })
 	return "仅单行 insert。显式主键优先。省略主键时必须完整提供且仅匹配一组非空唯一键：" + strings.Join(names, "、") + "。其他约束错误仍会中止事务。"
 }
 
@@ -169,7 +167,7 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 		}
 
 	}
-	if m.Delete && m.allows("delete") {
+	if m.allows("delete") {
 		args["delete"] = inputArg(gql.Boolean, "传 true 删除符合 where 的行；返回删除前可读的快照。")
 	}
 	if len(args) == 0 {
@@ -432,14 +430,14 @@ func (my *tableSchema) changeRows(ctx context.Context, e *Engine, runner Runner,
 	// Bind the patch once. Each chunk starts at the same placeholder offset.
 	for part := range slices.Chunk(ids, 200) {
 		batch := s
-		matchIDs(&batch, my.model.key, part)
+		batch.matchIDs(my.model.key, part)
 		batch.restrict(g.Match)
 		if _, err := runner.ExecContext(ctx, query+batch.where(), batch.args...); err != nil {
 			return e.failed(ctx, err)
 		}
 	}
 	if op == "update" {
-		trackWrites(ctx, my.model, ids, patch)
+		my.model.trackWrites(ctx, ids, patch)
 	}
 	return nil
 }
@@ -504,7 +502,7 @@ func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner,
 			}
 			return strings.Join(terms, " AND "), nil
 		}
-		where := []string{inList(&c.statement, alias+"."+e.dialect.Quote(my.model.key), ids)}
+		where := []string{c.inList(alias+"."+e.dialect.Quote(my.model.key), ids)}
 		for _, scope := range scopes {
 			where = c.appendScope(where, alias+".", scope.Match)
 		}
@@ -603,7 +601,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 				loaders = append(loaders, f)
 			}
 		}
-		read, err := e.authorize(p.Context, m, Access{Action: "list", Fields: keys, Reads: keys})
+		read, err := e.authorize(p.Context, m, Access{Action: "list", Reads: keys})
 		if err != nil {
 			return nil, true, err
 		}
@@ -624,7 +622,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		return nil, true, err
 	}
 	if len(locked) > 0 {
-		matchIDs(&s, m.key, locked)
+		s.matchIDs(m.key, locked)
 		s.restrict(grant.Match)
 	}
 	s.args = append(s.args, whereArgs...)
@@ -709,7 +707,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 			return nil, batch.at(i, errors.New("bulk insert cannot mix supplied and generated keys"))
 		}
 		keys := m.inputNames(sortedKeys(input), input)
-		g, err := e.authorize(ctx, m, Access{Action: "create", Fields: keys, Inputs: keys})
+		g, err := e.authorize(ctx, m, Access{Action: "create", Inputs: keys})
 		if err != nil {
 			return nil, batch.at(i, err)
 		}
@@ -810,7 +808,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 	if leaf {
 		return nil, nil
 	}
-	trackWrites[any](ctx, m, ids, nil)
+	m.trackWrites[any](ctx, ids, nil)
 	if err := my.insertChildren(e, ctx, r, items, ids, depth); err != nil {
 		return nil, err
 	}

@@ -64,7 +64,7 @@ query Show($test: OffersWhere!) {
 
 ## MySQL 布尔列迁移
 
-MySQL 将 BOOL、BOOLEAN 和有符号 TINYINT(1) 报告为同一种列。目录统一映射为 GraphQL Boolean，普通 TINYINT 和无符号 TINYINT(1) 仍是 Int。需要数字语义的列应使用普通 TINYINT。升级时重新采集目录快照，核对已保存请求中的布尔变量和数值聚合。映射复用原有元数据查询，不增加请求 SQL。
+MySQL 将 BOOL、BOOLEAN 和有符号 TINYINT(1) 报告为同一种列。目录统一映射为 GraphQL Boolean，普通 TINYINT 和无符号 TINYINT(1) 仍是 Int。需要数字语义的列应使用普通 TINYINT。映射复用原有元数据查询，不增加请求 SQL。
 
 ## 读取与分页
 
@@ -92,9 +92,9 @@ MySQL 将 BOOL、BOOLEAN 和有符号 TINYINT(1) 报告为同一种列。目录�
 
 根列表和嵌套列表各有自己的 `after` 与 `before`。例如读取 `authors(limit: 5) { id cursor articles(limit: 10) { id cursor } }`，用外层末行的游标翻作者页，用内层末行的游标翻文章页。单个关联字段的游标对所有父行应用同一个排序位置，每个父行单独限制页长。要继续某一位作者的文章，按该作者主键限定外层，见[查看引用](cms.md#查看引用)。不同关联字段之间、关联和根列表之间不可互换令牌。单值关系和写入结果不能生成续页令牌。
 
-关联筛选会影响哪些记录能进入列表。游标因此绑定筛选路径上的目标表授权和多对多中间表授权。多对多子列表的游标也绑定该中间表授权。仅用于展示的子列表不会改变父列表游标。上述授权发生变化时，从第一页重新查询。升级前签发的关联筛选和多对多子列表游标也需重新获取。
+关联筛选会影响哪些记录能进入列表。游标因此绑定筛选路径上的目标表授权和多对多中间表授权。多对多子列表的游标也绑定该中间表授权。仅用于展示的子列表不会改变父列表游标。上述授权发生变化时，从第一页重新查询。
 
-默认每个引擎实例生成独立密钥。需要跨副本或重启续读时，为同一部署的实例提供相同的 `Config.CursorKey`，使用 `crypto/rand` 生成并安全保存 64 字节的专用密钥。不要跨数据库或应用共用。轮换密钥、切换授权范围或从旧签名格式升级后需重新分页。[Tink AES-SIV](https://developers.google.com/tink/deterministic-aead) 使用确定性认证加密，相同范围内相同位置生成相同令牌，可观察到相等关系，快照订阅不会因为重新编码而重复推送。
+默认每个引擎实例生成独立密钥。需要跨副本或重启续读时，为同一部署的实例提供相同的 `Config.CursorKey`，使用 `crypto/rand` 生成并安全保存 64 字节的专用密钥。不要跨数据库或应用共用。轮换密钥或切换授权范围后需重新分页。[Tink AES-SIV](https://developers.google.com/tink/deterministic-aead) 使用确定性认证加密，相同范围内相同位置生成相同令牌，可观察到相等关系，快照订阅不会因为重新编码而重复推送。
 
 订阅列表默认返回窗口快照。追加型数据可用 `follow: true` 从上一批末行向后读取，每轮最多一页。详情见[游标续读](spec/16-subscription.md#l02)。
 
@@ -112,7 +112,7 @@ query LiteralPrefix {
 
 `regex` 区分大小写，`iRegex` 忽略大小写。PostgreSQL 和 MySQL 使用各自的正则语法。用 `where: {name: {not: {iLike: "test%"}}}` 排除匹配项。
 
-文本比较变量的类型取决于当前列的自省。PostgreSQL 使用 `SimilarTextComparison`，MySQL 和启用正则的 SQLite 使用 `RegexTextComparison`，普通 SQLite 使用 `TextComparison`。在支持正则的实例上，原先直接声明 `$filter: TextComparison` 的客户端须按自省更新变量类型。整表 `where` 变量及内联条件不受影响。见[跨数据库组合](gateway.md#组合不同数据库)。
+文本比较变量的类型取决于当前列的自省。PostgreSQL 使用 `SimilarTextComparison`，MySQL 和启用正则的 SQLite 使用 `RegexTextComparison`，普通 SQLite 使用 `TextComparison`。声明列比较变量时，直接使用自省返回的输入类型。整表 `where` 变量及内联条件不受影响。见[跨数据库组合](gateway.md#组合不同数据库)。
 
 SQLite 默认不公开正则。需要时导入 `gitee.com/ichaly/gql2sql/dialect/sqlite/extended`，用 `sql.Open(extended.Driver, dsn)` 创建连接池，构建引擎时传入 `extended.Dialect{}`。扩展函数只注册在这个驱动上。语法同 Go regexp，驱动缓存最近 8 个编译好的模式，编译输入最多 4096 字节，忽略大小写时包含自动添加的 `(?i)`。列值为 NULL 时匹配结果为 NULL。正则逐行计算，大表先用索引条件缩小范围。
 
@@ -426,7 +426,7 @@ query RankReadings { readings(orderBy: {id: asc}, limit: 20) { id reading positi
 | 排序值相同的所有行 | `{Range: true, Start: new(0), End: new(0)}` |
 | 排序值前后各 5 个单位 | `{Range: true, Start: new(-5), End: new(5)}` |
 
-`Range` 按排序值计算。非零偏移要求按非空数值列排序，降序时排在前面的是更大的值。按范围取首末值时，源列必须就是排序列，以免同值记录的先后改变结果。日期间隔和多列范围不开放。旧配置 `Rows: n` 已移除，正数改为 `Frame: &engine.WindowFrame{Start: new(1-n), End: new(0)}`，原来为零时省略 `Frame`。
+`Range` 按排序值计算。非零偏移要求按非空数值列排序，降序时排在前面的是更大的值。按范围取首末值时，源列必须就是排序列，以免同值记录的先后改变结果。日期间隔和多列范围不开放。例如，计算包含当前行在内的最近三行，用 `Frame: &engine.WindowFrame{Start: new(-2), End: new(0)}`。
 
 窗口在行权限和 `where` 生效后、`offset` 和 `limit` 之前执行。分页上限不会限制窗口需要排序的数据量。分区、排序、源列和参与稳定排序的主键都须可读。窗口汇总还要求资源开放统计，并检查 `Access.Measures`。除计数外，汇总列须在 `Sums` 内。相邻值及首末值沿用源列类型，编号、排名和汇总遵循数值输出配置。窗口不能与明细去重或写入回读搭配。使用 `after` 或 `before` 时，数据库先计算全部可见行或分组上的窗口，再应用游标条件。上一页仍沿用窗口定义的方向。若排序以各窗口共有的分区键开头，引擎可提前排除整段分区，仍保留计算当前边界所需的行。含全局窗口时，即使只取几条，也可能需要计算整个结果集。
 
@@ -935,7 +935,7 @@ mutation AddContact($email: String!, $name: String!) {
 
 查看突变参数 `onConflict` 的自省说明可获得候选字段。唯一键须完整、无条件，成员均为普通标量。自省用「租户（服务端）」标记由 Grant.Tenant 提供的隐藏租户列，不公布物理列名。其余标记为「服务端」的成员由宿主登记在 Resource.Presets，新增时通过 Grant.Match 提供。两类成员均不接受客户端填写。复合键的所有成员都要提供非 null 值。同时满足多组候选键或没有匹配时会报错。指定主键后仅处理主键冲突。唯一键回读对公开列检查过滤权限，包括公开的预设列。隐藏租户列由新增与读取各自的租户范围约束。MySQL 只匹配目标表及索引名对应的重复键错误。前缀索引和含表达式的索引不作为完整列唯一键。重试不会执行 UPDATE，但数据库可能消耗自增编号。
 
-目录快照格式已升级为 2，保留唯一索引标识。所有方言都需要在部署前用新版 Version.Capture 重新采集，旧格式无法恢复。自行提供目录读取器时，使用 catalog.UniqueKey 的 Name 和 Columns 分别返回索引标识及按声明顺序排列的物理列。控制台仍只展示列组合。
+目录快照包含唯一索引标识。自行提供目录读取器时，在 `catalog.UniqueKey` 中用 `Name` 返回索引标识，用 `Columns` 按声明顺序返回物理列。控制台展示列组合。
 
 按主键修改或删除单行可以使用 `products(id: $id, update: {name: $name}) { id name }`。返回零或一行的列表，动作和返回字段沿用原有权限。
 

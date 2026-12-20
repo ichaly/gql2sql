@@ -210,7 +210,7 @@ cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{
 [移动示例](../examples/tree/move.go)为 CMS 的目录和角色提供专用交互。宿主允许指定动作操作当前租户整棵树，带额外 Match 条件或 MatchAny 的授权会拒绝执行。示例禁止普通更新和 upsert 的更新分支直接更换上级，创建时仍可指定上级。普通资源只需上面的 `Acyclic` 配置。
 
 ```go
-cfg.Actions["moveNodes"] = tree.Move(d, "Node", engine.Tree{
+cfg.Actions["moveNodes"] = tree.Move(d, "Nodes", engine.Tree{
     Table: "nodes", Key: "id", Parent: "parent_id", Tenant: "tenant_id",
 })
 ```

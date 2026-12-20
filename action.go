@@ -234,7 +234,7 @@ func (my *tableSchema) checkActionKeys(ctx context.Context, e *Engine, r Runner,
 		return nil
 	}
 	s := statement{dialect: e.dialect}
-	matchIDs(&s, my.model.key, ids)
+	s.matchIDs(my.model.key, ids)
 	s.restrictGrants(g, list, get)
 	keys, err := my.lockMatchingKeys(ctx, e, r, &s, "", 0)
 	if err != nil {

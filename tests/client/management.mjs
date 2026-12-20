@@ -44,6 +44,7 @@ assert.deepEqual(await run(bindings), {
   engineConfig: { bindings: { cacheStores: ['shared'], revisionSources: ['db'], cacheTables: ['items'] } },
 })
 for (const override of [
+  { tables: ['items'], exclude: ['labels'] },
   { cacheStore: 'unregistered' },
   { revisionSource: 'unregistered' },
   { cacheTables: ['labels'] },
@@ -75,6 +76,15 @@ for (const doc of [
   assert.ok(validate(schema, parse(doc)).length, doc)
   assert.ok((await send(doc)).errors?.length)
 }
+const conflict = { module, document: { tables: ['items'], exclude: ['items'] } }
+const rejected = await send(save, { input: { ...conflict, expectedRevision: '0' } })
+assert.deepEqual(rejected.data, { saveEngineConfigDraft: null })
+assert.deepEqual(rejected.errors.map((e) => e.path), [['saveEngineConfigDraft']])
+await revisions('0')
+const scoped = await run(preview, {
+  input: { module, document: { tables: ['items', 'labels'], exclude: ['items.secondary_id'] } },
+})
+assert.ok(scoped.previewEngineConfig.removed.includes('Items.secondaryId'))
 const invalid = {
   input: {
     module,

@@ -293,8 +293,7 @@ const InternalPrefix = "__gql2sql_"
 
 // Internal tables are never business resources.
 func Internal(table string) bool {
-	table = strings.ToLower(table)
-	return strings.HasPrefix(table, InternalPrefix) || strings.HasPrefix(table, "gql_clock_")
+	return len(table) >= len(InternalPrefix) && strings.EqualFold(table[:len(InternalPrefix)], InternalPrefix)
 }
 
 // Comments indexes descriptions by physical table and column. An empty column

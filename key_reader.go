@@ -96,7 +96,7 @@ func (my *KeyReader) ReadKeys(p gql.ResolveParams, r Runner, ids []any) ([]map[s
 	c.keyed = my.column
 	rows, err := b.read(t, p, r, map[string]any{"limit": len(ids)}, func(alias string, filters map[string]bool, _ *cursorGrants) (string, error) {
 		filters[my.column] = true
-		return inList(&c.statement, alias+"."+c.dialect.Quote(my.column), ids), nil
+		return c.inList(alias+"."+c.dialect.Quote(my.column), ids), nil
 	})
 	if err != nil {
 		return nil, err

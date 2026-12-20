@@ -181,7 +181,7 @@ func checkWindows(t *testing.T, db *sql.DB, d catalog.Dialect, cases inventory) 
 		}},
 	}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
 		if a.PublicName == "products" {
-			if denyPrice && slices.Contains(a.Filters, "price") && slices.Contains(a.Fields, "price") {
+			if denyPrice && slices.Contains(a.Filters, "price") && slices.Contains(a.Fields(), "price") {
 				return engine.Grant{}, engine.ErrFieldDenied
 			}
 			if restrictProducts {

@@ -96,7 +96,7 @@ func (my *tableSchema) bindJSONRows(ctx context.Context, e *Engine, r Runner, ro
 		}
 		if !checked {
 			fields := slices.Clone(my.model.Fields)
-			grant, err := e.authorize(ctx, my.model, Access{Action: "list", Fields: fields, Reads: fields})
+			grant, err := e.authorize(ctx, my.model, Access{Action: "list", Reads: fields})
 			if err != nil {
 				return err
 			}

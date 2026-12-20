@@ -27,7 +27,7 @@ func TestNameHints(t *testing.T) {
 			}
 		}
 		cfg := engine.Config{Discovery: &engine.Discovery{}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-			if field, _ := ctx.Value(denied{}).(string); field != "" && slices.Contains(a.Fields, field) {
+			if field, _ := ctx.Value(denied{}).(string); field != "" && slices.Contains(a.Fields(), field) {
 				return engine.Grant{}, errors.New("denied")
 			}
 			return policy(ctx, a)

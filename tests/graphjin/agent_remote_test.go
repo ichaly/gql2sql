@@ -118,7 +118,7 @@ func TestDemoEvidence(t *testing.T) {
 			agentFixture{"customers", head + "name VARCHAR(16)", "(1,'A','Ada'),(2,'A','Bo'),(3,'B','Other')", "id name"},
 			agentFixture{"orders", head + "customer_id INTEGER,total INTEGER,status VARCHAR(8),FOREIGN KEY(customer_id) REFERENCES evidence_customers(id)", "(1,'A',1,10,'late'),(2,'A',1,25,'paid'),(3,'A',2,7,'late'),(4,'B',3,90,'late')", "id customer_id total status"})
 		cfg.Resources[2].Relations = map[string]string{"customer": "customer_id"}
-		cfg.Resources[2].Delete = true
+		cfg.Resources[2].Operations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
 		reports := row{"1": row{"health": "red", "executiveOwner": "Avery Chen", "openRiskCount": 4}, "2": row{"health": "green", "openRiskCount": 0}, "3": row{"health": "yellow", "openRiskCount": 1}, "4": row{"health": "red", "openRiskCount": 3}}
 		var batches [][]string
 		cfg.Resources[0].Loaders = map[string]engine.Loader{"accountHealth": {Key: "id", Type: gql.NewObject(gql.ObjectConfig{Name: "AccountHealth", Fields: gql.Fields{"health": {Type: gql.String}, "executiveOwner": {Type: gql.String}, "openRiskCount": {Type: gql.Int}}}), Load: func(_ context.Context, _ engine.Runner, keys []string) (row, error) {

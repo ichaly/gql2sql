@@ -40,7 +40,7 @@ func (my *Table) itemVisibility(ctx context.Context, extra ...string) (Grant, Gr
 	}
 	keys := []string{m.key}
 	reads := append(keys, extra...)
-	read := Access{Action: "list", Fields: reads, Reads: reads, Filters: keys}
+	read := Access{Action: "list", Reads: reads, Filters: keys}
 	visible, err := e.authorize(ctx, m, read)
 	if err != nil || t.requirePartition(visible, nil, m.key == m.PartitionKey) != nil {
 		return Grant{}, Grant{}, false
@@ -110,7 +110,7 @@ func (my *Table) VisibleKeys(ctx context.Context, r Runner, ids []any, viewers [
 		return result, nil
 	}
 	key := d.Quote(my.Key())
-	s.conditions = []string{inList(&s, key, ids)}
+	s.conditions = []string{s.inList(key, ids)}
 	query := "SELECT " + key + "," + strings.Join(projections, ",") + " FROM " + catalog.TableSQL(d, my.schema.model.Table) + s.where()
 	var id any
 	flags, dest := scanDestinations[bool](len(projections), &id)
@@ -146,7 +146,7 @@ func (my *Table) ItemAccess(ctx context.Context, r Runner, id any, selection Ite
 	var projections []string
 	scope := s.scopeTests(visible, &projections)
 	check := func(action string, inputs ...string) int {
-		g, err := e.authorize(ctx, m, Access{Action: action, Filters: keys, Inputs: inputs, Fields: append(inputs, m.key)})
+		g, err := e.authorize(ctx, m, Access{Action: action, Filters: keys, Inputs: inputs})
 		if err != nil {
 			return 0
 		}

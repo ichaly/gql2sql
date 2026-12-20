@@ -109,7 +109,10 @@ type tableRelation struct {
 var standardOperations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
 
 func (my *model) allows(op string) bool {
-	return my.Operations == nil || slices.Contains(my.Operations, op)
+	if my.Operations == nil {
+		return op != "delete" || my.discovered
+	}
+	return slices.Contains(my.Operations, op)
 }
 
 func required(t gql.Type) *gql.NonNull { return gql.NewNonNull(t) }
@@ -119,6 +122,13 @@ func listOf(t gql.Type) *gql.List { return gql.NewList(required(t)) }
 
 func inputArg(t gql.Input, description string) *gql.ArgumentConfig {
 	return &gql.ArgumentConfig{Type: t, Description: description}
+}
+
+// objectArg only publishes inputs with at least one supported field.
+func (my *tableSchema) objectArg(args gql.FieldConfigArgument, name, suffix string, fields gql.InputObjectConfigFieldMap, description string) {
+	if len(fields) > 0 {
+		args[name] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + suffix, Fields: fields}), description)
+	}
 }
 
 // Forward and reverse index scans invert both comparison and NULL placement.
@@ -528,9 +538,7 @@ func (my *Schema) readTable(m *model, comments map[string]string) (*tableSchema,
 	if zoned {
 		t.args["timeZone"] = inputArg(gql.String, "日历分组的 IANA 时区，默认 UTC。非 UTC 最多展开 64 个转换边界，超出时在 where 顶层用 UTC gte、lt 缩小范围。")
 	}
-	if len(buckets) > 0 {
-		t.args["bucket"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "TimeBucket", Fields: buckets}), "按日历分组，须选择对应时间列和聚合指标。筛选使用原值。")
-	}
+	t.objectArg(t.args, "bucket", "TimeBucket", buckets, "按日历分组，须选择对应时间列和聚合指标。筛选使用原值。")
 	if len(group) > 0 {
 		t.args["distinct"] = inputArg(listOf(gql.NewEnum(gql.EnumConfig{Name: m.typeName + "Distinct", Values: group, Description: "允许作为分组键的列。"})), "每个不同的键组合按 orderBy 取第一行，主键用于稳定排序。聚合默认按所选普通列和关联所需的本表键分组，只允许枚举中的列。指定此参数时严格按指定键分组。")
 	}

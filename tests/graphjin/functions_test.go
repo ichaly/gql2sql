@@ -52,7 +52,7 @@ func checkStableTableFunctions(t *testing.T, original *sql.DB, inv inventory) {
 	ctx := t.Context()
 	type blockEmail struct{}
 	config := engine.Config{NumericScalars: true, Discovery: &engine.Discovery{}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-		if ctx.Value(blockEmail{}) == true && slices.Contains(a.Fields, "email") {
+		if ctx.Value(blockEmail{}) == true && slices.Contains(a.Fields(), "email") {
 			return engine.Grant{}, fmt.Errorf("blocked email")
 		}
 		return engine.Grant{}, nil

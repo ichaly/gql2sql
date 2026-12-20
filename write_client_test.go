@@ -59,7 +59,7 @@ func TestWriteGuideClient(t *testing.T) {
 		cfg := engine.Config{Policy: policy, Discovery: &engine.Discovery{CompositeReads: true, Overrides: []engine.Resource{{Table: "nodes", Acyclic: []string{"parent_id"}}}}}
 		api := setup(t, db, d, &cfg)
 		defer api.Retire()
-		cfg.Actions = map[string]engine.Action{"moveNodes": tree.Move(d, "Node", engine.Tree{Table: "nodes", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})}
+		cfg.Actions = map[string]engine.Action{"moveNodes": tree.Move(d, "Nodes", engine.Tree{Table: "nodes", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})}
 		cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{{Table: "nodes", Writable: []string{"name"}}}}
 		tree := setup(t, db, d, &cfg)
 		defer tree.Retire()

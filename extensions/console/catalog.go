@@ -74,7 +74,6 @@ func (my *directory) catalogNames(ctx context.Context, args map[string]any) ([]s
 	if err != nil {
 		return nil, err
 	}
-	names = slices.DeleteFunc(names, catalog.Internal)
 	if args == nil {
 		return names, nil
 	}

@@ -27,10 +27,10 @@ func registerExtensions(cfg *engine.Config, collections map[string]cmsmeta.Colle
 	cfg.Discovery.Overrides = append(cfg.Discovery.Overrides, engine.Resource{Table: "app_extensions", Operations: []string{"get", "list", "count"}})
 	collections["app_extensions"] = cmsmeta.Collection{Zh: "扩展管理", En: "Extensions", Display: "name"}
 	id := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)}
-	cfg.Actions["updateExtension"] = engine.Action{Resource: "AppExtension", Type: gql.NewNonNull(gql.Boolean), Description: "启停扩展，同步扩展包与子项状态。", Args: gql.FieldConfigArgument{"id": id, "enabled": {Type: gql.NewNonNull(gql.Boolean)}}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
+	cfg.Actions["updateExtension"] = engine.Action{Resource: "AppExtensions", Type: gql.NewNonNull(gql.Boolean), Description: "启停扩展，同步扩展包与子项状态。", Args: gql.FieldConfigArgument{"id": id, "enabled": {Type: gql.NewNonNull(gql.Boolean)}}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 		return true, toggleExtension(ctx, r, d, g.Tenant, a["id"].(string), a["enabled"].(bool))
 	}}
-	cfg.Actions["deleteExtension"] = engine.Action{Resource: "AppExtension", Type: gql.NewNonNull(gql.Boolean), Description: "移除已缺失扩展及其子项的配置。", Args: gql.FieldConfigArgument{"id": id}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
+	cfg.Actions["deleteExtension"] = engine.Action{Resource: "AppExtensions", Type: gql.NewNonNull(gql.Boolean), Description: "移除已缺失扩展及其子项的配置。", Args: gql.FieldConfigArgument{"id": id}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 		b := d.Bind
 		res, err := r.ExecContext(ctx, "DELETE FROM app_extensions WHERE tenant_id="+b(1)+" AND id="+b(2)+" AND kind IS NULL AND bundle IS NULL", g.Tenant, a["id"])
 		if err != nil {

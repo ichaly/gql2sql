@@ -23,7 +23,7 @@ func TestHierarchyMove(t *testing.T) {
 		treeConfig := engine.Tree{Table: "nodes", Key: "id", Parent: "parent_id", Tenant: "tenant_id"}
 		e := setup(t, db, d, &engine.Config{
 			Policy:  func(context.Context, engine.Access) (engine.Grant, error) { return grant, nil },
-			Actions: map[string]engine.Action{"moveNodes": tree.Move(d, "Node", treeConfig)},
+			Actions: map[string]engine.Action{"moveNodes": tree.Move(d, "Nodes", treeConfig)},
 		})
 		tx, err := db.BeginTx(t.Context(), nil)
 		if err != nil {
@@ -68,7 +68,7 @@ func TestHierarchySelectionRollback(t *testing.T) {
 			values[i] = fmt.Sprintf("(%d,'A',NULL)", i+1)
 		}
 		exec(t, db, "INSERT INTO nodes VALUES"+strings.Join(values, ","))
-		action := tree.Move(d, "Node", engine.Tree{Table: "nodes", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
+		action := tree.Move(d, "Nodes", engine.Tree{Table: "nodes", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
 		run := action.Run
 		var writes int32
 		action.Run = func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) (any, error) {
@@ -116,7 +116,7 @@ func BenchmarkMoveAction(b *testing.B) {
 		rows = append(rows, fmt.Sprintf("(%d,'A',%d)", i, i-1))
 	}
 	exec(b, db, "INSERT INTO nodes VALUES"+strings.Join(rows, ","))
-	move := tree.Move(d, "Node", engine.Tree{Table: "nodes", Key: "id", Tenant: "tenant_id", Parent: "parent_id"})
+	move := tree.Move(d, "Nodes", engine.Tree{Table: "nodes", Key: "id", Tenant: "tenant_id", Parent: "parent_id"})
 	ctx := b.Context()
 	for _, n := range []int{1, 200} {
 		b.Run(strconv.Itoa(n), func(b *testing.B) {

@@ -30,7 +30,7 @@ func checkCompilerWrites(t *testing.T, db *sql.DB, d database, docs map[int]stri
 	exec("INSERT INTO qcode_products VALUES(1,'old'),(3,'other')")
 	var cause error
 	api, err := engine.New(ctx, db, d.dialect, engine.Config{
-		Resources:      []engine.Resource{{Table: "qcode_products", PublicName: "products", Fields: []string{"id", "name"}, Writable: []string{"name"}, Delete: true}},
+		Resources:      []engine.Resource{{Table: "qcode_products", PublicName: "products", Fields: []string{"id", "name"}, Writable: []string{"name"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}}},
 		NumericScalars: true, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
 		OnError: func(_ context.Context, err error) { cause = err },
 	})

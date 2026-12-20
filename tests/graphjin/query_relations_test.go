@@ -146,7 +146,7 @@ func checkQueryRelations(t *testing.T, db *sql.DB, d catalog.Dialect, cases inve
 			if deny == "anonymous" && a.PublicName == "users" {
 				return engine.Grant{MatchAny: []map[string]any{}}, nil
 			}
-			if a.PublicName == deny || deny == "stats" && a.Action == "stats" || deny == "price" && slices.Contains(a.Fields, "price") {
+			if a.PublicName == deny || deny == "stats" && a.Action == "stats" || deny == "price" && slices.Contains(a.Fields(), "price") {
 				return engine.Grant{}, engine.ErrFieldDenied
 			}
 			return engine.Grant{}, nil

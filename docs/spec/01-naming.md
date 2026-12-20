@@ -1,4 +1,4 @@
-# P0 命名与返回类型
+# 命名与返回类型
 
 [开发计划](README.md) · [查询](02-query.md) · [写入](14-mutation.md) · [订阅](16-subscription.md)
 
@@ -6,7 +6,7 @@
 
 枚举值不能以 `__` 开头，也不能是 `true`、`false`、`null`。后面三个词仍可作为普通字段名。自动生成列比较选项时跳过保留值，显式配置分组或宿主扩展引入非法枚举时，构建直接报错。参见[验证记录](v1.md#client-migrate)。
 
-授权回调中的 `Access.Resource` 仍是宿主资源标识。`Access.PublicName` 是构建时确定的 GraphQL 集合名，包含去前缀和显式命名的结果。响应别名不能影响这两个值。[TestPublicContract](../../naming_test.go) 覆盖同一资源去前缀后名为 orderItems、配置公开名后名为 shopLines 的读写检查。
+授权回调中的 `Access.Resource` 使用显式 `Resource.Name` 或完整物理表名的 PascalCase，保留单复数和表前缀。中间表遵循同一规则。`user` 和 `users` 分别生成 `User` 和 `Users`，显式同名时构建失败。`Access.PublicName` 是构建时确定的 GraphQL 集合名，包含去前缀和显式命名的结果。响应别名不能影响这两个值。[TestPublicContract](../../naming_test.go) 覆盖同一资源去前缀后名为 orderItems、配置公开名后名为 shopLines 的读写检查。
 
 启用管理模块时只在根操作保留管理字段名。业务列可以叫 `engineConfig`，业务类型可以用 `EngineAdmin` 开头。完整类型名仍须唯一。
 
@@ -50,7 +50,7 @@
 
 ## 冲突处理
 
-`Where` 输入中的 `and`、`or`、`not` 和 `compare` 保留给布尔条件和[列间比较](../operations.md#列间比较)。升级前检查同名列、关联和多态关系。
+`Where` 输入中的 `and`、`or`、`not` 和 `compare` 保留给布尔条件和[列间比较](../operations.md#列间比较)。构建前检查同名列、关联和多态关系。
 
 在各自命名空间检查最终根字段、列、关系、合成字段、参数和类型名。名称非法、使用保留前缀或发生冲突时中止构建，指出冲突的物理来源和目标名称。例如 `sys_users` 与 `biz_users` 都得到 `users`，应将其中一张显式命名为 `staffUsers`。禁止按发现顺序覆盖或追加序号。更改前缀配置后重新构建并校验，失败时不得发布部分 schema。
 
@@ -68,10 +68,10 @@
 | 集合关系 | `[T!]!`，没有可见目标时为 `[]` |
 | 自定义动作 | 返回其声明的业务类型。不得用通用表写入绕开业务校验 |
 
-### MySQL 布尔列迁移
+### MySQL 布尔列
 
-MySQL 将 BOOL、BOOLEAN 和有符号 TINYINT(1) 报告为同一种列。目录统一映射为 GraphQL Boolean，普通 TINYINT 和无符号 TINYINT(1) 仍是 Int。需要数字语义的列应使用普通 TINYINT。升级时重新采集目录快照，核对已保存请求中的布尔变量和数值聚合。映射复用原有元数据查询，不增加请求 SQL。
+MySQL 将 BOOL、BOOLEAN 和有符号 TINYINT(1) 报告为同一种列。目录统一映射为 GraphQL Boolean，普通 TINYINT 和无符号 TINYINT(1) 仍是 Int。需要数字语义的列应使用普通 TINYINT。映射复用原有元数据查询，不增加请求 SQL。
 
-## 验收与迁移
+## 列表返回值
 
-对比当前 [CRUD](../operations.md) 的对象入口。新客户端取列表首项并处理空结果。GraphQL 响应别名只能修改键名，不能去掉数组。升级时同步更新 SDK、示例、持久文档、权限规则和操作哈希。旧查询校验应失败，缓存不能复用旧结构。关联从实际外键与显式关系配置取得，不按英文词形猜测。
+[表操作](../operations.md)统一返回列表。主键命中时取列表首项，未命中时返回 `[]`。GraphQL 响应别名只能修改键名。关联基数由实际外键与显式关系配置决定。

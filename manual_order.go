@@ -54,12 +54,12 @@ func (my *Table) ManualOrder(ctx context.Context) (field string, movable bool) {
 
 func (my *Engine) readOrder(ctx context.Context, m *model) (Grant, error) {
 	fields := []string{m.key, m.SortField}
-	return my.authorize(ctx, m, Access{Action: "list", Fields: fields, Reads: fields, Filters: fields})
+	return my.authorize(ctx, m, Access{Action: "list", Reads: fields, Filters: fields})
 }
 
 func (my *Engine) writeOrder(ctx context.Context, m *model) (Grant, error) {
 	fields := []string{m.key, m.SortField}
-	return my.authorize(ctx, m, Access{Action: "update", Fields: fields, Inputs: fields[1:], Filters: fields})
+	return my.authorize(ctx, m, Access{Action: "update", Inputs: fields[1:], Filters: fields})
 }
 
 // Lock in primary key order, then sort the locked values. A waiter may

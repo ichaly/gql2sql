@@ -663,7 +663,7 @@ func checkAggregatePath(t *testing.T, f fixture, d catalog.Dialect, cases invent
 	var restricted, denied, column string
 	visible := map[string]engine.IDSet{"products": {1, 2, 4}, "customers": {2, 4}, "users": {9}}
 	api, err := engine.New(ctx, db, d, engine.Config{NumericScalars: true, Resources: tables, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
-		if denied == a.PublicName && slices.Contains(a.Fields, column) {
+		if denied == a.PublicName && slices.Contains(a.Fields(), column) {
 			return engine.Grant{}, engine.ErrFieldDenied
 		}
 		if restricted == a.PublicName {

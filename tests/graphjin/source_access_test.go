@@ -309,7 +309,7 @@ INSERT INTO grant_notes VALUES(1,'original')`)
 		type email struct{}
 		cfg := engine.Config{NumericScalars: true, Resources: []engine.Resource{
 			{Table: "grant_orders", PublicName: "orders", Tenant: "account_id", Fields: []string{"id", "region", "amount"}},
-			{Table: "grant_notes", PublicName: "notes", Fields: []string{"id", "body"}, Writable: []string{"body"}, Delete: true},
+			{Table: "grant_notes", PublicName: "notes", Fields: []string{"id", "body"}, Writable: []string{"body"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}},
 		}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			who, _ := ctx.Value(subject{}).(caller)
 			if a.PublicName == "notes" {
@@ -321,7 +321,7 @@ INSERT INTO grant_notes VALUES(1,'original')`)
 			g := engine.Grant{Tenant: who.account}
 			if slices.Contains(who.roles, "sales") {
 				// Sales adds all regions, so only the common columns are readable.
-				if slices.Contains(a.Fields, "amount") {
+				if slices.Contains(a.Fields(), "amount") {
 					return g, engine.ErrFieldDenied
 				}
 			} else if slices.Contains(who.roles, "finance") {

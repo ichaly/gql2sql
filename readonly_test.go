@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,7 +103,7 @@ func TestTableSupportsCompiledOperations(t *testing.T) {
 	cfg := engine.Config{
 		Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
 		Resources: []engine.Resource{
-			{Table: "items", Fields: []string{"id", "name"}, Delete: true},
+			{Table: "items", Fields: []string{"id", "name"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}},
 			{Table: "logs", Fields: []string{"name"}, Writable: []string{"name"}, Operations: []string{"get", "list", "update"}},
 		},
 		Extensions: []engine.Extension{func(s *engine.Schema) error {
@@ -239,6 +240,47 @@ func TestResourceWithoutSortableColumns(t *testing.T) {
 		for i, item := range items {
 			if item.(map[string]any)["region"].(map[string]any)["label"] != want[i] {
 				t.Fatal(items, want)
+			}
+		}
+	})
+}
+
+func TestDeleteOperations(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE deletable(id INTEGER PRIMARY KEY, title VARCHAR(30))")
+		defer exec(t, db, "DROP TABLE deletable")
+		exec(t, db, "INSERT INTO deletable VALUES(1,'keep')")
+		for _, tc := range []struct {
+			auto    bool
+			ops     []string
+			exposed bool
+		}{
+			{false, nil, false}, {true, nil, true},
+			{true, []string{"get", "list", "update"}, false}, {false, []string{"get", "list", "delete"}, true},
+		} {
+			called := false
+			r := engine.Resource{Table: "deletable", Fields: []string{"id", "title"}, Writable: []string{"title"}, Operations: tc.ops}
+			cfg := engine.Config{Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
+				if a.Action == "delete" {
+					called = true
+					return engine.Grant{}, engine.ErrFieldDenied
+				}
+				return engine.Grant{}, nil
+			}}
+			if tc.auto {
+				cfg.Discovery = &engine.Discovery{Overrides: []engine.Resource{r}}
+			} else {
+				cfg.Resources = []engine.Resource{r}
+			}
+			api := setup(t, db, d, &cfg)
+			exposed := slices.Contains(api.Fields(), "Mutation.deletable(delete:)")
+			res := api.Execute(t.Context(), `mutation{deletable(id:1,delete:true){id}}`, "", nil)
+			if exposed != tc.exposed || called != tc.exposed || len(res.Errors) == 0 || res.Data != nil {
+				t.Fatalf("%+v exposed=%v policy=%v result=%v", tc, exposed, called, res)
+			}
+			var count int
+			if err := db.QueryRow("SELECT COUNT(*) FROM deletable WHERE id=1 AND title='keep'").Scan(&count); err != nil || count != 1 {
+				t.Fatal(count, err)
 			}
 		}
 	})

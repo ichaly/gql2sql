@@ -433,7 +433,7 @@ func TestServiceSavedQueryOwner(t *testing.T) {
 		t.Run("held_saved_write", func(t *testing.T) {
 			write := cfg
 			write.Resources = []engine.Resource{cfg.Resources[0]}
-			write.Resources[0].Delete = true
+			write.Resources[0].Operations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
 			api, err := engine.New(t.Context(), db, d.dialect, write)
 			if err != nil {
 				t.Fatal(err)

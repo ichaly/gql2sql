@@ -113,9 +113,9 @@ type Resource struct {
 	// Presets are immutable columns supplied by Grant.Match on every insert.
 	Presets      []string
 	Groups, Sums []string
-	Operations   []string
-	Delete       bool
-	Loaders      map[string]Loader
+	// Operations limits standard operations. With nil only discovered tables allow delete.
+	Operations []string
+	Loaders    map[string]Loader
 	// Relations maps a public field to the local column of a single-column foreign key.
 	Relations map[string]string
 	// References exposes <name>Key: ID for explicitly authorized remote associations.
@@ -155,7 +155,6 @@ type Access struct {
 	Resource, Action          string
 	Function                  string // Public name of the registered table function, if any.
 	Filters, Inputs, Measures []string
-	Fields                    []string // Union retained for policies that check all uses alike.
 	Reads                     []string // Projected fields and required loader/reference fields.
 	Custom                    bool     // A registered business operation.
 }
@@ -673,7 +672,7 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 			return nil, nil, fmt.Errorf("invalid public name for %s: %q", r.Table, r.PublicName)
 		}
 		if r.Name == "" {
-			r.Name = resourceName(r.Table)
+			r.Name = strcase.ToPascal(r.Table)
 		}
 		cols := columns[r.Table]
 		if err := r.checkView(cols); err != nil {

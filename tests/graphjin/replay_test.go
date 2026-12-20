@@ -2124,7 +2124,7 @@ func checkRoleUnion(t *testing.T, db *sql.DB, d database) {
 	api, err := engine.New(ctx, db, d.dialect, engine.Config{
 		NumericScalars: true, Resources: []engine.Resource{{Table: "products", Name: "Product", Fields: []string{"id", "name", "price"}, Operations: []string{"list", "count", "stats"}}},
 		Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-			if !reflect.DeepEqual(ctx.Value(up.IdentityRolesKey), roles) || slices.Contains(a.Fields, "price") {
+			if !reflect.DeepEqual(ctx.Value(up.IdentityRolesKey), roles) || slices.Contains(a.Fields(), "price") {
 				return engine.Grant{}, errors.New("denied")
 			}
 			return engine.Grant{MatchAny: []map[string]any{{"id": engine.ReadRanges{{Min: math.MinInt64, Max: 2}}}, {"name": "Product 99"}, {"id": 2}}}, nil
@@ -2715,7 +2715,7 @@ func TestGroupPolicy(t *testing.T) {
 			t.Fatal("member group rule not recognized")
 		}
 		ctx := context.WithValue(t.Context(), up.UserIDKey, 1)
-		a := engine.Access{Resource: "users", Action: "list", Fields: []string{"email"}}
+		a := engine.Access{Resource: "users", Action: "list", Reads: []string{"email"}}
 		if _, err := policy(ctx, a); err == nil {
 			t.Fatal("missing role admitted")
 		}

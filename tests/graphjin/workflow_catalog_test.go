@@ -55,7 +55,7 @@ func checkWorkflowCatalog(t *testing.T, db *sql.DB, d database, docs map[int]str
 		"id name description title catalog_item_id tags code source_hash",
 	})
 	r := &cfg.Resources[0]
-	r.Name, r.Tenant, r.Delete = "Workflow", "tenant", true
+	r.Name, r.Tenant, r.Operations = "Workflow", "tenant", []string{"get", "list", "count", "stats", "create", "update", "delete"}
 	r.Writable = []string{"name", "description", "tags", "code"}
 	r.Search = engine.Search{CrossField: true, Columns: []string{"title"}}
 	r.Arrays = map[string]engine.Array{"tags": {Type: gql.String}}
@@ -68,7 +68,7 @@ func checkWorkflowCatalog(t *testing.T, db *sql.DB, d database, docs map[int]str
 		}},
 	}
 	cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-		if ctx.Value(reader{}) != nil && (a.Custom || a.Action != "list" && a.Action != "get" || slices.Contains(a.Fields, "code")) {
+		if ctx.Value(reader{}) != nil && (a.Custom || a.Action != "list" && a.Action != "get" || slices.Contains(a.Fields(), "code")) {
 			return engine.Grant{}, engine.ErrFieldDenied
 		}
 		return engine.Grant{Tenant: "A"}, nil

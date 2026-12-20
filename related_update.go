@@ -41,9 +41,7 @@ func (my *tableSchema) relatedUpdates() {
 			return args
 		})})}
 	}
-	if len(fields) > 0 {
-		root["related"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "RelatedUpdates", Fields: fields}), "与 update 一起使用，按 id 或 where 加 expectedCount:1 选择源记录。按已有关系更新目标行，不能同时改绑。最多八层，每条关系须命中 1 至 200 条可写记录。")
-	}
+	my.objectArg(root, "related", "RelatedUpdates", fields, "与 update 一起使用，按 id 或 where 加 expectedCount:1 选择源记录。按已有关系更新目标行，不能同时改绑。最多八层，每条关系须命中 1 至 200 条可写记录。")
 }
 
 type relatedKey struct {
@@ -184,7 +182,7 @@ func (my *tableSchema) updateRelated(ctx context.Context, e *Engine, r Runner, s
 	if err != nil {
 		return nil, err
 	}
-	read, err := e.authorize(ctx, my.model, Access{Action: "list", Fields: fields, Reads: fields, Filters: fields})
+	read, err := e.authorize(ctx, my.model, Access{Action: "list", Reads: fields, Filters: fields})
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +291,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 	for i, w := range writes {
 		if rebind {
 			if len(w.ids) > 0 {
-				matchIDs(&c.statement, m.key, w.ids)
+				c.matchIDs(m.key, w.ids)
 			}
 			limit += cmp.Or(w.expected, 200)
 		} else if my.list {
@@ -336,7 +334,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 		}
 	}
 	filters := sortedKeys(used)
-	read, err := e.authorize(ctx, m, Access{Action: "list", Fields: filters, Filters: filters, Reads: reads})
+	read, err := e.authorize(ctx, m, Access{Action: "list", Filters: filters, Reads: reads})
 	if err != nil {
 		return err
 	}
@@ -443,7 +441,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 func (my tableRelation) matchParent(c *statement, source *model, parents []any) {
 	q := c.dialect.Quote
 	if len(my.keys) == 1 && my.keys[0].parent == source.key {
-		matchIDs(c, my.keys[0].child, parents)
+		c.matchIDs(my.keys[0].child, parents)
 	} else {
 		// An uncorrelated row-value subquery lets SQLite seek the target
 		// index once, even when the source key spans multiple columns.
@@ -451,7 +449,7 @@ func (my tableRelation) matchParent(c *statement, source *model, parents []any) 
 		for i, key := range my.keys {
 			local[i], remote[i] = q(key.child), q(key.parent)
 		}
-		predicate := "(" + strings.Join(local, ",") + ") IN (SELECT " + strings.Join(remote, ",") + " FROM " + catalog.TableSQL(c.dialect, source.Table) + " WHERE " + inList(c, q(source.key), parents) + ")"
+		predicate := "(" + strings.Join(local, ",") + ") IN (SELECT " + strings.Join(remote, ",") + " FROM " + catalog.TableSQL(c.dialect, source.Table) + " WHERE " + c.inList(q(source.key), parents) + ")"
 		c.conditions = append(c.conditions, predicate)
 	}
 }

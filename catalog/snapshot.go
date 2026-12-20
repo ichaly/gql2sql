@@ -159,10 +159,10 @@ func (my *directory) Tables(context.Context, *sql.DB) ([]string, error) {
 	return slices.Clone(my.Names), nil
 }
 
-func project[T any](d *directory, names []string, value func(record) T) (map[string]T, error) {
+func (my *directory) project[T any](names []string, value func(record) T) (map[string]T, error) {
 	out := make(map[string]T, len(names))
 	for _, name := range names {
-		r, ok := d.Records[name]
+		r, ok := my.Records[name]
 		if !ok {
 			return nil, fmt.Errorf("table %q absent from catalog", name)
 		}
@@ -172,7 +172,7 @@ func project[T any](d *directory, names []string, value func(record) T) (map[str
 }
 
 func (my *directory) Columns(_ context.Context, _ *sql.DB, names []string) (ColumnSets, error) {
-	return project(my, names, func(r record) []Column { return slices.Clone(r.Fields) })
+	return my.project(names, func(r record) []Column { return slices.Clone(r.Fields) })
 }
 
 func cloneGroups[T any](groups [][]T) [][]T {
@@ -184,11 +184,11 @@ func cloneGroups[T any](groups [][]T) [][]T {
 }
 
 func (my *directory) Relations(_ context.Context, _ *sql.DB, names []string) (RelationSets, error) {
-	return project(my, names, func(r record) ForeignKeys { return ForeignKeys{slices.Clone(r.Foreign), cloneGroups(r.Composite)} })
+	return my.project(names, func(r record) ForeignKeys { return ForeignKeys{slices.Clone(r.Foreign), cloneGroups(r.Composite)} })
 }
 
 func (my *directory) UniqueKeys(_ context.Context, _ *sql.DB, names []string) (KeySets, error) {
-	return project(my, names, func(r record) []UniqueKey {
+	return my.project(names, func(r record) []UniqueKey {
 		keys := slices.Clone(r.Unique)
 		for i, key := range keys {
 			keys[i].Columns = slices.Clone(key.Columns)

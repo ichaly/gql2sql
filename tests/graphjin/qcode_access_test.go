@@ -43,7 +43,7 @@ func TestCompilerPredicates(t *testing.T) {
 			{Table: "filter_users", Fields: []string{"id", "full_name", "email"}, Writable: []string{"full_name"}},
 			{Table: "filter_products", Conditional: []string{"id"}, Fields: []string{"id", "name", "price", "user_id"}, Relations: map[string]string{"users": "user_id"}},
 		}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
-			if a.PublicName == blocked || slices.Contains(a.Fields, blocked) {
+			if a.PublicName == blocked || slices.Contains(a.Fields(), blocked) {
 				return engine.Grant{}, engine.ErrFieldDenied
 			}
 			if blocked == "user_id" && a.PublicName == "products" {
@@ -289,7 +289,7 @@ func TestCompilerUnionRole(t *testing.T) {
 			}
 			g := engine.Grant{MatchAny: make([]map[string]any, 0, len(active))}
 			for _, r := range active {
-				if !a.CoversFields(a.Fields, r.grants...) {
+				if !a.CoversFields(a.Fields(), r.grants...) {
 					return engine.Grant{}, engine.ErrFieldDenied
 				}
 				g.MatchAny = append(g.MatchAny, r.match)

@@ -149,7 +149,6 @@ func (my *tableProjection) reportNames(ctx context.Context, c *tableCompiler, pa
 	allowed := func(field string) bool {
 		a := my.page.label.access
 		a.Reads = slices.Concat(a.Reads, []string{field})
-		a.Fields = slices.Concat(a.Fields, []string{field})
 		_, err := c.engine.authorize(ctx, my.model, a)
 		return err == nil
 	}

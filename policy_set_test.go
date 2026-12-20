@@ -81,10 +81,10 @@ func TestReadRanges(t *testing.T) {
 			g := engine.Grant{Tenant: "A"}
 			if scope, ok := ctx.Value(branchScope{}).(engine.ReadRanges); ok {
 				g.Inherit = true
-				if a.Resource == "Branch" {
+				if a.Resource == "Branches" {
 					g.Match = map[string]any{"id": scope}
 				}
-			} else if a.Resource == "Deal" {
+			} else if a.Resource == "Deals" {
 				g.Match = map[string]any{"id": ctx.Value(roles{}).(engine.ReadRanges)}
 			}
 			return g, nil
@@ -176,14 +176,14 @@ func TestRelatedScopes(t *testing.T) {
 			name, _ := ctx.Value(role{}).(string)
 			g := engine.Grant{Inherit: true}
 			switch a.Resource {
-			case "Team":
+			case "Teams":
 				if name == "deny" {
 					return g, fmt.Errorf("internal details: %w", engine.ErrResourceNotFound)
 				}
 				g.Match = map[string]any{"code": engine.OneOf{name}}
-			case "Zone":
+			case "Zones":
 				g.Match = map[string]any{"region": "north"}
-			case "Ticket":
+			case "Tickets":
 				g.Inherit = name != "all"
 			}
 			return g, nil
@@ -263,7 +263,7 @@ func TestReadAlternatives(t *testing.T) {
 			return context.WithValue(t.Context(), rules{}, branches)
 		}
 		api := setup(t, db, d, &engine.Config{Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-			if a.Resource == "Ticket" {
+			if a.Resource == "Tickets" {
 				return engine.Grant{Inherit: true}, nil
 			}
 			return engine.Grant{Tenant: "A", Match: map[string]any{"active": 1}, MatchAny: ctx.Value(rules{}).([]map[string]any)}, nil

@@ -35,14 +35,14 @@ func registerRuleActions(cfg *engine.Config, d catalog.Dialect) {
 	batch := func(ctx context.Context, r engine.Runner, g engine.Grant) *ruleBatch {
 		return &ruleBatch{ctx: ctx, db: r, d: d, tenant: g.Tenant}
 	}
-	cfg.Actions["createAccessRules"] = engine.Action{Resource: "AppAccessRule", Description: "创建 1 至 200 条规则，按输入顺序返回。", Args: gql.FieldConfigArgument{"items": {Type: gql.NewNonNull(list(item))}},
+	cfg.Actions["createAccessRules"] = engine.Action{Resource: "AppAccessRules", Description: "创建 1 至 200 条规则，按输入顺序返回。", Args: gql.FieldConfigArgument{"items": {Type: gql.NewNonNull(list(item))}},
 		Rows: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) ([]any, error) {
 			return batch(ctx, r, g).create(args["items"].([]any))
 		}}
 	change := gql.NewInputObject(gql.InputObjectConfig{Name: "AccessRuleChange", Fields: gql.InputObjectConfigFieldMap{
 		"id": {Type: gql.NewNonNull(gql.ID)}, "patch": {Type: gql.NewNonNull(patch)}, "expected": {Type: item, Description: "可选，校验原主体、策略和排序。"},
 	}})
-	cfg.Actions["updateAccessRules"] = engine.Action{ByQuery: true, Resource: "AppAccessRule", Description: "按 changes 逐条修改，或按 where、search 选中记录并统一应用 patch。显式 changes 最多 200 条，按条件自动分批，转移主体保留主键。",
+	cfg.Actions["updateAccessRules"] = engine.Action{ByQuery: true, Resource: "AppAccessRules", Description: "按 changes 逐条修改，或按 where、search 选中记录并统一应用 patch。显式 changes 最多 200 条，按条件自动分批，转移主体保留主键。",
 		Args: gql.FieldConfigArgument{"changes": {Type: gql.NewNonNull(list(change))}},
 		Rows: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) ([]any, error) {
 			changes := args["changes"].([]any)
@@ -59,7 +59,7 @@ func registerRuleActions(cfg *engine.Config, d catalog.Dialect) {
 			}
 			return keys, batch(ctx, r, g).change(keys, changes)
 		}}
-	cfg.Actions["deleteAccessRules"] = engine.Action{ByQuery: true, Resource: "AppAccessRule", Description: "按 ids 或查询条件撤销账号、角色或公开访问规则，显式 ids 最多 200 条，按条件自动分批。", Type: gql.NewNonNull(gql.Boolean), Args: gql.FieldConfigArgument{"ids": ids},
+	cfg.Actions["deleteAccessRules"] = engine.Action{ByQuery: true, Resource: "AppAccessRules", Description: "按 ids 或查询条件撤销账号、角色或公开访问规则，显式 ids 最多 200 条，按条件自动分批。", Type: gql.NewNonNull(gql.Boolean), Args: gql.FieldConfigArgument{"ids": ids},
 		Run: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) (any, error) {
 			err := batch(ctx, r, g).change(args["ids"].([]any), nil)
 			return err == nil, err

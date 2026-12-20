@@ -212,7 +212,7 @@ query LatestWatchEvents($since: String!) {
 
 可信任务循环调用 `id, err := box.FlushDigest(ctx)`，每次处理一个到期组。遇到 `sql.ErrNoRows` 等待下次调度，遇到 `watch.ErrStale` 重新选组。按归属、规则、动作摘要和窗口隔离，包含选取成员时已经入组的全部事件。按创建时间和修订排序，正文含前 50 项、全组计数、最高严重级别和按字典序排列的全部编号。超出存储限制沿用快照截断规则。成员回执中的 digestEventId 指向同一个未读摘要，宿主可按归属和回执追溯成员。摘要使用成员最大修订号，不推进订阅游标。发出前再次核对动作和批准状态，使用现有 Take 和 Complete 处理重试与回执。
 
-迁移事件表时增加可空的 digest_at、window_ms（BIGINT）、severity（VARCHAR(8)）、summary（TEXT）和非空默认假的 is_digest（BOOLEAN），替换原有三列唯一约束。按[建表样例](../watch_inbox_test.go)建立 digest_due 和 digest_members 索引。正常合并一次选组、一次读取成员、事务内一次更新和一次插入。工作进程按组持有编号，内存随组大小增长。宿主应按流量设置窗口和调度频率。
+事件表包含可空的 digest_at、window_ms（BIGINT）、severity（VARCHAR(8)）、summary（TEXT）和非空默认假的 is_digest（BOOLEAN）。按[建表样例](../watch_inbox_test.go)建立 digest_due 和 digest_members 索引。正常合并一次选组、一次读取成员、事务内一次更新和一次插入。工作进程按组持有编号，内存随组大小增长。宿主应按流量设置窗口和调度频率。
 
 ### 工作流批准与变更
 
@@ -350,7 +350,7 @@ Handle 必须按所有者身份重新授权。成功或永久失败时调用 Com
 
 `item.Complete(ctx, runner, true, 1, receipt)` 保存成功状态、所报尝试次数、回执和完成时间，清空排期。本地流程在 GraphQL 动作中传入同库的动作执行器，保证业务写入和回执一起提交。独立外部投递完成时传入队列所在数据库。永久失败传 false。可重试的错误不调用 Complete，到期后自动可取。回执只写允许保留的元数据。旧租约被替换或事件已经完成时返回 `ErrStale`。发送成功与写回回执之间发生中断仍可能重投，接收端应按事件编号去重。投递完成不改变收件人的已读状态。
 
-事件表需含 `retry_at BIGINT DEFAULT 0`、`delivery_status VARCHAR(20) NOT NULL DEFAULT 'pending'`、`delivery_attempts INT4 NOT NULL DEFAULT 0`、`receipt_json TEXT` 和 `completed_at BIGINT`。已有终态记录迁移时把 retry_at 置空，避免重新投递。规则删除时需要同步删除事件的宿主应为事件表登记同归属的级联外键，并在启用结果缓存时登记[规则表依赖](change.md#补齐多表依赖)。已存在的孤立记录应先清理。
+事件表需含 `retry_at BIGINT DEFAULT 0`、`delivery_status VARCHAR(20) NOT NULL DEFAULT 'pending'`、`delivery_attempts INT4 NOT NULL DEFAULT 0`、`receipt_json TEXT` 和 `completed_at BIGINT`。终态记录的 `retry_at` 为空，避免重新投递。规则删除时需要同步删除事件的宿主应为事件表登记同归属的级联外键，并在启用结果缓存时登记[规则表依赖](change.md#补齐多表依赖)。已存在的孤立记录应先清理。
 
 ## 服务状态
 

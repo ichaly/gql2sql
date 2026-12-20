@@ -153,7 +153,7 @@ func (my session) denies(a engine.Access, updates map[string]bool) bool {
 		return false
 	}
 	// Reads in either direction and setProductTags all authorize the pivot.
-	if a.Resource == "AppProductTag" && my.denied[productTagsAccess] {
+	if a.Resource == "AppProductTags" && my.denied[productTagsAccess] {
 		return true
 	}
 	denied := func(op string, columns []string) bool {
@@ -169,7 +169,7 @@ func (my session) denies(a engine.Access, updates map[string]bool) bool {
 		}
 		return false
 	}
-	if denied("access", a.Fields) {
+	if denied("access", a.Fields()) {
 		return true
 	}
 	switch {

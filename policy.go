@@ -38,6 +38,12 @@ type OneOf []string
 // use a single, trusted preset instead of a set.
 type IDSet []int64
 
+// Fields returns the sorted distinct names used by this access. Policies that
+// distinguish reads, filters, measures and inputs can use those slices directly.
+func (my Access) Fields() []string {
+	return sortedSet(slices.Concat(my.Reads, my.Filters, my.Measures, my.Inputs))
+}
+
 // PublicField resolves a physical column or a registered JSON path using the
 // compiled schema. It returns an empty string for unexposed names.
 func (my Access) PublicField(column string) string { return my.publicFields[column].name }
@@ -86,7 +92,7 @@ func (my *model) changeAccess(op string, filters []string, patch map[string]any,
 	} else {
 		inputs = my.inputNames(sortedKeys(patch), patch)
 	}
-	return Access{Action: op, Inputs: inputs, Filters: filters, Fields: slices.Concat(inputs, filters)}
+	return Access{Action: op, Inputs: inputs, Filters: filters}
 }
 
 func (my *Engine) authorize(ctx context.Context, m *model, a Access) (Grant, error) {
@@ -129,13 +135,11 @@ func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) 
 			if paths := m.jsonPaths[f]; len(paths) > 0 {
 				a.wholeJSON = append(a.wholeJSON, f)
 				a.Reads = slices.Concat(a.Reads, paths)
-				a.Fields = slices.Concat(a.Fields, paths)
 			}
 		}
 		a.Reads = jsonSources(a.Reads)
 		a.Measures = jsonSources(a.Measures)
 		a.Filters = jsonSources(a.Filters)
-		a.Fields = jsonSources(a.Fields)
 	}
 	g, err := my.policy(ctx, a)
 	switch {
@@ -215,12 +219,12 @@ func (my Access) normalizeMatch(ctx context.Context, e *Engine, m *model, tenant
 			if !my.matchesExistingRows() || len(set) > 200 || unionKeyType(m.columns[col].Type) != "int" {
 				return nil, errors.New("invalid integer scope")
 			}
-			match[col] = normalizedSet(set)
+			match[col] = sortedSet(append(IDSet{}, set...))
 		case OneOf:
 			if !my.readSet(m.columns[col].Type, "text", len(set)) {
 				return nil, errors.New("invalid read set")
 			}
-			match[col] = normalizedSet(set)
+			match[col] = sortedSet(append(OneOf{}, set...))
 		case ReadComparison:
 			if !my.standardRead() {
 				return nil, errors.New("invalid read comparison")
@@ -270,13 +274,6 @@ func (my Access) normalizeMatch(ctx context.Context, e *Engine, m *model, tenant
 	}
 
 	return match, nil
-}
-
-// Sort a private copy so claim order cannot change cursors or host data.
-func normalizedSet[S ~[]T, T string | int64](values S) S {
-	set := append(S{}, values...)
-	slices.Sort(set)
-	return slices.Compact(set)
 }
 
 func (my Access) matchesExistingRows() bool {
@@ -356,9 +353,9 @@ func (my *statement) appendScope(out []string, prefix string, match map[string]a
 		case ReadRanges:
 			out = append(out, values.predicate(my, col))
 		case IDSet:
-			out = append(out, inList(my, col, values))
+			out = append(out, my.inList(col, values))
 		case OneOf:
-			out = append(out, inList(my, col, values))
+			out = append(out, my.inList(col, values))
 		case nil:
 			out = append(out, col+" IS NULL")
 		default:

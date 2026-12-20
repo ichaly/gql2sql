@@ -12,7 +12,7 @@ import (
 )
 
 func registerFolders(cfg *engine.Config, d catalog.Dialect) {
-	move := tree.Move(d, "AppFolder", engine.Tree{Table: "app_folders", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
+	move := tree.Move(d, "AppFolders", engine.Tree{Table: "app_folders", Key: "id", Parent: "parent_id", Tenant: "tenant_id"})
 	move.UpdateTargets = true
 	cfg.Actions["moveFolders"] = move
 	cfg.Actions["removeFolders"] = removeFolders(d)
@@ -53,7 +53,7 @@ func removeFolders(d catalog.Dialect) engine.Action {
 	item := gql.NewInputObject(gql.InputObjectConfig{Name: "FolderRemovalInput", Fields: gql.InputObjectConfigFieldMap{
 		"id": {Type: gql.NewNonNull(gql.ID)}, "name": {Type: gql.NewNonNull(gql.String)}, "previous": {Type: gql.ID, Description: "原上级，根目录用 null。"},
 	}})
-	return engine.Action{Resource: "AppFolder", ByQuery: true, TargetFields: map[string]string{"name": "name", "previous": "parent_id"}, Type: gql.NewNonNull(gql.Boolean), Description: "删除显式指定的 1 至 200 个文件夹或筛选结果。默认将内容移到最近保留的上级，recursive 为真时删除全部子树。", Args: gql.FieldConfigArgument{
+	return engine.Action{Resource: "AppFolders", ByQuery: true, TargetFields: map[string]string{"name": "name", "previous": "parent_id"}, Type: gql.NewNonNull(gql.Boolean), Description: "删除显式指定的 1 至 200 个文件夹或筛选结果。默认将内容移到最近保留的上级，recursive 为真时删除全部子树。", Args: gql.FieldConfigArgument{
 		"items": {Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(item)))}, "recursive": {Type: gql.Boolean},
 	}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 		expected, args, err := folderItems(a)

@@ -39,16 +39,26 @@ cfg := gql2sql.Config{
 }
 ```
 
-- PostgreSQL 默认使用当前 schema，MySQL 使用当前数据库，SQLite 使用 main。默认跳过视图、无主键或复合主键表、内部版本表 `__gql2sql_revisions` 和旧版 `gql_clock_` 表，以及不符合引擎标识符和主键类型要求的表。类型名保留表名单复数并转 PascalCase，字段转 camelCase。`Config.StripTablePrefixes` 只去掉最长匹配前缀一次。显式指定 `Resource.PublicName` 时直接用该公开名，授权仍使用资源标识 `Resource.Name`。
-- 自动公开支持的标量列，生成查询、计数、分组、平均值、求和、最值与可执行的写操作。主键和生成列不进入更新输入。删除默认生成，资源可通过 `Operations` 限制操作，执行仍须通过 `Policy`。新增的普通列在下次构建时也会公开，应在迁移发布前配置敏感列的屏蔽规则。
+- PostgreSQL 默认读取当前 schema，MySQL 读取当前数据库，SQLite 读取 main。自动发现默认跳过视图、无主键或复合主键表，以及名称或主键类型不受支持的表。
+- `__gql2sql_` 是唯一的内部表前缀，匹配时忽略大小写。配置表 `__gql2sql_config` 和版本表 `__gql2sql_revisions` 不进入业务目录，也不能显式注册。其他表按普通发现规则处理。
+- 类型名保留表名单复数并转 PascalCase，字段转 camelCase。`Config.StripTablePrefixes` 只去掉最长匹配前缀一次。显式指定 `Resource.PublicName` 时直接用该公开名，授权仍使用资源标识 `Resource.Name`。
+- 自动公开支持的标量列，生成查询、计数、分组、平均值、求和、最值与可执行的写操作。主键和生成列不进入更新输入。通过 `Operations` 限制操作，执行仍须通过 `Policy`。新增的普通列在下次构建时也会公开，应在迁移发布前配置敏感列的屏蔽规则。
 - 默认将 `tenant_id` 作为租户列并从公开字段中移除。其他租户键需要像示例一样声明。默认发现两张公开资源之间指向单列主键的物理外键。`category_id` 生成 `category`；没有 `_id` 后缀时使用列名加 `Ref`。被引用的对象也会生成按来源表名命名的反向集合，例如 `Categories.products`。指向可见单列主键的关联列在 GraphQL 中使用 ID。屏蔽关联列会同时移除两个方向的自动关系。
-- 已有应用可继续使用 `Config.Resources` 逐表声明白名单。设置该切片会沿用显式模式；自动发现时使用 `Discovery.Overrides` 只填写例外。
+- 只允许指定表时，用 `Config.Resources` 逐表声明白名单。采用自动发现时，用 `Discovery.Overrides` 配置例外。两者互斥。
 
 `*.password_hash` 按物理列名精确匹配，作用于自动发现的表和已登记视图。允许当前没有匹配列，后续重建时新增表也受约束。普通 `users.private_note` 仍检查列是否存在。排除规则在推导关联、筛选、排序和写入输入前生效。与显式公开列或独立表函数结果列冲突时构建失败。规则不解析正则表达式，不会识别改名后的敏感数据或自定义业务动作返回的内容。
 
 ### 覆盖规则
 
-宿主策略用 `Access.Resource` 区分资源，GraphQL 客户端用 `PublicName` 查询。两张表的默认资源名可能相同，例如 `user` 和 `users`。此时构建会列出冲突的物理表。请在 `Discovery.Overrides` 中分别配置 `{Table: "user", Name: "user"}` 和 `{Table: "users", Name: "users"}`，并核对策略匹配的名称。两个根字段仍分别是 `user` 和 `users`。
+`Resource.Name` 默认把完整物理表名转为 PascalCase，保留前缀和单复数。宿主策略通过 `Access.Resource` 读取它。去前缀和 `PublicName` 只影响 GraphQL 公开名。下表假设配置了 `StripTablePrefixes: []string{"app_"}`。
+
+| 物理表 | 权限资源标识 | GraphQL 根字段 |
+|---|---|---|
+| `user` | `User` | `user` |
+| `users` | `Users` | `users` |
+| `app_order_items` | `AppOrderItems` | `orderItems` |
+
+需要固定权限标识时显式填写 `Name`。同一实例的资源标识必须唯一。例如 PostgreSQL 的 `da` 和 `DA` 都会得到 `Da`。同时公开两张表时，给其中一张指定独立的 `Name` 和 `PublicName`。
 
 `Discovery.Overrides` 用物理表名匹配。对自动推断的 `Fields`、`Writable`、`Groups` 和 `Sums`，省略切片表示继承，显式给出切片表示指定范围。例如只开放商品读取和统计，可以保留字段推断，仅设置操作：
 
@@ -58,7 +68,22 @@ Discovery: &gql2sql.Discovery{Overrides: []gql2sql.Resource{{
 }}},
 ```
 
-启用 `Discovery.CompositeReads` 后，有复合主键的表也可生成集合查询、聚合与快照订阅，默认排序会补齐全部主键列。全部主键列公开且为受支持的标量时，`id` 接受[完整复合主键](operations.md#复合主键查询)。游标翻页和通用写入仍要求单列主键。SQLite、MySQL 和 PostgreSQL 每张表一次读取外键约束，按约束及列序区分单列和复合外键。复合外键仅当整组列都公开时生成正反向关联。两端均有单列主键且允许读取和更新时，可沿[复合外键](transactions.md#复合外键)更新关联记录。SQLite 省略目标列时按目标表主键顺序配对。启用 `TableRelationNames` 可按目标表名公开无歧义的单列关联。配置和示例见 [PostgreSQL 多 schema 发现](postgres.md) 和 [AdventureWorks](adventureworks.md)。
+### 声明可用操作
+
+`Operations` 是标准操作白名单，取值为 `get`、`list`、`count`、`stats`、`create`、`update`、`delete`。省略时，自动发现的普通表默认支持删除，显式注册的 `Config.Resources` 默认禁止删除。指定列表后只开放列出的操作，仍须满足主键、可写列、只读模式等约束。视图始终只读。
+
+下面的显式资源允许查询和删除。请求删除时，引擎还会核对当前用户的 [Policy](policy.md) 和行范围。
+
+```go
+Resources: []gql2sql.Resource{{
+    Table: "products", Fields: []string{"id", "name"},
+    Operations: []string{"get", "list", "delete"},
+}},
+```
+
+### 复合主键与关联
+
+启用 `Discovery.CompositeReads` 后，有复合主键的表也可生成集合查询、聚合与快照订阅，默认排序会补齐全部主键列。全部主键列公开且为受支持的标量时，`id` 接受[完整复合主键](operations.md#复合主键查询)。游标翻页和通用写入仍要求单列主键。SQLite、MySQL 和 PostgreSQL 按表集合批量读取外键约束，按约束及列序区分单列和复合外键。复合外键仅当整组列都公开时生成正反向关联。两端均有单列主键且允许读取和更新时，可沿[复合外键](transactions.md#复合外键)更新关联记录。SQLite 省略目标列时按目标表主键顺序配对。启用 `TableRelationNames` 可按目标表名公开无歧义的单列关联。配置和示例见 [PostgreSQL 多 schema 发现](postgres.md) 和 [AdventureWorks](adventureworks.md)。
 
 建表后先完成迁移，再调用 `New`。实例不会监听 DDL，滚动发布时要让所有实例重新生成同一份 schema。发布前用自省检查新增列、写入输入和根操作。拼错排除表名、重复覆盖同一张表或同时使用显式资源和发现配置，会导致构建失败。
 

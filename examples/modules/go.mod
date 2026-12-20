@@ -19,7 +19,6 @@ require (
 	github.com/gql-go/graphql v0.17.0 // indirect
 	github.com/graph-gophers/dataloader v5.0.0+incompatible // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
-	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/nautilus/gateway v0.5.6 // indirect
 	github.com/nautilus/graphql v0.0.27 // indirect

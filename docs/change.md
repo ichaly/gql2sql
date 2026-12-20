@@ -47,6 +47,6 @@ cfg.Revision = read
 | MySQL | 行级触发器。InnoDB 级联不触发子表触发器，必须登记会修改子表的父表，扩展合并读取相关祖先版本。有租户的父表需有对应的租户外键约束。TRUNCATE 不触发更新 |
 | SQLite | 行级触发器。整表删除使用 DELETE。REPLACE 可能隐式删除旧行，优先使用 UPSERT，否则须确保所有写连接启用递归触发器 |
 
-使用旧版独立时钟的库先停用旧缓存，迁移并验证共享版本，再切换所有应用。旧时钟和触发器由宿主安排清理。恢复历史副本、MySQL TRUNCATE 或绕过触发器导入时，先停用缓存并重新建立版本基线。使用外接缓存时还要轮换 `CacheNamespace` 或清理对应的共享键。只重启应用会保留 Redis 中的旧数据。幂等迁移不会主动改变完好资源的版本。
+恢复历史副本、MySQL TRUNCATE 或绕过触发器导入时，先停用缓存并重新建立版本基线。使用外接缓存时还要轮换 `CacheNamespace` 或清理对应的共享键。只重启应用会保留 Redis 中的旧数据。幂等迁移不会主动改变完好资源的版本。
 
 [版本表设计与测量](spec/24-revisions.md) · [扩展源码](../extensions/trigger/trigger.go) · [缓存条件](cache.md) · [返回模块目录](../README.md)

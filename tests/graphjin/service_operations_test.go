@@ -30,10 +30,10 @@ func TestServiceOperations(t *testing.T) {
 			agentFixture{"accounts", "id INTEGER PRIMARY KEY,tenant VARCHAR(2)", "(1,'A'),(2,'B')", "id"},
 			agentFixture{"artifacts", "id VARCHAR(32) PRIMARY KEY,tenant VARCHAR(2),name VARCHAR(16),content VARCHAR(16),owner_id VARCHAR(12)", "('base','B','private','hidden','user_2')", "id name content owner_id"})
 		cfg.Resources[0].Writable = []string{"name"}
-		cfg.Resources[0].Delete = true
+		cfg.Resources[0].Operations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
 		artifacts := &cfg.Resources[len(cfg.Resources)-1]
 		artifacts.Writable = []string{"name", "content"}
-		artifacts.Delete = true
+		artifacts.Operations = []string{"get", "list", "count", "stats", "create", "update", "delete"}
 		artifacts.Presets = []string{"owner_id"}
 		cfg.Policy = func(_ context.Context, a engine.Access) (engine.Grant, error) {
 			g := engine.Grant{Tenant: "A"}

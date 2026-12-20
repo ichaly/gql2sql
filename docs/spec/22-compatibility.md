@@ -121,7 +121,7 @@ CMS 元数据投影初测两组耗时增加约 5%。新旧二进制交替重测�
 
 [控制台](../../extensions/console/catalog.go)按目录顺序生成有类型的结果，按选集读取约束和组装列。宿主规则按表名建立索引，配置覆盖统一检查关联键和中间表范围，历史读取和发布共用精确版本匹配。复用宿主配置时，生成的管理字段必须留在工作区，尝试合并后触发重复注册，已撤回该尝试。[权限用例](../../extensions/console/workspace_test.go)覆盖三个关联入口的允许列、未授权列、租户列和排除列，验证失败不污染宿主。
 
-[网关](../../extensions/gateway/relation.go)统一批量关联的投影与请求参数，按需保存响应路径。对待补查的键和未完成的批次使用相同的逆向压缩逻辑，不搬动未访问的尾部。保留文档预算、单页上限、安全错误和空值传播。对照两个模块的 `go doc -all`，唯一移除的公开入口是 `gateway.New`。[双 HTTPS 服务测试](../../extensions/gateway/gateway_test.go)已通过 `gateway.Compose` 接入。
+[网关](../../extensions/gateway/relation.go)统一批量关联的投影与请求参数，按需保存响应路径。对待补查的键和未完成的批次使用相同的逆向压缩逻辑，不搬动未访问的尾部。保留文档预算、单页上限、安全错误和空值传播。网关通过 `gateway.Compose` 组合服务。[双 HTTPS 服务测试](../../extensions/gateway/gateway_test.go)已通过 `gateway.Compose` 接入。
 
 ### 行为对照
 
@@ -246,7 +246,7 @@ Go 1.27.4，macOS arm64，Apple M1 Max，`GOMAXPROCS=10`，默认构建。用同
 
 **生成结果**　用 Go 文件覆盖分别加载修改前后的两个模块，同一 SQLite 库定义下获取真实自省结果。仅将含名称的自省成员按名称排列后逐项比较。迁移示例 34 个类型、含列表游标、计数和 4 个写操作的 OpenAPI 示例 50 个类型完全一致。迁移示例为 products 表新增可空的 `code VARCHAR(24)`，原始 HCL、快照摘要、计划摘要、DDL 顺序、删除标记及事务标记全部一致。
 
-**行为验证**　三库运行 [TestMigrate](../../extensions/migrate/migrate_test.go)、[TestMigrateSources](../../extensions/migrate/sources_test.go) 和 OpenAPI 回环测试。标准客户端通过真实自省验证[迁移](../../tests/client/migrate.mjs)和[外部读写](../../tests/client/openapi.mjs)。GraphJin 固定版本的原始写入文档另由 TestGraphJinOpenAPIWrites 验证。CMS 专项每库 10 项，共 30/30，覆盖自省与独立 SQL、通知、健康检查、搜索、单例、文件和补货审核。普通宿主不建生成表，审批与库存用例按需建表后清理。旧库不自动删表。
+**行为验证**　三库运行 [TestMigrate](../../extensions/migrate/migrate_test.go)、[TestMigrateSources](../../extensions/migrate/sources_test.go) 和 OpenAPI 回环测试。标准客户端通过真实自省验证[迁移](../../tests/client/migrate.mjs)和[外部读写](../../tests/client/openapi.mjs)。GraphJin 固定版本的原始写入文档另由 TestGraphJinOpenAPIWrites 验证。CMS 专项每库 10 项，共 30/30，覆盖自省与独立 SQL、通知、健康检查、搜索、单例、文件和补货审核。普通宿主不建生成表，审批与库存用例按需建表后清理。
 
 **严格对照**　`scripts/test-graphjin.sh --require-all` 按项目契约 PostgreSQL 202/202、MySQL 162/162、SQLite 162/162，合计 526/526。上游原文直接执行分别为 15、6、6 项，显式翻译分别为 144、99、96 项。未改动契约、上游原文及判定脚本。根包、网关和两个扩展经 `go list -deps .` 核对均未引入示例包。
 
@@ -472,7 +472,7 @@ SQLite 第二组在相同进程轮换三种实现，读取前后用 runtime.MemS
 
 - [TestReviewTransaction](../../runs_test.go) 三库竞态新增 3/3。新问题写入后在同一事务调用宿主，返回错误时验证固定提案及其占位撤销，在线工作仍能完成，审计中无残留问题。与 TestRunReview、TestPendingReviews 合计 9/9。没有注册回调时不增加 SQL。
 - [TestReviewInbox](../../examples/cms/approval_test.go) 三库竞态新增 3/3。错误归属不产生提案，同账号重试相同任务槽成功。四种结束路径均核对列表形状、接收人隔离和实际数据。英文账号开启邮件仍无审批邮件，拒绝后保留已读历史。与 TestHeldFlow、TestAITool 合计 9/9。在线工具询问和固定提案使用同一回调，结清由示例数据库在状态离开待审时处理。普通任务、续租与文本片段不执行收件箱更新。
-- [收件箱](23-directus.md#审批通知入口)从实际自省重建两套客户端，验证文档查询、只读字段和受限更新输入。临时 Go overlay 复用 ce0e452 建表代码在三库生成旧库，验证迁移前拒绝启动，新增列和索引、安装结清触发器并替换入队触发器后重启。旧、新两条普通邮件均存在，驳回后的审批已读且未入邮件队列，3/3。升级只验证示例数据库。
+- [收件箱](23-directus.md#审批通知入口)从实际自省重建两套客户端，验证文档查询、只读字段和受限更新输入。
 
 - 另用临时测试生成 10,000 条普通通知和一条审批通知。对触发器内同一条 UPDATE 做执行计划检查，SQLite、PostgreSQL 和 MySQL 均选用 notification_review 索引。实际执行只修改一行，独立 SQL 确认 10,000 条普通通知仍未读。没有测量整次审批延迟。
 - 三库双存储浏览器专项 126/126。每组 21 项，核对审批、通知、评论、邮件、补货和 AI 交互。首次定位失败源于列表裁去隐藏列，收件箱现独立读取审批关联与阅读状态，重建后六组全部通过。属于既有场景增强。
@@ -1546,6 +1546,8 @@ CMS 构建和类型检查通过。SQLite、PostgreSQL、MySQL 分别使用内联
 
 2026-12-17，前一阶段三库严格集成仍为 526/526，本批不改集成预期，不把上批完整矩阵算为本版本执行。新增 [GraphJin identifier_mapping](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/identifier_mapping_test.go#L37-L76) 四个编译器来源位置的[项目对照](../../tests/graphjin/identifiers_test.go)。上游通过指令选择 schema，分别以 crm 和 customer 引用同一实体，要求物理标识不能串表。项目由宿主绑定物理表，公开单一名称。三库竞态核对 da.id、CRM.Id 的外键，互换 id 与 name 响应别名，聚合重命名，以及逐次新增、更新、删除后直接查询物理表和未修改行。初次测试把主键写入 Writable 被拒绝，按主键独立输入契约修正。PostgreSQL 另用 WithSchemas 在一条查询内同时读取 public.da 和 Archive.DA，公开名分别为 da 与 archivedDa。未运行上游仓库型数据库方言，不计入其方言通过数。
 
+[大小写与跨 schema 用例](../../tests/graphjin/identifiers_test.go)同时使用 `public.da` 和 `"Archive"."DA"`。两个物理名默认都得到权限标识 `Da`，为归档表显式设置 `Name: "ArchiveDa"` 和 `PublicName: "archivedDa"`。查询根字段、记录及写后 SQL 断言保持不变。
+
 [CMS 专项](../../tests/cms/content.spec.ts)在三库各通过三条流程用例，再分别验证同名键时禁用保存和第五步数字引用。直接突变重名失败后 SQL 仍为原键。步骤 1 的命名使数字 1 不再可用，未命名的步骤 4 仍返回 39。另一条流程使用相同的 subtotal，首步引用其他流程输出只能得到 undefined。逐项比对触发动作、记录编号、目标状态及账号投影。清除键后查询历史仍保留原键。三库宿主竞态验证拒绝保留名及格式错误，201 步纯内置流程仍一次读图、一次写记录。流程注册与运行均留在样例宿主。
 
 ## 流程与只读授权阶段回归
@@ -1934,7 +1936,7 @@ Go 回归首轮把临时目录下的源码备份当成了包，命令退出失�
 
 ## 语言字段映射
 
-2026-12-16，SQLite、PostgreSQL 18、MySQL 8.4.2 各通过 9 项[翻译专项](../../tests/cms/content.spec.ts)。界面保存名称和方向来源后，独立 SQL 检查当前租户的两列。自省重建的客户端校验请求，管理员改名后未保存的译文、语言代码与另一租户的版本和数据保持不变。另测字段清空、空名称、不可识别的方向值和禁止映射租户列。语言选项、标签和方向共用原有分页快照与版本订阅。宿主[旧库测试](../../examples/cms/accounts_test.go)逐列移除映射与名称，再恢复列并检查启动。
+2026-12-16，SQLite、PostgreSQL 18、MySQL 8.4.2 各通过 9 项[翻译专项](../../tests/cms/content.spec.ts)。界面保存名称和方向来源后，独立 SQL 检查当前租户的两列。自省重建的客户端校验请求，管理员改名后未保存的译文、语言代码与另一租户的版本和数据保持不变。另测字段清空、空名称、不可识别的方向值和禁止映射租户列。语言选项、标签和方向共用原有分页快照与版本订阅。宿主[结构校验测试](../../examples/cms/accounts_test.go)逐列移除映射与名称，再恢复列并检查启动。
 
 完成映射调整后，三库内联和本地 S3 六组浏览器各通过 158 项，共 948 次。PostgreSQL 与 MySQL 两种存储的宿主专项竞态测试均通过。此轮浏览器全量使用加入条件公式前的宿主，公式与映射组合的验收范围见[条件聚合](#条件聚合)。
 
@@ -1979,7 +1981,7 @@ Go 回归首轮把临时目录下的源码备份当成了包，命令退出失�
 
 2026-12-16，[浏览器测试](../../tests/cms/content.spec.ts)在 SQLite、PostgreSQL 18、MySQL 8.4.2 的内联及本机 S3 环境各通过 152 项，共 912 次。工作台用自省构建客户端，验证包含原文修改、英文修改和法文新增的单份突变。另一会话抢先修改英文时，第一根原文修改及其历史写入回滚。独立 SQL 核对标题、正文、译文与活动数，失败后可继续编辑。
 
-201 个译本的进度查询分两页，第二页带分组游标，最后一项显示 2/2。查询按语言读取 `countTitle`、`countBody`，浏览器断言未选取正文。验证单独编辑和并排编辑的语言方向跨会话更新，草稿仍在。完整浏览器测试启动后补充了旧库启动检查，另用 [TestLegacyLanguageDirection](../../examples/cms/accounts_test.go) 验证 SQLite 缺列时拒绝启动、补列后保留全部八条语言记录。
+201 个译本的进度查询分两页，第二页带分组游标，最后一项显示 2/2。查询按语言读取 `countTitle`、`countBody`，浏览器断言未选取正文。验证单独编辑和并排编辑的语言方向跨会话更新，草稿仍在。[TestRequiredLanguageColumns](../../examples/cms/accounts_test.go) 验证 SQLite 缺列时拒绝启动、补列后保留全部八条语言记录。
 
 [聚合回放](../../tests/graphjin/compiler_test.go)在 SQLite、上游 PostgreSQL 和 MySQL 三库各执行十份编译器文档。独立样本中本租户价格至少 10 的三条记录总价 54，最晚日期为 2026-01-03。按名称合计得到首组 29，按二倍金额表达式排序得到 58，按未选取的合计排序核对前三组。每份查询一条数据 SQL，五个无效选集各零条。原文和显式映射各 2,111 个源码位置与变更前逐项状态一致。新增对照不计入严格通过数。
 
@@ -2312,7 +2314,7 @@ Apple M1 Max，SQLite，50 条父记录，其他测试结束后单独运行三�
 
 [CMS 表单](../../examples/cms/ui/src/NestedRows.vue)按外键元数据区分同一对集合的多条关系。三库定向测试创建作者的两条推荐，SQL 对照推荐方向。分别展开两处引用，核对各自的推荐理由和必填外键不提供移出。跨租户目标拒绝写入。三级新增的错误定位到第二篇文章的第一条译文，纠正后整批保存。
 
-2026-12-16，`sh scripts/test.sh` 通过，根模块、网关、示例宿主、GraphJin 回放模块的常规测试、构建与 vet 通过。CMS 构建和测试脚本严格类型检查通过。SQLite、PostgreSQL 18、MySQL 8.4.2 各跑内联与本地 S3 兼容存储，六组各 145 项通过，共 870 次。另有四组 PostgreSQL 和 MySQL 的宿主竞态测试通过。旧示例库需补推荐关系表、索引和相关策略约束，详见[多条外键](../cms.md#多条外键指向同一集合)。
+2026-12-16，`sh scripts/test.sh` 通过，根模块、网关、示例宿主、GraphJin 回放模块的常规测试、构建与 vet 通过。CMS 构建和测试脚本严格类型检查通过。SQLite、PostgreSQL 18、MySQL 8.4.2 各跑内联与本地 S3 兼容存储，六组各 145 项通过，共 870 次。另有四组 PostgreSQL 和 MySQL 的宿主竞态测试通过。详见[多条外键](../cms.md#多条外键指向同一集合)。
 
 Apple M1 Max，SQLite，`go test -run '^$' -bench '^BenchmarkChildInsert$' -benchmem -count=3 .`。两层与三层的中位数分别为 498 和 734 µs/op，上一版为 492 和 693 µs/op。两组分配次数中位数仍为 4,281 和 5,890。测试时并行负载不同，未验证延迟改善。没有为定位多行约束失败拆分批量 SQL。
 
@@ -2582,7 +2584,7 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 2026-12-16，原 `Grant.ReadAny` 改为 [Grant.MatchAny](../policy.md#合并多列行条件)，调用方同步迁移。查询、更新、删除复用同一组 SQL 条件。更新输入和派生列均检查分支用到的列。三库 [TestMatchAnyWrites](../../policy_set_test.go) 以 6 行数据检查两组配对条件，独立 SQL 确认恰好两行被修改和删除，交叉组合、不同租户和停用行保留。只读集合和范围仍不能用于写入。
 
-[CMS 示例](../../examples/cms/policies.go)通过已有账号查询取回分类和作者。单维度用整数集合，混合条件按分类、作者稳定排序，保留字段之间及写入与筛选之间的交集。新增须能确定唯一预设。保留数据升级时按[策略权限表迁移说明](../cms.md#访问策略)增加作者关系与唯一约束。尚缺通用行条件编辑器、任意字段预设和完整关联权限。
+[CMS 示例](../../examples/cms/policies.go)通过已有账号查询取回分类和作者。单维度用整数集合，混合条件按分类、作者稳定排序，保留字段之间及写入与筛选之间的交集。新增须能确定唯一预设。尚缺通用行条件编辑器、任意字段预设和完整关联权限。
 
 [TestDerivedWritePaths](../../cms_test.go) 在三库用派生列作为分支条件。表级字段检查和单条记录可编辑字段都排除源字段，尝试更新在解析暂存输入前失败。批量写入、关联写入与普通更新共用授权检查。
 
@@ -2598,7 +2600,7 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 ## 单策略多分类
 
-2026-12-16，[CMS 宿主](../../examples/cms/policies.go) 保留一条权限一个分类的存储方式，将分类加入策略权限唯一约束。内部生成列把不限分类映射为 `*`，避免空值无法去重，也不占用整数编号。引擎仍用 `IDSet` 合并后的范围，账号读取沿用原查询。旧库按[迁移说明](../cms.md#访问策略)更新。
+2026-12-16，[CMS 宿主](../../examples/cms/policies.go) 保留一条权限一个分类的存储方式，将分类加入策略权限唯一约束。内部生成列把不限分类映射为 `*`，避免空值无法去重，也不占用整数编号。引擎仍用 `IDSet` 合并后的范围，账号读取沿用原查询。
 
 [宿主测试](../../examples/cms/accounts_test.go) `TestPolicies/categories` 验证同一策略同一字段的多分类并集、跨字段交集、撤销单项、重复插入、更新冲突、不限分类的重复授权，以及多个新增分类候选时不写入。文档中的批量授权突变在 SQLite 真实自省重建的 GraphQL.js 客户端通过校验，实际执行后用 SQL 核对两条记录，生成列未向客户端公开。
 
@@ -2606,7 +2608,7 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 [BenchmarkAccountPolicies](../../examples/cms/accounts_test.go) 对比同一账号经角色和个人同时获得 32 个商品分类的修改权限。在 Apple M1 Max、Go 1.27.4、GOMAXPROCS=2、SQLite 临时文件库上，每组 3 轮，每轮 500 ms。单策略 32 条授权的中位数为 596 µs、20,958 B、644 次分配。32 个策略各一条为 615 µs、20,951 B、643 次分配。两组均核对有效范围包含 32 个分类，差异不足以判定提速。
 
-**最终回归**　SQLite、PostgreSQL 18 和 MySQL 8.4.2 的内联及 S3 兼容存储六组浏览器测试各通过 132 项，共 792 次。首次单跑 PostgreSQL 和 MySQL 宿主测试时临时库尚未初始化，未计为通过。按完整流程初始化后，两个数据库的四组宿主竞态测试均通过。SQLite 另验旧库缺列时报迁移错误且原记录保留。项目 `scripts/test.sh`、CMS 构建、类型检查、宿主测试、竞态、vet 和构建通过。尚未开放任意字段的行条件表达式。
+**最终回归**　SQLite、PostgreSQL 18 和 MySQL 8.4.2 的内联及 S3 兼容存储六组浏览器测试各通过 132 项，共 792 次。首次单跑 PostgreSQL 和 MySQL 宿主测试时临时库尚未初始化，未计为通过。按完整流程初始化后，两个数据库的四组宿主竞态测试均通过。SQLite 另验缺列时拒绝启动且原记录保留。项目 `scripts/test.sh`、CMS 构建、类型检查、宿主测试、竞态、vet 和构建通过。尚未开放任意字段的行条件表达式。
 
 ## 关联筛选与续读
 
@@ -2710,7 +2712,7 @@ Apple M1 Max，SQLite，Go 1.27.4。`BenchmarkAccountPolicies` 在同一角色�
 
 2026-12-16，[M02](14-mutation.md#按请求提供新增默认值) 的新增默认值在批次内解析一次。授权、绑定、校验和派生列复用标准写入路径。SQLite、PostgreSQL 18、MySQL 8.4.2 分别对照四条记录，核对省略字段、显式零值和 null、upsert、嵌套新增以及无效默认值在数据 SQL 前拒绝。
 
-[示例宿主](../../examples/cms/field_defaults.go) 仅在原账号查询中追加有效策略的配置。账号和角色可同时提供相同的值，冲突要求调用方显式填写。预设不能替代列权限。旧示例库需要先增加 `app_field_defaults`。
+[示例宿主](../../examples/cms/field_defaults.go) 仅在原账号查询中追加有效策略的配置。账号和角色可同时提供相同的值，冲突要求调用方显式填写。预设不能替代列权限。
 
 [H05](19-permission.md#上游分析分区对照) 从固定版本提取五个原始文档，三个临时库的 `TestReplay/数据库/partitions` 竞态检查通过。上游仅对 PostgreSQL 计分。无过滤条件的两项预期拒绝保持独立记录。[控制台](../console.md)分别在三库检查未绑定策略和四种授权组合，宿主及附加策略取交集。
 

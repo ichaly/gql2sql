@@ -1,6 +1,21 @@
 package gql2sql
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
+
+func TestAccessFields(t *testing.T) {
+	a := Access{Reads: []string{"title", "id"}, Filters: []string{"id", "status"}, Inputs: []string{"title", "stock"}, Measures: []string{"price", "stock"}}
+	fields := a.Fields()
+	if !slices.Equal(fields, []string{"id", "price", "status", "stock", "title"}) {
+		t.Fatal(fields)
+	}
+	fields[0] = "other"
+	if !slices.Equal(a.Reads, []string{"title", "id"}) || a.Filters[0] != "id" || a.Fields()[0] != "id" {
+		t.Fatal("field union changed purpose-specific permissions")
+	}
+}
 
 func TestCoversFields(t *testing.T) {
 	a := Access{publicFields: map[string]rowField{"id": {name: "id"}, "unit_price": {name: "unitPrice"}}}

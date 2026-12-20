@@ -17,14 +17,14 @@ func (my *model) checksPatch(patch map[string]any) bool {
 
 // A nil patch means insert, including database defaults. A batch supplies
 // the columns of its CASE assignments instead of individual row patches.
-func trackWrites[V any](ctx context.Context, m *model, ids []any, patch map[string]V) {
-	for _, col := range m.Acyclic {
+func (my *model) trackWrites[V any](ctx context.Context, ids []any, patch map[string]V) {
+	for _, col := range my.Acyclic {
 		if _, ok := patch[col]; ok || patch == nil {
-			m.trackRows(ctx, col, ids)
+			my.trackRows(ctx, col, ids)
 		}
 	}
-	if m.validateRows != nil {
-		m.trackRows(ctx, "", ids)
+	if my.validateRows != nil {
+		my.trackRows(ctx, "", ids)
 	}
 }
 
@@ -88,7 +88,7 @@ func (my Tree) LockAncestors(ctx context.Context, r Runner, d catalog.Dialect, t
 	c.args = slices.Clip(roots)
 	if len(extra) > 0 {
 		c.args = make([]any, 0, len(roots)+n+1)
-		next = "CASE WHEN " + inList(&c.statement, key, roots) + " THEN " + col + " END AS " + col
+		next = "CASE WHEN " + c.inList(key, roots) + " THEN " + col + " END AS " + col
 		c.args = append(append(c.args, roots...), extra...)
 	}
 	seed := key + " IN " + catalog.BindRows(d, 1, n, len(c.args)-n)

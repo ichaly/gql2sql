@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +39,9 @@ func TestDiscovery(t *testing.T) {
 			table("categories", "id INTEGER PRIMARY KEY,label VARCHAR(20)")
 			table("products", "id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,category_id INTEGER,reviewer_id INTEGER,price SMALLINT,secret VARCHAR(40), FOREIGN KEY(category_id) REFERENCES categories(id)")
 			table("private_notes", "id INTEGER PRIMARY KEY, note VARCHAR(50)")
+			table("gql_clock_events", "id INTEGER PRIMARY KEY")
+			table("__gql2sql_private", "id INTEGER PRIMARY KEY")
+			exec(t, db, "INSERT INTO gql_clock_events VALUES(7)")
 			key := map[string]string{"pgx": "serial primary key", "mysql": "integer primary key auto_increment", "sqlite": "integer primary key"}[d.driver]
 			table("tickets", "id "+key)
 			table("ledger", "part INTEGER,seq INTEGER, PRIMARY KEY(part,seq)")
@@ -45,7 +49,15 @@ func TestDiscovery(t *testing.T) {
 			exec(t, db, "INSERT INTO products VALUES(1,'A',1,1,3,'secret'),(2,'B',1,1,9,'hidden')")
 			ctx := context.WithValue(t.Context(), identity{}, "A")
 			cfg := engine.Config{Policy: policy}
+			names, err := cfg.CatalogTables(ctx, db, d.dialect)
+			if err != nil || slices.Contains(names, "__gql2sql_private") || !slices.Contains(names, "gql_clock_events") {
+				t.Fatal(names, err)
+			}
 			first := setup(t, db, d.dialect, &cfg)
+			events := success(t, first.Execute(ctx, "{gqlClockEvents(id:7){id}}", "", nil))
+			if got, _ := json.Marshal(events); string(got) != `{"gqlClockEvents":[{"id":"7"}]}` {
+				t.Fatal(events)
+			}
 			success(t, first.Execute(ctx, "mutation{tickets(insert:{}){id}}", "", nil))
 			data := success(t, first.Execute(ctx, "{products{category{label} price} totals:privateNotes{countRows} summary:products{sumPrice}}", "", nil))
 			if len(data["products"].([]any)) != 1 || data["summary"].([]any)[0].(map[string]any)["sumPrice"] != "3" {

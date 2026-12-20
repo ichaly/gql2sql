@@ -259,9 +259,9 @@ func TestNestedJSONMember(t *testing.T) {
 		keys := map[string]engine.JSONKey{"event.data.value": {Type: gql.Float, Aggregate: true}, "event.data.label": {Type: gql.String}}
 		cfg := engine.Config{Resources: []engine.Resource{{Table: "signals", Tenant: "tenant_id", Fields: []string{"id", "payload"}, JSONKeys: map[string]map[string]engine.JSONKey{"payload": keys}}},
 			Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-				if ctx.Value(denied{}) != nil && slices.Contains(a.Fields, path) {
-					if a.PublicField(path) != "eventDataValue" || !slices.Contains(a.Fields, "payload") {
-						t.Error(a.Fields)
+				if ctx.Value(denied{}) != nil && slices.Contains(a.Fields(), path) {
+					if a.PublicField(path) != "eventDataValue" || !slices.Contains(a.Fields(), "payload") {
+						t.Error(a.Fields())
 					}
 					return engine.Grant{}, errors.New("hidden path")
 				}

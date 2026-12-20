@@ -100,7 +100,6 @@ func (my tableRelation) joinGrant(ctx context.Context, e *Engine, access Access)
 		access.Filters = append(access.Filters, k.child)
 	}
 	access.Action = "list"
-	access.Fields = slices.Concat(access.Reads, access.Filters)
 	g, err := e.authorize(ctx, my.target.model, access)
 	if err == nil {
 		err = my.checkPartition(g, nil)

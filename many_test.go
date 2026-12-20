@@ -47,11 +47,11 @@ func TestMany(t *testing.T) {
 			exec(t, db, "INSERT INTO member_badges VALUES('A',1,1,1),('A',1,2,1),('A',1,3,1),('A',2,1,0),('B',2,1,1),('A',2,2,1)")
 			var deny string
 			cfg := engine.Config{Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-				if a.Resource == deny || slices.Contains(a.Fields, "forbidden") {
+				if a.Resource == deny || slices.Contains(a.Fields(), "forbidden") {
 					return engine.Grant{}, errors.New("denied")
 				}
 				g := engine.Grant{Tenant: "A"}
-				if a.Resource == "MemberBadge" {
+				if a.Resource == "MemberBadges" {
 					g.Match = map[string]any{"active": 1}
 				}
 				return g, nil
@@ -62,7 +62,7 @@ func TestMany(t *testing.T) {
 			cfg.Extensions = nil
 			counter := &counting{Runner: db}
 			const group = `{members(where:{badges:{and:[{label:{eq:"one"}},{id:{eq:2}}]}}){id}}`
-			for _, deny = range []string{"Member", "MemberBadge", "Badge"} {
+			for _, deny = range []string{"Members", "MemberBadges", "Badges"} {
 				if members.CanFilter(t.Context(), "badges") || len(e.ExecuteOn(t.Context(), counter, group, "", nil).Errors) == 0 || counter.queries.Load() != 0 {
 					t.Fatal("forbidden filter", deny)
 				}
@@ -173,7 +173,7 @@ func TestMany(t *testing.T) {
 			if fmt.Sprint(data["members"]) != "[map[badges:[map[members:[map[badges:[map[label:one]]]]]]]]" || counter.queries.Load() != 1 {
 				t.Fatalf("nested collections: SQL=%d data=%v", counter.queries.Load(), data)
 			}
-			for _, deny = range []string{"Member", "MemberBadge", "Badge"} {
+			for _, deny = range []string{"Members", "MemberBadges", "Badges"} {
 				if len(e.Execute(t.Context(), "{members{badges{id}}}", "", nil).Errors) == 0 {
 					t.Fatal(deny)
 				}
@@ -432,11 +432,11 @@ func relatedCursor(t *testing.T, db *sql.DB, d catalog.Dialect, base engine.Poli
 	e := setup(t, db, d, &engine.Config{Refresh: 10 * time.Millisecond, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 		g, err := base(ctx, a)
 		switch a.Resource {
-		case "Badge":
+		case "Badges":
 			if target.Load() {
 				g.Match = map[string]any{"label": "two"}
 			}
-		case "MemberBadge":
+		case "MemberBadges":
 			if bridge.Load() {
 				g.Match = nil
 			}

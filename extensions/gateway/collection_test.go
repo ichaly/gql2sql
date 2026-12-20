@@ -41,7 +41,7 @@ func TestJoinedCollection(t *testing.T) {
 				if ctx.Value(subject{}) == "restricted" && slices.Contains(a.Measures, "placed_at") {
 					return engine.Grant{}, errors.New("denied group")
 				}
-				if ctx.Value(subject{}) == "limited" && (slices.Contains(a.Filters, "customer_id") || slices.Contains(a.Fields, "customer_id")) {
+				if ctx.Value(subject{}) == "limited" && (slices.Contains(a.Filters, "customer_id") || slices.Contains(a.Fields(), "customer_id")) {
 					return engine.Grant{}, errors.New("denied")
 				}
 				return engine.Grant{Tenant: "a"}, nil

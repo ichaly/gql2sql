@@ -50,7 +50,7 @@ func (my *Schema) Restore(table, history, owner string, columns ...string) error
 		selects[i] = d.Quote(col)
 	}
 	filters := []string{source.key, owner}
-	access := Access{Action: "list", Fields: slices.Concat(columns, filters), Reads: columns, Filters: filters}
+	access := Access{Action: "list", Reads: columns, Filters: filters}
 	prefix := "SELECT " + strings.Join(selects, ",") + " FROM " + catalog.TableSQL(d, source.Table)
 	description := "从 " + h.Name() + " 恢复 " + strings.Join(labels, "、") + "，原记录不可用或条件不匹配时回滚。"
 	input := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Restore", Fields: gql.InputObjectConfigFieldMap{

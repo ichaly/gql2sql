@@ -28,7 +28,7 @@ func policy(ctx context.Context, a engine.Access) (engine.Grant, error) {
 	return engine.Grant{Tenant: tenant}, nil
 }
 func configured() *engine.Config {
-	return &engine.Config{Policy: policy, Resources: []engine.Resource{{Name: "Product", Table: "products", Tenant: "tenant", Fields: []string{"id", "name"}, Writable: []string{"name"}, Delete: true}}}
+	return &engine.Config{Policy: policy, Resources: []engine.Resource{{Name: "Product", Table: "products", Tenant: "tenant", Fields: []string{"id", "name"}, Writable: []string{"name"}, Operations: []string{"get", "list", "count", "stats", "create", "update", "delete"}}}}
 }
 func database(t testing.TB, driver, dsn string) *sql.DB {
 	t.Helper()

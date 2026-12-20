@@ -17,7 +17,7 @@ func registerVersions(cfg *engine.Config, d catalog.Dialect) {
 	b := d.Bind
 	id := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)}
 	text := &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)}
-	cfg.Actions["forkVersion"] = engine.Action{Resource: "AppArticle", Type: gql.Boolean, Args: gql.FieldConfigArgument{"id": id, "name": text}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) (any, error) {
+	cfg.Actions["forkVersion"] = engine.Action{Resource: "AppArticles", Type: gql.Boolean, Args: gql.FieldConfigArgument{"id": id, "name": text}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) (any, error) {
 		name := strings.TrimSpace(args["name"].(string))
 		if name == "" || utf8.RuneCountInString(name) > 80 {
 			return nil, errors.New("invalid name")
@@ -32,7 +32,7 @@ func registerVersions(cfg *engine.Config, d catalog.Dialect) {
 		}
 		return true, err
 	}}
-	cfg.Actions["promoteVersion"] = engine.Action{Resource: "AppArticle", Type: gql.Boolean, Args: gql.FieldConfigArgument{"id": id, "title": text, "body": {Type: gql.String}}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) (any, error) {
+	cfg.Actions["promoteVersion"] = engine.Action{Resource: "AppArticles", Type: gql.Boolean, Args: gql.FieldConfigArgument{"id": id, "title": text, "body": {Type: gql.String}}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, args map[string]any) (any, error) {
 		query := "SELECT v.title,v.body,v.base_title,v.base_body,a.title,a.body,a.id FROM app_versions v JOIN app_articles a ON a.id=v.article_id AND a.tenant_id=v.tenant_id WHERE v.id=" + b(1) + " AND v.tenant_id=" + b(2) + " AND a.status='draft'"
 		query += rowLock(d)
 		rows, err := r.QueryContext(ctx, query, args["id"], g.Tenant)

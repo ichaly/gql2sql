@@ -84,7 +84,7 @@ func (my *objects) assetArchive(d catalog.Dialect) engine.Action {
 	const fields = "a.id,COALESCE(NULLIF(a.filename_download,''),a.name),a.mime_type,a.file_data,a.file_size"
 	folders := folderTree(d, 1) + ` SELECT t.id,COALESCE(t.parent_id,0),t.name,` + fields + " FROM tree t LEFT JOIN app_assets a ON a.folder_id=t.id AND a.tenant_id=" + b(4)
 
-	return engine.Action{Resource: "AppAsset", Type: gql.NewNonNull(gql.String), Description: "选择一组文件或一个文件夹，返回包含原文件的 ZIP data URL。最多 200 项、10 MiB。", Args: gql.FieldConfigArgument{
+	return engine.Action{Resource: "AppAssets", Type: gql.NewNonNull(gql.String), Description: "选择一组文件或一个文件夹，返回包含原文件的 ZIP data URL。最多 200 项、10 MiB。", Args: gql.FieldConfigArgument{
 		"ids": {Type: gql.NewList(gql.NewNonNull(gql.ID))}, "folder": {Type: gql.ID},
 	}, Run: func(ctx context.Context, r engine.Runner, g engine.Grant, a map[string]any) (any, error) {
 		ids, _ := a["ids"].([]any)

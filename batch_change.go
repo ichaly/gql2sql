@@ -130,7 +130,7 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 		return nil, err
 	}
 	c.restrict(g.Match)
-	matchIDs(&c.statement, m.key, ids)
+	c.matchIDs(m.key, ids)
 	found, err := my.lockMatchingKeys(p.Context, e, r, &c.statement, condition, 0)
 	if err != nil {
 		return nil, err
@@ -223,12 +223,12 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 			return s.bind(ids[i]), s.assignment(m, f, patches[i][f])
 		}))
 	}
-	matchIDs(&s, m.key, ids)
+	s.matchIDs(m.key, ids)
 	s.restrict(g.Match)
 	if _, err := r.ExecContext(ctx, "UPDATE "+catalog.TableSQL(e.dialect, m.Table)+" SET "+strings.Join(sets, ",")+s.where(), s.args...); err != nil {
 		return e.failed(ctx, err)
 	}
-	trackWrites(ctx, m, ids, columns)
+	m.trackWrites(ctx, ids, columns)
 	return nil
 }
 

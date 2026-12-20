@@ -40,7 +40,7 @@ func TestServiceMutations(t *testing.T) {
 				var extensions []engine.Extension
 				var actions map[string]engine.Action
 				if name == "ledger" {
-					actions = map[string]engine.Action{"confirmNote": {Resource: "Note", Exclusive: true, Type: gql.Boolean, Run: func(context.Context, engine.Runner, engine.Grant, map[string]any) (any, error) {
+					actions = map[string]engine.Action{"confirmNote": {Resource: "Notes", Exclusive: true, Type: gql.Boolean, Run: func(context.Context, engine.Runner, engine.Grant, map[string]any) (any, error) {
 						calls.Add(1)
 						return true, nil
 					}}}

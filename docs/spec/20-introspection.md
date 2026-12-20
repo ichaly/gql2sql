@@ -6,6 +6,12 @@
 
 [引擎精简前后的三组自省对照](22-compatibility.md#engine-size)覆盖自动发现、表前缀、外键、数组、JSON 成员、数值标量和订阅。比较完整结构、类型、说明和参数，只消除具名成员的枚举顺序差异。
 
+## 业务目录与配置 {#business-catalog}
+
+[资源发现](../../discovery_test.go)和控制台共用 `Config.CatalogTables`。按物理表名排除 `__gql2sql_` 命名空间，再计算公开名。普通表可按主键查询，命中返回单元素列表。启用版本扩展后，[共享版本表](../../extensions/trigger/migration_test.go)不能显式注册，也不会出现在业务自省或管理目录中。
+
+[控制台客户端](../../tests/client/management.mjs)从真实自省重建输入类型。指定 `tables` 时，字段排除仍然生效。混用整表排除时预览和保存均失败，修订号不变。JSON 导入先校验，失败时保留编辑中的配置。
+
 ## 多实例与模块组合 {#module-composition}
 
 [双库示例](../modules.md)的内容实例只发布文章、CMS 元数据和文章订阅，人员实例只发布作者查询。网关组合两个查询入口并生成 `Articles.author`，保留直接访问来源键的权限边界。三个入口均不提供写入。

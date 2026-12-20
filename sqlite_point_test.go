@@ -34,7 +34,7 @@ func TestSQLitePoint(t *testing.T) {
 	cfg.Resources[0].Point = "pos"
 	type deny struct{}
 	cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-		if ctx.Value(deny{}) == true && slices.Contains(a.Fields, "pos") {
+		if ctx.Value(deny{}) == true && slices.Contains(a.Fields(), "pos") {
 			return engine.Grant{}, errors.New("denied")
 		}
 		return policy(ctx, a)

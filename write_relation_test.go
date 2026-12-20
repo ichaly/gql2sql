@@ -38,7 +38,7 @@ func TestChildInsert(t *testing.T) {
 		defer exec(t, db, "DROP TABLE entries")
 		type denied struct{}
 		e := setup(t, db, d, &engine.Config{Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-			if a.Resource == "Entry" && a.Action == "create" && (!slices.Contains(a.Inputs, "folder_id") || ctx.Value(denied{}) != nil) {
+			if a.Resource == "Entries" && a.Action == "create" && (!slices.Contains(a.Inputs, "folder_id") || ctx.Value(denied{}) != nil) {
 				return engine.Grant{}, errors.New("denied")
 			}
 			return policy(ctx, a)
@@ -244,7 +244,7 @@ func TestRelatedUpdate(t *testing.T) {
 				t.Fatal("accepted", q)
 			}
 		}
-		for _, key := range []string{"Entry.update", "Entry.list", "Folder.list", "Folder.update"} {
+		for _, key := range []string{"Entries.update", "Entries.list", "Folders.list", "Folders.update"} {
 			if len(api.Execute(context.WithValue(ctx, deny{}, key), doc, "", nil).Errors) == 0 {
 				t.Fatal(key)
 			}
