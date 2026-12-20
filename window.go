@@ -125,32 +125,8 @@ func (my *computedField) linkWindow(t *tableSchema, name string) error {
 		return invalid()
 	}
 	my.peers = fn.kind == windowRank
-	switch f := w.Frame; {
-	case f != nil:
-		if fn.kind != windowAggregate && fn.kind != windowEdge || f.Start != nil && f.End != nil && *f.Start > *f.End {
-			return invalid()
-		}
-		mode := " ROWS"
-		if f.Range {
-			// A secondary key would split equal values into different ranges.
-			if fn.kind == windowEdge && !ordersBy(w.OrderBy, my.Column) {
-				return invalid()
-			}
-			mode, my.peers = " RANGE", true
-		}
-		order := m.columns[w.OrderBy[0].Column]
-		for _, n := range []*int{f.Start, f.End} {
-			if n == nil || *n == 0 {
-				continue
-			}
-			if *n < -2147483647 || *n > 2147483647 {
-				return invalid()
-			}
-			if f.Range && (len(w.OrderBy) != 1 || !order.Required || !numeric(order)) {
-				return invalid()
-			}
-		}
-		my.frame = mode + " BETWEEN " + windowBound(f.Start, "PRECEDING") + " AND " + windowBound(f.End, "FOLLOWING")
+	if w.Frame != nil && !my.bindFrame(m, fn.kind) {
+		return invalid()
 	}
 	if !my.grouped && !my.peers {
 		for _, key := range m.keys {
@@ -163,6 +139,35 @@ func (my *computedField) linkWindow(t *tableSchema, name string) error {
 		}
 	}
 	return nil
+}
+
+func (my *computedField) bindFrame(m *model, kind windowKind) bool {
+	w, f := my.Window, my.Window.Frame
+	if kind != windowAggregate && kind != windowEdge || f.Start != nil && f.End != nil && *f.Start > *f.End {
+		return false
+	}
+	mode := " ROWS"
+	if f.Range {
+		// A secondary key would split equal values into different ranges.
+		if kind == windowEdge && !ordersBy(w.OrderBy, my.Column) {
+			return false
+		}
+		mode, my.peers = " RANGE", true
+	}
+	order := m.columns[w.OrderBy[0].Column]
+	for _, n := range []*int{f.Start, f.End} {
+		if n == nil || *n == 0 {
+			continue
+		}
+		if *n < -2147483647 || *n > 2147483647 {
+			return false
+		}
+		if f.Range && (len(w.OrderBy) != 1 || !order.Required || !numeric(order)) {
+			return false
+		}
+	}
+	my.frame = mode + " BETWEEN " + windowBound(f.Start, "PRECEDING") + " AND " + windowBound(f.End, "FOLLOWING")
+	return true
 }
 
 func (my *computedField) windowSQL(col func(string) string, keys []string) (string, error) {

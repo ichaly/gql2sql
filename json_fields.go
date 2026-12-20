@@ -120,11 +120,11 @@ func (my *tableSchema) jsonInputs(filter gql.InputObjectConfigFieldMap) error {
 			names[name] = &gql.EnumValueConfig{Value: name, Description: "检查 " + path + " 是否存在。"}
 			members[name] = filter[name]
 			delete(filter, name)
-			patch[name] = &gql.InputObjectFieldConfig{Type: m.exposed[path].scalar, Description: "设置 " + path + "，显式 null 写入 JSON null。"}
+			patch[name] = inputField(m.exposed[path].scalar, "设置 "+path+"，显式 null 写入 JSON null。")
 		}
 		keys := listOf(gql.NewEnum(gql.EnumConfig{Name: prefix + "Key", Values: names}))
-		members["has"] = &gql.InputObjectFieldConfig{Type: keys, Description: "存在全部指定键，含 JSON null。至少指定一个键。"}
-		members["hasAny"] = &gql.InputObjectFieldConfig{Type: keys, Description: "存在任一指定键，含 JSON null。至少指定一个键。"}
+		members["has"] = inputField(keys, "存在全部指定键，含 JSON null。至少指定一个键。")
+		members["hasAny"] = inputField(keys, "存在任一指定键，含 JSON null。至少指定一个键。")
 		filter[my.name(col)].Type = comparisonInput(prefix+"Comparison", jsonColumn, my.model.exposed[col].ops, members)
 		if m.exposed[col].writable {
 			merge := "merge" + strcase.ToPascal(col)
@@ -135,7 +135,7 @@ func (my *tableSchema) jsonInputs(filter gql.InputObjectConfigFieldMap) error {
 			my.merges[merge] = col
 			obj.input = gql.NewInputObject(gql.InputObjectConfig{Name: prefix + "Input", Fields: patch})
 			update := maps.Clone(patch)
-			update["removeKeys"] = &gql.InputObjectFieldConfig{Type: keys, Description: "删除指定成员。不可同时设置同名成员。"}
+			update["removeKeys"] = inputField(keys, "删除指定成员。不可同时设置同名成员。")
 			obj.update = gql.NewInputObject(gql.InputObjectConfig{Name: prefix + "Patch", Fields: update})
 			my.objects[col] = obj
 		}

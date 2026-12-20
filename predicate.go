@@ -97,14 +97,14 @@ func comparisonInput(name string, t *gql.Scalar, ops []comparison, fields gql.In
 		case "IS NULL":
 			input = gql.Boolean
 		}
-		fields[op.name] = &gql.InputObjectFieldConfig{Type: input, Description: op.description}
+		fields[op.name] = inputField(input, op.description)
 	}
 	var result *gql.InputObject
 	result = gql.NewInputObject(gql.InputObjectConfig{Name: name, Description: "同一列上的比较条件通过 AND 组合。", Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
 		children := listOf(result)
-		fields["and"] = &gql.InputObjectFieldConfig{Type: children, Description: "满足列表中的全部比较条件。"}
-		fields["or"] = &gql.InputObjectFieldConfig{Type: children, Description: "至少满足列表中的一个比较条件。"}
-		fields["not"] = &gql.InputObjectFieldConfig{Type: result, Description: "对该列的比较条件取反。"}
+		fields["and"] = inputField(children, "满足列表中的全部比较条件。")
+		fields["or"] = inputField(children, "至少满足列表中的一个比较条件。")
+		fields["not"] = inputField(result, "对该列的比较条件取反。")
 		return fields
 	})})
 	return result

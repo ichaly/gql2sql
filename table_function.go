@@ -95,7 +95,7 @@ func (my *tableSchema) functionRoot(ctx context.Context, schema *Schema, name st
 
 func (my *tableSchema) functionResult(name string, f TableFunction, cols []catalog.Column) (*model, error) {
 	base := my.model
-	r := Resource{Name: base.Name, Table: base.Table, PublicName: name, Fields: f.Fields, JSONKeys: f.JSONKeys, View: &View{Key: f.Key}, Tenant: base.Tenant, PartitionKey: base.PartitionKey}
+	r := Resource{Name: base.Name, Table: base.Table, PublicName: name, Fields: slices.Clone(f.Fields), JSONKeys: f.JSONKeys, View: &View{Key: f.Key}, Tenant: base.Tenant, PartitionKey: base.PartitionKey}
 	for _, op := range []string{"list", "stats", "count"} {
 		if base.allows(op) {
 			r.Operations = append(r.Operations, op)

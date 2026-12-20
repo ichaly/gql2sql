@@ -77,7 +77,7 @@ func (my *model) polygonFields(filter gql.InputObjectConfigFieldMap) error {
 		if spec.pair == regionPoint {
 			input = coord
 		}
-		filter[k] = &gql.InputObjectFieldConfig{Type: input, Description: spec.description}
+		filter[k] = inputField(input, spec.description)
 	}
 	return nil
 }

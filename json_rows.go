@@ -66,7 +66,7 @@ func (my JSONRows) compile(schema *Schema, parent *model, column string) (*table
 		fields := gql.InputObjectConfigFieldMap{}
 		for _, key := range m.Fields {
 			paths = append(paths, column+"."+key)
-			fields[child.name(key)] = &gql.InputObjectFieldConfig{Type: my.Fields[key].Type, Description: "写入 JSON 成员 " + key + "。"}
+			fields[child.name(key)] = inputField(my.Fields[key].Type, "写入 JSON 成员 "+key+"。")
 		}
 		ensureMap(&parent.jsonRowInputs)[column] = paths
 		item := gql.NewInputObject(gql.InputObjectConfig{Name: name + "Input", Fields: fields, Description: "数组元素，整列替换时按输入顺序保存。"})
@@ -118,7 +118,7 @@ func (my *tableSchema) bindJSONRows(ctx context.Context, e *Engine, r Runner, ro
 			if !ok {
 				return locate.field(index, col, errors.New("expected a JSON row"))
 			}
-			obj := my.inputRow(input)
+			obj, _ := my.inputRow(input)
 			objects[i] = obj
 			for _, rel := range my.relations {
 				id := obj[rel.keys[0].parent]

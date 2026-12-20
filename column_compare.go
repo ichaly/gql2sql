@@ -70,7 +70,7 @@ func (my *tableSchema) initOperands(textOps []comparison) {
 		enum := gql.NewEnum(gql.EnumConfig{Name: base + "Operand", Values: group.names})
 		ops := gql.InputObjectConfigFieldMap{}
 		for _, op := range group.operators {
-			ops[op.name] = &gql.InputObjectFieldConfig{Type: enum, Description: "左列 " + op.sql + " 右列。"}
+			ops[op.name] = inputField(enum, "左列 "+op.sql+" 右列。")
 		}
 		group.ops = ops
 		group.peer = gql.NewInputObject(gql.InputObjectConfig{Name: base + "Peer", Fields: ops})
@@ -84,18 +84,18 @@ func (my *tableSchema) compareInput() *gql.InputObject {
 		via := gql.InputObjectConfigFieldMap{}
 		for name, rel := range my.relations {
 			if target := rel.target.operands[kind]; !rel.list && target != nil {
-				via[name] = &gql.InputObjectFieldConfig{Type: target.peer, Description: "与 " + name + " 的可见字段比较。"}
+				via[name] = inputField(target.peer, "与 "+name+" 的可见字段比较。")
 			}
 		}
 		input := local.peer
 		if len(via) > 0 {
 			base := my.model.typeName + kind
 			ops := maps.Clone(local.ops)
-			ops["via"] = &gql.InputObjectFieldConfig{Type: gql.NewInputObject(gql.InputObjectConfig{Name: base + "Via", Fields: via}), Description: "从一条可见关联记录取右列。"}
+			ops["via"] = inputField(gql.NewInputObject(gql.InputObjectConfig{Name: base + "Via", Fields: via}), "从一条可见关联记录取右列。")
 			input = gql.NewInputObject(gql.InputObjectConfig{Name: base + "ComparisonFields", Fields: ops})
 		}
 		for name := range local.names {
-			fields[name] = &gql.InputObjectFieldConfig{Type: input, Description: "左列 " + name + "。"}
+			fields[name] = inputField(input, "左列 "+name+"。")
 		}
 	}
 	return gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Compare", Fields: fields})

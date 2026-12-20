@@ -226,7 +226,7 @@ func (my *tableSchema) targetOrders() gql.InputObjectConfigFieldMap {
 	order := gql.GetNamed(my.args["orderBy"].Type).(*gql.InputObject)
 	for name, f := range order.Fields() {
 		if my.relatedOrder.Fields()[name] != nil || my.relations[name].target != nil || name == "searchRank" && my.model.fullText != nil {
-			fields[name] = &gql.InputObjectFieldConfig{Type: f.Type, Description: f.Description()}
+			fields[name] = inputField(f.Type, f.Description())
 		}
 	}
 	return fields

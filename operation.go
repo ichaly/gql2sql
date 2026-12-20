@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"maps"
 	"math"
 	"reflect"
@@ -25,10 +26,16 @@ func failure(message string) *gql.Result {
 	return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: message}}}
 }
 
+// The queue remembers evictions by hash only. A hit still requires exact text.
+var documentSeed = maphash.MakeSeed()
+
+func documentKey(doc string) uint64 { return maphash.String(documentSeed, doc) }
+
 // The validated document and its plans share the engine's bounded AST cache.
 // Only names selected from this document can reach plan.
 type preparedDocument struct {
 	*ast.Document
+	text     string
 	defaults *preparedDocument // validated variant with no variables supplied
 	plans    sync.Map          // operation name -> *gql.Plan
 }

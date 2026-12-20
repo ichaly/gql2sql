@@ -6,6 +6,8 @@
 
 **2026-12-20 暂缓正式定版。** 保留已有验收记录。下一步通过新 CMS 的实际业务场景复核引擎能力，再决定发布范围。通用能力留在核心或可选扩展，业务规则留在宿主。
 
+2026-12-21，[核心复核](core-review.md#engine-paths)覆盖文档缓存、投影、Schema 构建和批量写入。[三库与客户端验证](core-review.md#engine-path-checks)记录项目契约、并发和浏览器结果。核心共 18,206 行，未达到 15,000 行目标。下一步用新 CMS 复测真实查询模板、复杂关联和事务写入，再按负载定位开销。
+
 [权限和资源契约](19-permission.md#字段用途与操作范围)统一使用 `Resource.Operations`、保留单复数的权限标识和按需计算的 `Access.Fields()`。已完成[Go 1.27 泛型与分配复核](core-review.md#generic-access)，覆盖引擎和六个扩展。标准客户端和三库回归见[本轮验证](core-review.md#generic-checks)。
 
 [业务目录与配置](20-introspection.md#business-catalog)以 1.0 契约为准。内部表统一使用 `__gql2sql_` 前缀。控制台只导入完整的配置文档，指定表清单时只能按字段排除。CMS 在空库初始化，重启时批量检查表结构。

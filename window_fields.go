@@ -108,7 +108,7 @@ func (my *rowPlan) selectWindow(info gql.ResolveInfo, fields []*ast.Field) error
 	useKeys := false
 	info.FieldASTs = fields
 	prefix := "\x00" + responseName(fields[0]) + "."
-	selected := fieldsFor(info, nil)
+	selected := selection{}.collect(info, nil)
 	for _, fn := range sortedKeys(selected) {
 		if fn == "__typename" {
 			continue
@@ -136,7 +136,7 @@ func (my *rowPlan) selectWindow(info gql.ResolveInfo, fields []*ast.Field) error
 			switch windowFunctions[fn].kind {
 			case windowNeighbor, windowEdge:
 				info.FieldASTs = group
-				values := fieldsFor(info, nil)
+				values := selection{}.collect(info, nil)
 				for _, name := range sortedKeys(values) {
 					if name == "__typename" {
 						continue

@@ -265,7 +265,7 @@ type Engine struct {
 	revision                 Revision
 	schema                   gql.Schema
 	persisted                *lru.Cache[[sha256.Size]byte, string]
-	parsed                   *lru.Cache[string, *preparedDocument]
+	parsed                   *lru.TwoQueueCache[uint64, *preparedDocument]
 	rejected                 *lru.Cache[[sha256.Size]byte, fieldIssue]
 	results                  *resultCache
 	maxRegisteredDefinitions int
@@ -356,7 +356,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	if c.DefaultLimit < 0 || c.DefaultLimit > c.MaxLimit {
 		return nil, errors.New("default limit must be positive and within maximum limit")
 	}
-	parsed, _ := lru.New[string, *preparedDocument](256)
+	parsed, _ := lru.New2Q[uint64, *preparedDocument](256)
 
 	e := &Engine{rules: make(MutationRules), maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed}
 	e.rejected, _ = lru.New[[sha256.Size]byte, fieldIssue](64)
@@ -389,66 +389,8 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	if err := schema.registerActions(c, models); err != nil {
 		return nil, err
 	}
-	if len(c.Extensions) > 0 {
-		schema.unique = func(names []string) (catalog.KeySets, error) {
-			reader, ok := metadata.(catalog.UniqueKeys)
-			if !ok {
-				return nil, errors.New("unique key discovery unavailable")
-			}
-			return reader.UniqueKeys(ctx, db, names)
-		}
-		for _, extend := range c.Extensions {
-			if extend == nil {
-				return nil, errors.New("nil schema extension")
-			}
-			if err := extend(schema); err != nil {
-				return nil, err
-			}
-		}
-		for _, t := range schema.tables {
-			for name, rel := range t.relations {
-				if !rel.list && rel.target.display != "" {
-					t.displayLinks = append(t.displayLinks, name)
-				}
-			}
-			slices.Sort(t.displayLinks)
-		}
-	}
-	for _, t := range schema.tables {
-		t.describeQueries(queries[t.model.PublicName])
-	}
-	// Extensions and actions share the same business root. Keep configuration
-	// writes independent, so an operator can still manage a read-only source.
-	if c.ReadOnly {
-		clear(mutations)
-	}
-	if c.Management != nil {
-		groups := []struct{ roots, extra gql.Fields }{{queries, c.Management.Queries}, {mutations, c.Management.Mutations}, {subscriptions, c.Management.Subscriptions}}
-		if c.Refresh == 0 {
-			groups = groups[:2]
-		}
-		for _, pair := range groups {
-			for name := range pair.roots {
-				if ManagementField(name) {
-					return nil, fmt.Errorf("management field collision: %s", name)
-				}
-			}
-			for name, field := range pair.extra {
-				if c.ReadOnly && name == "schemaApply" {
-					continue
-				}
-				if !ManagementField(name) {
-					return nil, fmt.Errorf("management field collision: %s", name)
-				}
-				pair.roots[name] = field
-			}
-		}
-		e.managed = true
-		for _, t := range schema.tables {
-			m := t.model
-			e.resources = append(e.resources, PublicResource{m.Table, m.Name, m.Tenant, slices.Clone(m.Fields), sortedKeys(t.row.Fields())})
-		}
-		slices.SortFunc(e.resources, func(a, b PublicResource) int { return strings.Compare(a.Table, b.Table) })
+	if err := schema.extend(ctx, metadata, c); err != nil {
+		return nil, err
 	}
 	config := gql.SchemaConfig{
 		Directives: append(slices.Clip(gql.SpecifiedDirectives), columnsDirective),
@@ -626,17 +568,33 @@ func (my *Engine) bindSources(ctx context.Context, m *model, hidden map[string]b
 	return nil
 }
 
+func (my *Resource) setNames(prefixes []string) error {
+	if my.PublicName == "" {
+		prefix := ""
+		for _, v := range prefixes {
+			if len(v) > len(prefix) && strings.HasPrefix(my.Table, v) {
+				prefix = v
+			}
+		}
+		my.PublicName = strcase.ToCamel(strings.TrimPrefix(my.Table, prefix))
+	}
+	if !publicField(my.PublicName) {
+		return fmt.Errorf("invalid public name for %s: %q", my.Table, my.PublicName)
+	}
+	if my.Name == "" {
+		my.Name = strcase.ToPascal(my.Table)
+	}
+	return nil
+}
+
 func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader, c Config) (map[string]*model, catalog.KeySets, error) {
 	db, dialect := my.db, my.dialect
-	models := map[string]*model{}
-	tables := map[string]*model{}
 	pivots := map[string]*model{}
 	auto := c.Resources == nil
 	composite := auto && c.Discovery != nil && c.Discovery.CompositeReads
 	if slices.Contains(c.StripTablePrefixes, "") {
 		return nil, nil, errors.New("empty table prefix")
 	}
-	public := map[string]string{}
 	resources, hidden, err := resourcesFor(ctx, db, metadata, c)
 	if err != nil {
 		return nil, nil, err
@@ -651,7 +609,10 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 	if err != nil {
 		return nil, nil, err
 	}
-	var linked []string
+	models := make(map[string]*model, len(resources))
+	tables := make(map[string]*model, len(resources))
+	public := make(map[string]string, len(resources))
+	linked := make([]string, 0, len(resources))
 	for _, r := range resources {
 		if r.CacheTTL < 0 {
 			return nil, nil, fmt.Errorf("%s: negative cache TTL", r.Table)
@@ -659,22 +620,12 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 		if my.results == nil && (c.CacheTables == nil || len(c.CacheTables) > 0) && (my.revision != nil || r.CacheTTL > 0) {
 			my.results = newResultCache(c, dialect)
 		}
-		if r.PublicName == "" {
-			prefix := ""
-			for _, v := range c.StripTablePrefixes {
-				if len(v) > len(prefix) && strings.HasPrefix(r.Table, v) {
-					prefix = v
-				}
-			}
-			r.PublicName = strcase.ToCamel(strings.TrimPrefix(r.Table, prefix))
-		}
-		if !publicField(r.PublicName) {
-			return nil, nil, fmt.Errorf("invalid public name for %s: %q", r.Table, r.PublicName)
-		}
-		if r.Name == "" {
-			r.Name = strcase.ToPascal(r.Table)
+		if err := r.setNames(c.StripTablePrefixes); err != nil {
+			return nil, nil, err
 		}
 		cols := columns[r.Table]
+		r.Fields = slices.Clone(r.Fields)
+		r.Writable = slices.Clone(r.Writable)
 		if err := r.checkView(cols); err != nil {
 			return nil, nil, err
 		}
@@ -873,6 +824,72 @@ func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader
 	return nil
 }
 
+func (my *Schema) extend(ctx context.Context, metadata catalog.ColumnReader, c Config) error {
+	if len(c.Extensions) > 0 {
+		my.unique = func(names []string) (catalog.KeySets, error) {
+			reader, ok := metadata.(catalog.UniqueKeys)
+			if !ok {
+				return nil, errors.New("unique key discovery unavailable")
+			}
+			return reader.UniqueKeys(ctx, my.engine.db, names)
+		}
+		for _, extend := range c.Extensions {
+			if extend == nil {
+				return errors.New("nil schema extension")
+			}
+			if err := extend(my); err != nil {
+				return err
+			}
+		}
+		for _, t := range my.tables {
+			for name, rel := range t.relations {
+				if !rel.list && rel.target.display != "" {
+					t.displayLinks = append(t.displayLinks, name)
+				}
+			}
+			slices.Sort(t.displayLinks)
+		}
+	}
+	for _, t := range my.tables {
+		t.describeQueries(my.queries[t.model.PublicName])
+	}
+	// Extensions and actions share the same business root. Keep configuration
+	// writes independent, so an operator can still manage a read-only source.
+	if c.ReadOnly {
+		clear(my.mutations)
+	}
+	if c.Management != nil {
+		groups := []struct{ roots, extra gql.Fields }{{my.queries, c.Management.Queries}, {my.mutations, c.Management.Mutations}, {my.subscriptions, c.Management.Subscriptions}}
+		if c.Refresh == 0 {
+			groups = groups[:2]
+		}
+		for _, pair := range groups {
+			for name := range pair.roots {
+				if ManagementField(name) {
+					return fmt.Errorf("management field collision: %s", name)
+				}
+			}
+			for name, field := range pair.extra {
+				if c.ReadOnly && name == "schemaApply" {
+					continue
+				}
+				if !ManagementField(name) {
+					return fmt.Errorf("management field collision: %s", name)
+				}
+				pair.roots[name] = field
+			}
+		}
+		e := my.engine
+		e.managed = true
+		for _, t := range my.tables {
+			m := t.model
+			e.resources = append(e.resources, PublicResource{m.Table, m.Name, m.Tenant, slices.Clone(m.Fields), sortedKeys(t.row.Fields())})
+		}
+		slices.SortFunc(e.resources, func(a, b PublicResource) int { return strings.Compare(a.Table, b.Table) })
+	}
+	return nil
+}
+
 func (my *Schema) registerActions(c Config, models map[string]*model) error {
 	for _, group := range []struct {
 		roots   gql.Fields
@@ -984,8 +1001,6 @@ func loadKeys(ctx context.Context, db *sql.DB, dialect catalog.Dialect, metadata
 
 func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*model, error) {
 	r.Arrays = maps.Clone(r.Arrays)
-	r.Fields = slices.Clone(r.Fields)
-	r.Writable = slices.Clone(r.Writable)
 	r.Presets = slices.Clone(r.Presets)
 	r.Operations = slices.Clone(r.Operations)
 	r.Conditional = slices.Clone(r.Conditional)
@@ -1033,51 +1048,8 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 	if f := m.SortField; f != "" && (m.exposed[f].scalar != gql.Int || !m.hasSingleID() || m.View != nil || m.PartitionKey != "" || !m.exposed[f].writable || !m.allows("list") || !m.allows("update")) {
 		return nil, fmt.Errorf("%s: invalid manual sort field %q", r.Name, f)
 	}
-	for f, input := range r.TextInputs {
-		if input.Key != nil && (slices.Contains(r.Search.Columns, f) || m.exposed[f].groupable || r.Arrays[f].Type != nil) {
-			return nil, fmt.Errorf("%s: incompatible external text column %q", r.Name, f)
-		}
-		switch typ := input.Type.(type) {
-		case nil, *gql.InputObject:
-			if input.Resolve == nil || typ == (*gql.InputObject)(nil) {
-				return nil, fmt.Errorf("%s: missing text resolver for %q", r.Name, f)
-			}
-		case *gql.Enum:
-			if typ == nil || typ.Error() != nil || len(typ.Values()) == 0 {
-				return nil, fmt.Errorf("%s: invalid enum for %q", r.Name, f)
-			}
-			for _, value := range typ.Values() {
-				if _, ok := value.Value.(string); !ok {
-					return nil, fmt.Errorf("%s: non-string enum for %q", r.Name, f)
-				}
-			}
-		default:
-			return nil, fmt.Errorf("%s: invalid text input type for %q", r.Name, f)
-		}
-		if m.exposed[f].scalar != gql.String || !m.exposed[f].writable || input.Key != nil && input.Resolve == nil || (input.Key == nil) != (input.Load == nil) || input.Description == "" {
-			return nil, fmt.Errorf("%s: invalid text input %q", r.Name, f)
-		}
-	}
-	outputs := map[string]bool{}
-	for source, d := range r.Derived {
-		if !m.exposed[source].writable || len(d.Columns) == 0 || d.Compute == nil {
-			return nil, fmt.Errorf("%s: invalid derivation from %q", r.Name, source)
-		}
-		d.Columns = slices.Clone(d.Columns)
-		m.Derived[source] = d
-		for _, f := range d.Columns {
-			col, ok := m.columns[f]
-			if !ok || !identifier.MatchString(f) || outputs[f] || col.Generated || col.Primary || f == m.Tenant || m.exposed[f].writable || slices.Contains(r.Presets, f) {
-				return nil, fmt.Errorf("%s: invalid derived column %q", r.Name, f)
-			}
-			outputs[f] = true
-		}
-	}
-	for _, f := range r.Presets {
-		c, ok := m.columns[f]
-		if !ok || !identifier.MatchString(f) || c.Primary || c.Generated || r.Tenant == f || m.exposed[f].writable {
-			return nil, fmt.Errorf("%s: invalid insert preset %q", r.Name, f)
-		}
+	if err := m.checkWriteFields(); err != nil {
+		return nil, err
 	}
 	for name, l := range r.Loaders {
 		if !l.valid(m, name) {
@@ -1096,6 +1068,57 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 		}
 	}
 	return m, nil
+}
+
+// Validate host-defined inputs and freeze derived column lists before use.
+func (my *model) checkWriteFields() error {
+	for f, input := range my.TextInputs {
+		if input.Key != nil && (slices.Contains(my.Search.Columns, f) || my.exposed[f].groupable || my.Arrays[f].Type != nil) {
+			return fmt.Errorf("%s: incompatible external text column %q", my.Name, f)
+		}
+		switch typ := input.Type.(type) {
+		case nil, *gql.InputObject:
+			if input.Resolve == nil || typ == (*gql.InputObject)(nil) {
+				return fmt.Errorf("%s: missing text resolver for %q", my.Name, f)
+			}
+		case *gql.Enum:
+			if typ == nil || typ.Error() != nil || len(typ.Values()) == 0 {
+				return fmt.Errorf("%s: invalid enum for %q", my.Name, f)
+			}
+			for _, value := range typ.Values() {
+				if _, ok := value.Value.(string); !ok {
+					return fmt.Errorf("%s: non-string enum for %q", my.Name, f)
+				}
+			}
+		default:
+			return fmt.Errorf("%s: invalid text input type for %q", my.Name, f)
+		}
+		if my.exposed[f].scalar != gql.String || !my.exposed[f].writable || input.Key != nil && input.Resolve == nil || (input.Key == nil) != (input.Load == nil) || input.Description == "" {
+			return fmt.Errorf("%s: invalid text input %q", my.Name, f)
+		}
+	}
+	outputs := map[string]bool{}
+	for source, d := range my.Derived {
+		if !my.exposed[source].writable || len(d.Columns) == 0 || d.Compute == nil {
+			return fmt.Errorf("%s: invalid derivation from %q", my.Name, source)
+		}
+		d.Columns = slices.Clone(d.Columns)
+		my.Derived[source] = d
+		for _, f := range d.Columns {
+			col, ok := my.columns[f]
+			if !ok || !identifier.MatchString(f) || outputs[f] || col.Generated || col.Primary || f == my.Tenant || my.exposed[f].writable || slices.Contains(my.Presets, f) {
+				return fmt.Errorf("%s: invalid derived column %q", my.Name, f)
+			}
+			outputs[f] = true
+		}
+	}
+	for _, f := range my.Presets {
+		c, ok := my.columns[f]
+		if !ok || !identifier.MatchString(f) || c.Primary || c.Generated || my.Tenant == f || my.exposed[f].writable {
+			return fmt.Errorf("%s: invalid insert preset %q", my.Name, f)
+		}
+	}
+	return nil
 }
 
 // Composite keys and private single keys cannot be used as scalar GraphQL IDs.
@@ -1164,14 +1187,17 @@ func (my *Engine) prepare(doc string) (*preparedDocument, []gqlerrors.FormattedE
 	if len(doc) > querylimit.Bytes {
 		return nil, []gqlerrors.FormattedError{{Message: "document too large"}}
 	}
-	if cached, ok := my.parsed.Get(doc); ok {
+	// Keep recurring operations hot during scans. Eviction history stores
+	// only digests, never the document text or its literal values.
+	key := documentKey(doc)
+	if cached, ok := my.parsed.Get(key); ok && cached.text == doc {
 		return cached, nil
 	}
 	tree, err := parseDocument(doc)
 	if err != nil {
 		return nil, gqlerrors.FormatErrors(err)
 	}
-	parsed := &preparedDocument{Document: tree}
+	parsed := &preparedDocument{Document: tree, text: doc}
 	if my.readOnly {
 		for _, def := range parsed.Definitions {
 			op, ok := def.(*ast.OperationDefinition)
@@ -1193,7 +1219,7 @@ func (my *Engine) prepare(doc string) (*preparedDocument, []gqlerrors.FormattedE
 	if issues := my.validateDocument(doc, defaults.Document); len(issues) != 0 {
 		return nil, issues
 	}
-	my.parsed.Add(doc, parsed)
+	my.parsed.Add(key, parsed)
 	return parsed, nil
 }
 

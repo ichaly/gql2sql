@@ -36,10 +36,14 @@ func TestChildInsert(t *testing.T) {
 		defer exec(t, db, "DROP TABLE folders")
 		exec(t, db, "CREATE TABLE entries(id "+key+",tenant_id text,folder_id INTEGER NOT NULL,title text NOT NULL CHECK(title<>''),FOREIGN KEY(folder_id) REFERENCES folders(id))")
 		defer exec(t, db, "DROP TABLE entries")
+		type hiddenParent struct{}
 		type denied struct{}
 		e := setup(t, db, d, &engine.Config{Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if a.Resource == "Entries" && a.Action == "create" && (!slices.Contains(a.Inputs, "folder_id") || ctx.Value(denied{}) != nil) {
 				return engine.Grant{}, errors.New("denied")
+			}
+			if a.Resource == "Folders" && a.Action == "list" && ctx.Value(hiddenParent{}) != nil {
+				return engine.Grant{}, errors.New("parent hidden")
 			}
 			return policy(ctx, a)
 		}})
@@ -71,6 +75,12 @@ func TestChildInsert(t *testing.T) {
 		}
 		if len(e.Execute(context.WithValue(ctx, denied{}, true), doc, "", vars).Errors) == 0 {
 			t.Fatal("missing child authorization")
+		}
+		verify()
+		// Even without a result projection the child must be allowed to reference its parent.
+		hidden := context.WithValue(ctx, hiddenParent{}, true)
+		if r := e.Execute(hidden, `mutation{folders(insert:{name:"hidden",entries:[{title:"child"}]},returnRows:false){id}}`, "", nil); len(r.Errors) != 1 || r.Errors[0].Message != "access denied" || r.Data != nil {
+			t.Fatal(r)
 		}
 		verify()
 		if len(success(t, e.Execute(context.WithValue(ctx, identity{}, "B"), "{folders{id} entries{id}}", "", nil))["entries"].([]any)) != 0 {

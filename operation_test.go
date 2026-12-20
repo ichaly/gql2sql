@@ -203,7 +203,7 @@ func TestRepeatedFieldError(t *testing.T) {
 	}
 	const doc = "query Q{items{...Part}}\nfragment Part on Items {\n alias:missingValue\n}"
 	first := api.Execute(t.Context(), doc, "Q", nil)
-	if len(first.Errors) != 1 || first.Data != nil || api.rejected.Len() != 1 || api.parsed.Contains(doc) {
+	if len(first.Errors) != 1 || first.Data != nil || api.rejected.Len() != 1 || api.parsed.Contains(documentKey(doc)) {
 		t.Fatal(first.Errors)
 	}
 	want, _ := json.Marshal(first)
@@ -246,7 +246,7 @@ func TestRepeatedFieldError(t *testing.T) {
 	for i := range 65 {
 		api.Execute(t.Context(), fmt.Sprintf("{items{unknown%d}}", i), "", nil)
 	}
-	if api.rejected.Len() != 64 || !api.parsed.Contains(allowed) {
+	if api.rejected.Len() != 64 || !api.parsed.Contains(documentKey(allowed)) {
 		t.Fatal(api.rejected.Len(), api.parsed.Len())
 	}
 	check()
@@ -310,8 +310,13 @@ func TestSelectedOperationDispatch(t *testing.T) {
 		if result := api.selectOperation(&req.operationRequest, ""); result != nil {
 			t.Fatal(result.Errors)
 		}
-		if !api.parsed.Remove(doc) {
+		key := documentKey(doc)
+		if !api.parsed.Contains(key) {
 			t.Fatal("missing selected document")
+		}
+		api.parsed.Remove(key)
+		if api.parsed.Contains(key) {
+			t.Fatal("document still cached")
 		}
 		if name == "Read" {
 			result := api.executeRequest(t.Context(), &req)
@@ -325,7 +330,7 @@ func TestSelectedOperationDispatch(t *testing.T) {
 				t.Fatal(plan, err)
 			}
 		}
-		if api.parsed.Contains(doc) {
+		if api.parsed.Contains(key) {
 			t.Fatalf("%s loaded the document twice", name)
 		}
 	}
@@ -382,7 +387,7 @@ func TestOperationPlanIsolation(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	cached, ok := api.parsed.Get(doc)
+	cached, ok := api.parsed.Get(documentKey(doc))
 	if !ok {
 		t.Fatal("document not cached")
 	}
@@ -400,5 +405,63 @@ func TestOperationPlanIsolation(t *testing.T) {
 	again, _ := cached.plans.Load("Other")
 	if err != nil || len(got.Errors) != 0 || string(data) != `{"matched":[{"id":"1"}]}` || again != second {
 		t.Fatal(string(data), got.Errors, err, again == second)
+	}
+}
+
+// A scan of unique literal IDs must not evict the recurring query or retain
+// the caller's variables, tenant scope or previous result.
+func TestDocumentCacheChurn(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO items VALUES(1,'A'),(2,'B')"); err != nil {
+		t.Fatal(err)
+	}
+	type identity struct{}
+	api, err := New(t.Context(), db, sqlite.Dialect{}, Config{
+		Policy: func(ctx context.Context, a Access) (Grant, error) {
+			return Grant{Match: map[string]any{"label": ctx.Value(identity{})}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Retire()
+	const doc = `query Item($id:ID!){items(id:$id){id label}}`
+	check := func(tenant string, id int, want string) {
+		t.Helper()
+		r := api.Execute(context.WithValue(t.Context(), identity{}, tenant), doc, "", map[string]any{"id": id})
+		data, err := json.Marshal(r.Data)
+		if len(r.Errors) != 0 || err != nil || string(data) != want {
+			t.Fatal(string(data), err, r.Errors)
+		}
+	}
+	check("A", 1, `{"items":[{"id":"1","label":"A"}]}`)
+	check("A", 2, `{"items":[]}`)
+	key := documentKey(doc)
+	before, ok := api.parsed.Peek(key)
+	if !ok {
+		t.Fatal("missing prepared query")
+	}
+	for id := range 512 {
+		if _, errs := api.prepare(fmt.Sprintf("{items(id:%d){id}}", id)); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+	}
+	if after, ok := api.parsed.Peek(key); !ok || before != after || api.parsed.Len() != 256 || api.parsed.Contains(documentKey("{items(id:0){id}}")) {
+		t.Fatal("unexpected document eviction", api.parsed.Len())
+	}
+	check("B", 1, `{"items":[]}`)
+	check("B", 2, `{"items":[{"id":"2","label":"B"}]}`)
+
+	// A hash hit with different text must never select a different operation.
+	const other = "{items(id:2){id}}"
+	api.parsed.Add(documentKey(other), before)
+	parsed, errs := api.prepare(other)
+	if len(errs) != 0 || parsed == before || parsed.text != other {
+		t.Fatal("different document reused", errs)
 	}
 }

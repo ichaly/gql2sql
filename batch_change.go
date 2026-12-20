@@ -3,7 +3,6 @@ package gql2sql
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -35,12 +34,12 @@ func (my *tableSchema) parseChanges(items []any, restore, intermediate bool) (*c
 		row := item.(map[string]any)
 		guarded = guarded || row["expected"] != nil
 		ids[i] = row["id"]
-		key := fmt.Sprint(ids[i])
+		key := loaderKey(ids[i])
 		if keys[key] {
 			return nil, batch.at(i, "id", errors.New("duplicate change key"))
 		}
 		keys[key] = true
-		patches[i] = my.inputRow(row["patch"].(map[string]any))
+		patches[i], _ = my.inputRow(row["patch"].(map[string]any))
 		if len(patches[i]) == 0 && (!intermediate || row["expected"] == nil) {
 			return nil, batch.at(i, "patch", errors.New("empty change patch"))
 		}
@@ -139,16 +138,11 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 		return nil, errors.New("change target unavailable")
 	}
 	if filter != nil && slices.Contains(found, nil) {
-		keys := map[string]bool{}
-		for _, id := range found {
-			if id != nil {
-				keys[fmt.Sprint(id)] = true
-			}
-		}
+		keys := changeKeys(found)
 		if len(keys) == 0 {
 			return []*resultRow{}, nil
 		}
-		batch.retain(func(i int) bool { return keys[fmt.Sprint(ids[i])] })
+		batch.retain(func(i int) bool { return keys[loaderKey(ids[i])] })
 		if len(batch.ids) != len(keys) {
 			return nil, errors.New("noncanonical change key")
 		}
@@ -195,7 +189,7 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 			return err
 		}
 	}
-	if err := my.bindRows(e, ctx, r, patches, 0, g.Tenant, patchError); err != nil {
+	if err := my.bindRows(e, ctx, r, patches, 0, rowLocator{tenant: g.Tenant, at: patchError}); err != nil {
 		return err
 	}
 	for i, row := range patches {
@@ -254,14 +248,21 @@ func (my *changeSet) targets(key string, items []any) (map[string]any, error) {
 	return map[string]any{"or": or}, nil
 }
 
-func (my *changeSet) conflict(found []any) error {
+func changeKeys(found []any) map[string]bool {
 	keys := make(map[string]bool, len(found))
 	for _, id := range found {
-		keys[fmt.Sprint(id)] = true
+		if id != nil {
+			keys[loaderKey(id)] = true
+		}
 	}
+	return keys
+}
+
+func (my *changeSet) conflict(found []any) error {
+	keys := changeKeys(found)
 	err := errors.New("change target unavailable")
 	for i, id := range my.ids {
-		if !keys[fmt.Sprint(id)] {
+		if !keys[loaderKey(id)] {
 			return my.at(i, "expected", err)
 		}
 	}

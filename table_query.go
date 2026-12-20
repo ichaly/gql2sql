@@ -15,7 +15,6 @@ import (
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	gql "github.com/gql-go/graphql"
-	"github.com/gql-go/graphql/language/ast"
 )
 
 // A sort key keeps the SQL value separate from its optional output alias.
@@ -37,7 +36,7 @@ type tableProjection struct {
 	cursor           *pageCursor
 	slots            []querySlot
 	*tableSchema
-	selected map[string][]*ast.Field
+	selected selection
 	loaders  []string
 	rows     []*resultRow
 }
@@ -408,21 +407,27 @@ func (my *tableCompiler) dateProbe(m *model, def catalog.Column) {
 type fieldIndexes struct {
 	filters, reads, metrics map[string]bool
 	columns                 map[string]orderColumn
+	fields                  selection
 }
 
 var selectionIndexes = sync.Pool{New: func() any {
-	return &fieldIndexes{filters: map[string]bool{}, reads: map[string]bool{}, metrics: map[string]bool{}, columns: map[string]orderColumn{}}
+	return &fieldIndexes{filters: map[string]bool{}, reads: map[string]bool{}, metrics: map[string]bool{}, columns: map[string]orderColumn{}, fields: selection{}}
 }}
 
-func (my *fieldIndexes) release() {
-	if max(len(my.filters), len(my.reads), len(my.metrics), len(my.columns)) > 64 {
+func (my *rowPlan) release() {
+	if my.observer == nil {
+		my.selected = nil
+	}
+	idx := my.fieldIndexes
+	if max(len(idx.filters), len(idx.reads), len(idx.metrics), len(idx.columns), len(idx.fields)) > 64 {
 		return
 	}
-	clear(my.filters)
-	clear(my.reads)
-	clear(my.metrics)
-	clear(my.columns)
-	selectionIndexes.Put(my)
+	clear(idx.filters)
+	clear(idx.reads)
+	clear(idx.metrics)
+	clear(idx.columns)
+	clear(idx.fields)
+	selectionIndexes.Put(idx)
 }
 
 // rowPlan belongs to a single SELECT. Recursive plans share bindings and
@@ -469,7 +474,7 @@ func (my *rowPlan) expression(f string) string {
 		if x.column == "*" {
 			return "COUNT(*)"
 		}
-		return x.expression(my.col(x.column))
+		return x.expression(my.dialect, my.col(x.column))
 	}
 	return my.col(f)
 }
@@ -823,6 +828,29 @@ func (my *rowPlan) selectRelated(p gql.ResolveParams, f string, rel tableRelatio
 	return nil
 }
 
+func (my *rowPlan) selectAggregate(p gql.ResolveParams, f string) error {
+	aliases := fieldAliases(my.selected[f])
+	if len(aliases) > 1 && my.formulaOrder >= 0 {
+		return errors.New("aggregate ordering requires a single expression")
+	}
+	for _, fields := range aliases {
+		field := fields[0]
+		arg := nestedArguments(field, p.Info.VariableValues, my.expr)
+		sql, err := my.aggregate(p.Context, arg["expr"])
+		if err != nil {
+			return err
+		}
+		if my.formulaOrder >= 0 {
+			name := "_v" + strconv.Itoa(len(my.projections))
+			my.columns[f] = orderColumn{sql: name, alias: name}
+		}
+		my.formulaKey = "\x00" + responseName(field)
+		my.formulaScope = arg["expr"]
+		my.add(querySlot{name: my.formulaKey, kind: "real"}, sql)
+	}
+	return nil
+}
+
 func (my *rowPlan) selectFields(p gql.ResolveParams, search indexedSearch) error {
 	t, m := my.tableSchema, my.model
 	my.flat = my.depth == 0 && (my.grouped || len(my.groups) == 0)
@@ -878,24 +906,8 @@ func (my *rowPlan) selectFields(p gql.ResolveParams, search indexedSearch) error
 				continue
 			}
 		} else if my.formula && f == "aggregate" {
-			aliases := fieldAliases(my.selected[f])
-			if len(aliases) > 1 && my.formulaOrder >= 0 {
-				return errors.New("aggregate ordering requires a single expression")
-			}
-			for _, fields := range aliases {
-				field := fields[0]
-				arg := nestedArguments(field, p.Info.VariableValues, t.expr)
-				sql, err := my.aggregate(p.Context, arg["expr"])
-				if err != nil {
-					return err
-				}
-				if my.formulaOrder >= 0 {
-					name := "_v" + strconv.Itoa(len(my.projections))
-					my.columns[f] = orderColumn{sql: name, alias: name}
-				}
-				my.formulaKey = "\x00" + responseName(field)
-				my.formulaScope = arg["expr"]
-				my.add(querySlot{name: my.formulaKey, kind: "real"}, sql)
+			if err := my.selectAggregate(p, f); err != nil {
+				return err
 			}
 			continue
 		} else if relation || polymorphic {
@@ -979,9 +991,14 @@ func (my *tableCompiler) selectRows(t *tableSchema, p gql.ResolveParams, args ma
 		alias: "_t" + strconv.Itoa(depth), depth: depth, byID: args["id"] != nil,
 		returning: my.affected && depth == 0, lookup: my.keyed != "" && depth == 0 && !my.affected,
 	}
-	defer plan.fieldIndexes.release()
+	defer plan.release()
 	if my.targets == nil {
-		projection.selected = fieldsFor(p.Info, t)
+		// Only diagnostics need the selection after SQL compilation.
+		fields := plan.fieldIndexes.fields
+		if my.observer != nil {
+			fields = selection{}
+		}
+		projection.selected = fields.collect(p.Info, t)
 		if plan.lookup {
 			plan.reads[my.keyed] = true
 		}
@@ -1528,10 +1545,6 @@ func (my *rowPlan) finish(root rootSelection, page *rowPage, info gql.ResolveInf
 				output = cmp.Or(strings.Join(names, ","), "1")
 			}
 		}
-		page := "SELECT " + cmp.Or(strings.Join(fields, ","), "1") + from
-		if outerSeek {
-			page = "SELECT " + output + " FROM (" + page + ") _visible WHERE " + seek
-		}
 		// Each root is rendered once. Reuse the order buffer after its last consumer.
 		byAlias := func(prefix string, dirs []string) {
 			for i, dir := range dirs {
@@ -1541,10 +1554,16 @@ func (my *rowPlan) finish(root rootSelection, page *rowPage, info gql.ResolveInf
 		if !direct || outerSeek {
 			byAlias("", scan)
 		}
+		order := ""
 		if len(terms) > 0 {
-			page += " ORDER BY " + strings.Join(terms, ",")
+			order = " ORDER BY " + strings.Join(terms, ",")
 		}
-		page += bounds
+		cols, source := cmp.Or(strings.Join(fields, ","), "1"), from
+		if outerSeek {
+			source = " FROM (SELECT " + cols + from + ") _visible WHERE " + seek
+			cols = output
+		}
+		page := "SELECT " + cols + source + order + bounds
 		if direct {
 			return page
 		}

@@ -35,6 +35,11 @@ const names = [
 const operations = documents('operations', names.length, (name) => names.includes(name))
 const op = Object.assign({}, ...operations.map(separateOperations))
 const run = (doc, vars, tenant) => execute(schema, print(doc), vars, tenant)
+const [product] = guide(schema, 'cache', 1)
+for (const [id, name] of [['1', 'tea'], ['2', 'tea_one']]) {
+  assert.deepEqual(await run(product, { id }), { products: [{ id, name }] })
+  assert.deepEqual(await run(product, { id }, 'B'), { products: [] })
+}
 const stats = process.argv[3] === 'true',
   regex = process.argv[4] === 'true'
 for (const doc of operations) {

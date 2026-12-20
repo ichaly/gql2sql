@@ -20,35 +20,35 @@ type link struct {
 	target *model
 }
 
+func (my *model) addLink(field string, target *model, keys ...joinKey) error {
+	refName, refKey := strings.CutSuffix(field, "Key")
+	for _, key := range keys {
+		if target == nil || target.columns[key.child].Name == "" || my.columns[key.parent].Name == "" {
+			return fmt.Errorf("%s.%s: unknown join column or target table", my.Name, field)
+		}
+		if my.discovered && (my.exposed[key.parent].scalar == nil || target.exposed[key.child].scalar == nil) {
+			return fmt.Errorf("%s.%s: join key is excluded", my.Name, field)
+		}
+	}
+
+	occupied := my.columns[field].Name != "" || my.Loaders[field].Load != nil || my.links[field].target != nil ||
+		my.References[field] != "" || refKey && my.References[refName] != ""
+	if occupied || !identifier.MatchString(field) {
+		return fmt.Errorf("%s.%s: invalid or conflicting relation name", my.Name, field)
+	}
+	// A scalar foreign key to an ID uses the same input type, even inside a composite primary key.
+	if len(keys) == 1 && keys[0].child == target.key && my.exposed[keys[0].parent].scalar != nil {
+		col := keys[0].parent
+		field := my.exposed[col]
+		field.scalar = gql.ID
+		my.exposed[col] = field
+	}
+	ensureMap(&my.links)[field] = link{keys, target}
+	return nil
+}
+
 func (my *model) link(tables map[string]*model, discovery *Discovery, keys catalog.ForeignKeys) error {
 	if !my.discovered && len(my.Relations) == 0 && len(my.Joins) == 0 {
-		return nil
-	}
-	my.links = map[string]link{}
-	add := func(field string, target *model, keys ...joinKey) error {
-		refName, refKey := strings.CutSuffix(field, "Key")
-		for _, key := range keys {
-			if target == nil || target.columns[key.child].Name == "" || my.columns[key.parent].Name == "" {
-				return fmt.Errorf("%s.%s: unknown join column or target table", my.Name, field)
-			}
-			if my.discovered && (my.exposed[key.parent].scalar == nil || target.exposed[key.child].scalar == nil) {
-				return fmt.Errorf("%s.%s: join key is excluded", my.Name, field)
-			}
-		}
-
-		occupied := my.columns[field].Name != "" || my.Loaders[field].Load != nil || my.links[field].target != nil ||
-			my.References[field] != "" || refKey && my.References[refName] != ""
-		if occupied || !identifier.MatchString(field) {
-			return fmt.Errorf("%s.%s: invalid or conflicting relation name", my.Name, field)
-		}
-		// A scalar foreign key to an ID uses the same input type, even inside a composite primary key.
-		if len(keys) == 1 && keys[0].child == target.key && my.exposed[keys[0].parent].scalar != nil {
-			col := keys[0].parent
-			field := my.exposed[col]
-			field.scalar = gql.ID
-			my.exposed[col] = field
-		}
-		my.links[field] = link{keys, target}
 		return nil
 	}
 	for field, j := range my.Joins {
@@ -56,7 +56,7 @@ func (my *model) link(tables map[string]*model, discovery *Discovery, keys catal
 		if target == nil || target.key == "" {
 			return fmt.Errorf("%s.%s: join requires a single primary key", my.Name, field)
 		}
-		if err := add(field, target, joinKey{j.Column, target.key}); err != nil {
+		if err := my.addLink(field, target, joinKey{j.Column, target.key}); err != nil {
 			return err
 		}
 	}
@@ -80,7 +80,7 @@ func (my *model) link(tables map[string]*model, discovery *Discovery, keys catal
 			if col != ref.Column {
 				continue
 			}
-			if err := add(field, target, joinKey{col, target.key}); err != nil {
+			if err := my.addLink(field, target, joinKey{col, target.key}); err != nil {
 				return err
 			}
 			handled[field] = true
@@ -99,7 +99,7 @@ func (my *model) link(tables map[string]*model, discovery *Discovery, keys catal
 		if my.Joins[field].Column != "" || my.References[field] != "" {
 			continue
 		}
-		if err := add(field, target, joinKey{ref.Column, target.key}); err != nil {
+		if err := my.addLink(field, target, joinKey{ref.Column, target.key}); err != nil {
 			return err
 		}
 	}
@@ -132,7 +132,7 @@ func (my *model) link(tables map[string]*model, discovery *Discovery, keys catal
 				parts := mapSlice(keys, func(key joinKey) string { return key.parent })
 				field += "_by_" + strings.Join(parts, "_")
 			}
-			if err := add(field, target, keys...); err != nil {
+			if err := my.addLink(field, target, keys...); err != nil {
 				return err
 			}
 		}

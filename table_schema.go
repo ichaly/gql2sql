@@ -37,12 +37,11 @@ var measureOps = func() []measureOp {
 type measure struct {
 	*measureOp
 	column, timeKind string
-	statistic        catalog.Statistics
 }
 
-func (my measure) expression(column string) string {
-	if my.statistic != nil {
-		expr, _ := my.statistic.Statistic(statisticalFunctions[my.name], column)
+func (my measure) expression(d catalog.Dialect, column string) string {
+	if fn := statisticalFunctions[my.name]; fn != "" {
+		expr, _ := d.(catalog.Statistics).Statistic(fn, column)
 		return expr
 	}
 	return my.prefix + column + ")"
@@ -124,6 +123,10 @@ func inputArg(t gql.Input, description string) *gql.ArgumentConfig {
 	return &gql.ArgumentConfig{Type: t, Description: description}
 }
 
+func inputField(t gql.Input, description string) *gql.InputObjectFieldConfig {
+	return &gql.InputObjectFieldConfig{Type: t, Description: description}
+}
+
 // objectArg only publishes inputs with at least one supported field.
 func (my *tableSchema) objectArg(args gql.FieldConfigArgument, name, suffix string, fields gql.InputObjectConfigFieldMap, description string) {
 	if len(fields) > 0 {
@@ -191,9 +194,9 @@ func (my *Schema) addColumns(t *tableSchema, fields []string, filter gql.InputOb
 		if my.comparisons[comparisonName] == nil {
 			my.comparisons[comparisonName] = comparisonInput(comparisonName, elem, ops, nil)
 		}
-		filter[name] = &gql.InputObjectFieldConfig{Type: my.comparisons[comparisonName], Description: "过滤 " + m.Table + "." + f + "，显式 null 匹配 SQL NULL。"}
+		filter[name] = inputField(my.comparisons[comparisonName], "过滤 "+m.Table+"."+f+"，显式 null 匹配 SQL NULL。")
 		if field.sortable {
-			t.order[name] = &gql.InputObjectFieldConfig{Type: my.sortDirection, Description: "按 " + f + " 排序。"}
+			t.order[name] = inputField(my.sortDirection, "按 "+f+" 排序。")
 		}
 		if my.numberOutput != gql.String && numeric(column) && (typ == gql.ID || typ == gql.String) {
 			typ = my.numberOutput
@@ -259,7 +262,6 @@ func (my *Schema) addMeasures(t *tableSchema, fields []string, stats catalog.Sta
 				enabled = field.summable && field.groupable
 			default:
 				enabled = stats != nil && field.summable
-				metric.statistic = stats
 			}
 			if !enabled {
 				continue
@@ -269,24 +271,22 @@ func (my *Schema) addMeasures(t *tableSchema, fields []string, stats catalog.Sta
 				return fmt.Errorf("%s.%s collides with an aggregate", m.Table, name)
 			}
 			expr := op.prefix + f + ")"
-			desc := expr + "，忽略 NULL。"
 			var typ gql.Output = my.numberOutput
+			note := ""
 			if strings.HasPrefix(op.name, "count") {
 				typ = required(typ)
 			} else {
+				note = " 没有非空输入时返回 null。"
 				if strings.HasSuffix(op.name, "Samp") {
-					desc += " 非空输入少于两个时返回 null。"
-				} else {
-					desc += " 没有非空输入时返回 null。"
+					note = " 非空输入少于两个时返回 null。"
 				}
 				if temporal {
-					metric.timeKind = m.columns[f].Type
-					typ = gql.String
+					metric.timeKind, typ = m.columns[f].Type, gql.String
 				}
 			}
 			t.measures[name] = metric
-			t.output[name] = &gql.Field{Type: typ, Description: desc}
-			t.order[name] = &gql.InputObjectFieldConfig{Type: my.sortDirection, Description: "按 " + expr + " 排序。"}
+			t.output[name] = &gql.Field{Type: typ, Description: expr + "，忽略 NULL。" + note}
+			t.order[name] = inputField(my.sortDirection, "按 "+expr+" 排序。")
 		}
 	}
 	return nil
@@ -319,7 +319,7 @@ func (my *tableSchema) addSearch(sortDirection *gql.Enum) error {
 			}
 		}
 		my.output["searchRank"] = &gql.Field{Type: gql.Float, Description: "当前行的全文相关度，须传入 search，不能与分组聚合混用。"}
-		my.order["searchRank"] = &gql.InputObjectFieldConfig{Type: sortDirection, Description: "按全文相关度排序，须传入 search。"}
+		my.order["searchRank"] = inputField(sortDirection, "按全文相关度排序，须传入 search。")
 		my.args["search"] = inputArg(gql.String, m.fullText.Description+"，不接受空文本。")
 	}
 	return nil
@@ -363,7 +363,7 @@ func (my *Schema) readTable(m *model, comments map[string]string) (*tableSchema,
 		}
 		t.measures["countRows"] = measure{measureOp: &countRows, column: "*"}
 		output["countRows"] = &gql.Field{Type: required(my.numberOutput), Description: "COUNT(*)，统计可见行数。"}
-		order["countRows"] = &gql.InputObjectFieldConfig{Type: my.sortDirection, Description: "按分组行数排序。"}
+		order["countRows"] = inputField(my.sortDirection, "按分组行数排序。")
 	}
 	for f, loader := range m.Loaders {
 		if output[f] != nil {
@@ -400,51 +400,11 @@ func (my *Schema) readTable(m *model, comments map[string]string) (*tableSchema,
 			return nil, fmt.Errorf("%s.aggregate conflicts with the aggregate field", m.Table)
 		}
 		output["aggregate"] = &gql.Field{Args: t.expr, Type: gql.Float, Description: "基于可见行计算浮点聚合。裸列必须在聚合函数内。", Resolve: resolve}
-		order["aggregate"] = &gql.InputObjectFieldConfig{Type: my.sortDirection, Description: "按选中且仅有的一个 aggregate 结果排序。"}
+		order["aggregate"] = inputField(my.sortDirection, "按选中且仅有的一个 aggregate 结果排序。")
 	}
-	t.initOperands(my.text.columns)
-	for _, key := range filterOperators {
-		if filter[key] != nil {
-			return nil, fmt.Errorf("%s.%s collides with a filter operator", m.Table, key)
-		}
+	if err := t.buildFilter(filter, my.text.columns); err != nil {
+		return nil, err
 	}
-	if m.polygon != nil || m.points != nil {
-		if err := m.polygonFields(filter); err != nil {
-			return nil, err
-		}
-	}
-	if m.points != nil {
-		for key, spec := range pointInputs {
-			if filter[key] != nil {
-				return nil, fmt.Errorf("%s.%s collides with point filter", m.Table, key)
-			}
-			filter[key] = spec.input(m.typeName)
-		}
-	}
-	t.where = gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Where", Description: "同层条件取交集。布尔组合必须包含有效条件。", Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
-		for f, rel := range t.relations {
-			if rel.walk != nil {
-				filter[f] = &gql.InputObjectFieldConfig{Type: walkFilter(t, rel.walk), Description: "至少有一个可见的祖先或后代满足条件，不含起点。"}
-				continue
-			}
-			filter[f] = &gql.InputObjectFieldConfig{Type: rel.target.where, Description: "至少有一条可见关联记录满足这些条件。"}
-		}
-		for name, u := range t.unions {
-			branches := make(gql.InputObjectConfigFieldMap, len(u.branches))
-			for _, b := range u.branches {
-				branches[b.target.model.PublicName] = &gql.InputObjectFieldConfig{Type: b.target.where, Description: "按可见的 " + b.target.model.PublicName + " 记录筛选。"}
-			}
-			filter[name] = &gql.InputObjectFieldConfig{Type: gql.NewInputObject(gql.InputObjectConfig{Name: u.typ.Name() + "Where", Fields: branches, Description: "选择一个目标集合。跨集合匹配用外层 or。"}), Description: "类型匹配且目标可见并满足条件。"}
-		}
-		if len(t.operands) > 0 {
-			filter["compare"] = &gql.InputObjectFieldConfig{Type: t.compareInput(), Description: "比较一对列。多个条件请用 and 或 or 组合。"}
-		}
-		children := listOf(t.where)
-		filter["and"] = &gql.InputObjectFieldConfig{Type: children, Description: "同时满足所有子条件。"}
-		filter["or"] = &gql.InputObjectFieldConfig{Type: children, Description: "至少满足一个子条件。"}
-		filter["not"] = &gql.InputObjectFieldConfig{Type: t.where, Description: "对子条件取反。"}
-		return filter
-	})})
 	for i, col := range m.Conditional {
 		if _, ok := m.Computed[col]; ok && !slices.Contains(m.Conditional[:i], col) {
 			continue
@@ -464,76 +424,8 @@ func (my *Schema) readTable(m *model, comments map[string]string) (*tableSchema,
 			return sourceValue(p.Source, col), nil
 		}
 	}
-	t.args = gql.FieldConfigArgument{
-		"where":  inputArg(t.where, "先过滤行，再计算分组和分页。"),
-		"limit":  {Type: gql.Int, DefaultValue: my.defaultLimit, Description: "请求的行或组数，参数范围 0 至 200。"},
-		"offset": inputArg(gql.Int, "跳过指定行或分组，最小为 0。"),
-	}
-	if my.maxLimit < 200 {
-		t.args["limit"].Description += fmt.Sprintf(" 本实例每页最多返回 %d 条，超出时按此上限取数。", my.maxLimit)
-	}
-	if m.analytics {
-		t.args["limit"].DefaultValue = nil
-		t.args["limit"].Description += " 分析模式省略时返回全部可见结果。"
-	}
-	if m.implicitPartition {
-		t.args["unrestricted"] = inputArg(gql.Boolean, "申请豁免自动识别的时间分区条件，须经服务端授权。")
-	}
-	if key := m.PartitionKey; key != "" {
-		bounds := "上下界同时限定"
-		if m.analytics {
-			bounds = "至少一个范围边界"
-		}
-		t.args["where"].Description += " 分区列 " + t.name(key) + " 需等值、非空 in 或" + bounds + "，除非授权豁免或已由关联键或策略限定。"
-	}
-	if err := t.addSearch(my.sortDirection); err != nil {
+	if err := t.readArguments(my, fields); err != nil {
 		return nil, err
-	}
-	if len(m.keys) > 0 && m.allows("list") {
-		t.listOrder = make(map[string]string, len(fields))
-		t.positionColumn = "_gql_position"
-		for name := range m.columns {
-			if strings.EqualFold(name, t.positionColumn) {
-				return nil, fmt.Errorf("%s.%s conflicts with list ordering", m.Table, name)
-			}
-		}
-		for _, f := range fields {
-			name := t.name(f)
-			if order[name] == nil || m.Arrays[f].Type != nil {
-				continue
-			}
-			list := name + "List"
-			if order[list] != nil {
-				return nil, fmt.Errorf("%s.%s conflicts with list ordering", m.Table, list)
-			}
-			t.listOrder[list] = f
-			order[list] = &gql.InputObjectFieldConfig{Type: listOf(m.exposed[f].scalar), Description: "按 " + name + " 在 1 至 200 个值中首次出现的位置排序，未列出或为空的排在后面。每次限一列，不筛选。"}
-		}
-	}
-	if m.hasSingleID() {
-		if m.allows("get") {
-			t.args["id"] = inputArg(gql.ID, "按主键返回零或一项，不能为 null 或与筛选、排序、分页混用。")
-		}
-		if m.allows("list") {
-			if output["cursor"] != nil {
-				return nil, fmt.Errorf("%s.cursor conflicts with pagination", m.Table)
-			}
-			output["cursor"] = &gql.Field{Type: required(gql.ID), Description: "当前排序与授权范围的加密续读位置。用于根列表、关联列表和有分组键的统计，排序字段须可读。分组、时间粒度与时区须保持一致。递归列表续读须保持方向和深度。"}
-		}
-		t.args["after"] = inputArg(gql.ID, "传入相同密钥、列表字段、排序、条件与授权范围的 cursor。关联列表对每个父行独立应用同一位置。按主键升序时也接受原始主键。不能和 before 或非零 offset 混用。")
-		t.args["before"] = inputArg(gql.ID, "取该位置之前最近的 limit 条，保持原排序。传入当前页首行的 cursor，或主键升序时的原始主键。不能和 after、非零 offset 或 follow 混用。")
-	}
-	if len(m.keys) > 1 && m.allows("get") {
-		fields := gql.InputObjectConfigFieldMap{}
-		for _, key := range m.keys {
-			if typ := m.exposed[key].scalar; typ != nil && typ != jsonColumn && t.name(key) != "" {
-				fields[t.name(key)] = &gql.InputObjectFieldConfig{Type: required(typ), Description: "主键列 " + m.Table + "." + key + "。"}
-			}
-		}
-		if len(fields) == len(m.keys) {
-			id := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "PrimaryKey", Fields: fields})
-			t.args["id"] = inputArg(id, "按完整复合主键返回零或一项，不能为 null 或与其他参数混用。")
-		}
 	}
 	if zoned {
 		t.args["timeZone"] = inputArg(gql.String, "日历分组的 IANA 时区，默认 UTC。非 UTC 最多展开 64 个转换边界，超出时在 where 顶层用 UTC gte、lt 缩小范围。")
@@ -547,7 +439,6 @@ func (my *Schema) readTable(m *model, comments map[string]string) (*tableSchema,
 	}
 	t.publishOrder()
 	t.row = gql.NewObject(gql.ObjectConfig{Name: m.typeName, Description: comments[""] + " 表 " + m.Table + " 的记录或分组。仅选聚合字段且未分组时返回全表过滤后的汇总。", Fields: gql.FieldsThunk(func() gql.Fields {
-
 		for name, field := range t.computed {
 			output[name] = &gql.Field{Type: field.Type, Description: field.Description, Args: field.args, Resolve: resolve}
 		}
@@ -577,6 +468,130 @@ func (my *Schema) readTable(m *model, comments map[string]string) (*tableSchema,
 	return t, nil
 }
 
+func (my *tableSchema) buildFilter(filter gql.InputObjectConfigFieldMap, columns []comparison) error {
+	m := my.model
+	my.initOperands(columns)
+	for _, key := range filterOperators {
+		if filter[key] != nil {
+			return fmt.Errorf("%s.%s collides with a filter operator", m.Table, key)
+		}
+	}
+	if m.polygon != nil || m.points != nil {
+		if err := m.polygonFields(filter); err != nil {
+			return err
+		}
+	}
+	if m.points != nil {
+		for key, spec := range pointInputs {
+			if filter[key] != nil {
+				return fmt.Errorf("%s.%s collides with point filter", m.Table, key)
+			}
+			filter[key] = spec.input(m.typeName)
+		}
+	}
+	my.where = gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Where", Description: "同层条件取交集。布尔组合必须包含有效条件。", Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
+		for f, rel := range my.relations {
+			if rel.walk != nil {
+				filter[f] = inputField(walkFilter(my, rel.walk), "至少有一个可见的祖先或后代满足条件，不含起点。")
+				continue
+			}
+			filter[f] = inputField(rel.target.where, "至少有一条可见关联记录满足这些条件。")
+		}
+		for name, u := range my.unions {
+			branches := make(gql.InputObjectConfigFieldMap, len(u.branches))
+			for _, b := range u.branches {
+				branches[b.target.model.PublicName] = inputField(b.target.where, "按可见的 "+b.target.model.PublicName+" 记录筛选。")
+			}
+			filter[name] = inputField(gql.NewInputObject(gql.InputObjectConfig{Name: u.typ.Name() + "Where", Fields: branches, Description: "选择一个目标集合。跨集合匹配用外层 or。"}), "类型匹配且目标可见并满足条件。")
+		}
+		if len(my.operands) > 0 {
+			filter["compare"] = inputField(my.compareInput(), "比较一对列。多个条件请用 and 或 or 组合。")
+		}
+		children := listOf(my.where)
+		filter["and"] = inputField(children, "同时满足所有子条件。")
+		filter["or"] = inputField(children, "至少满足一个子条件。")
+		filter["not"] = inputField(my.where, "对子条件取反。")
+		return filter
+	})})
+	return nil
+}
+
+func (my *tableSchema) readArguments(schema *Schema, columns []string) error {
+	m := my.model
+	my.args = gql.FieldConfigArgument{
+		"where":  inputArg(my.where, "先过滤行，再计算分组和分页。"),
+		"limit":  {Type: gql.Int, DefaultValue: schema.defaultLimit, Description: "请求的行或组数，参数范围 0 至 200。"},
+		"offset": inputArg(gql.Int, "跳过指定行或分组，最小为 0。"),
+	}
+	if schema.maxLimit < 200 {
+		my.args["limit"].Description += fmt.Sprintf(" 本实例每页最多返回 %d 条，超出时按此上限取数。", schema.maxLimit)
+	}
+	if m.analytics {
+		my.args["limit"].DefaultValue = nil
+		my.args["limit"].Description += " 分析模式省略时返回全部可见结果。"
+	}
+	if m.implicitPartition {
+		my.args["unrestricted"] = inputArg(gql.Boolean, "申请豁免自动识别的时间分区条件，须经服务端授权。")
+	}
+	if key := m.PartitionKey; key != "" {
+		bounds := "上下界同时限定"
+		if m.analytics {
+			bounds = "至少一个范围边界"
+		}
+		my.args["where"].Description += " 分区列 " + my.name(key) + " 需等值、非空 in 或" + bounds + "，除非授权豁免或已由关联键或策略限定。"
+	}
+	if err := my.addSearch(schema.sortDirection); err != nil {
+		return err
+	}
+	if len(m.keys) > 0 && m.allows("list") {
+		my.listOrder = make(map[string]string, len(columns))
+		my.positionColumn = "_gql_position"
+		for name := range m.columns {
+			if strings.EqualFold(name, my.positionColumn) {
+				return fmt.Errorf("%s.%s conflicts with list ordering", m.Table, name)
+			}
+		}
+		for _, f := range columns {
+			name := my.name(f)
+			if my.order[name] == nil || m.Arrays[f].Type != nil {
+				continue
+			}
+			list := name + "List"
+			if my.order[list] != nil {
+				return fmt.Errorf("%s.%s conflicts with list ordering", m.Table, list)
+			}
+			my.listOrder[list] = f
+			my.order[list] = inputField(listOf(m.exposed[f].scalar), "按 "+name+" 在 1 至 200 个值中首次出现的位置排序，未列出或为空的排在后面。每次限一列，不筛选。")
+		}
+	}
+	if m.hasSingleID() {
+		if m.allows("get") {
+			my.args["id"] = inputArg(gql.ID, "按主键返回零或一项，不能为 null 或与筛选、排序、分页混用。")
+		}
+		if m.allows("list") {
+			if my.output["cursor"] != nil {
+				return fmt.Errorf("%s.cursor conflicts with pagination", m.Table)
+			}
+			my.output["cursor"] = &gql.Field{Type: required(gql.ID), Description: "当前排序与授权范围的加密续读位置。用于根列表、关联列表和有分组键的统计，排序字段须可读。分组、时间粒度与时区须保持一致。递归列表续读须保持方向和深度。"}
+		}
+		my.args["after"] = inputArg(gql.ID, "传入相同密钥、列表字段、排序、条件与授权范围的 cursor。关联列表对每个父行独立应用同一位置。按主键升序时也接受原始主键。不能和 before 或非零 offset 混用。")
+		my.args["before"] = inputArg(gql.ID, "取该位置之前最近的 limit 条，保持原排序。传入当前页首行的 cursor，或主键升序时的原始主键。不能和 after、非零 offset 或 follow 混用。")
+	}
+	if len(m.keys) > 1 && m.allows("get") {
+		fields := gql.InputObjectConfigFieldMap{}
+		for _, key := range m.keys {
+			if typ := m.exposed[key].scalar; typ != nil && typ != jsonColumn && my.name(key) != "" {
+				fields[my.name(key)] = inputField(required(typ), "主键列 "+m.Table+"."+key+"。")
+			}
+		}
+		if len(fields) == len(m.keys) {
+			id := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "PrimaryKey", Fields: fields})
+			my.args["id"] = inputArg(id, "按完整复合主键返回零或一项，不能为 null 或与其他参数混用。")
+		}
+	}
+	return nil
+}
+
 // A table may gain its first sort key from a to-one relation during linking.
 func (my *tableSchema) publishOrder() {
 	if len(my.order) == 0 || my.args["orderBy"] != nil {
@@ -598,66 +613,75 @@ func (my *tableSchema) available(name string) bool {
 
 var filterOperators = []string{"and", "or", "not", "compare"}
 
+func (my *tableSchema) addRelation(name string, r tableRelation) error {
+	name = strcase.ToCamel(name)
+	embedded := r.target.embedded != nil && r.target.embedded.column == name
+	if my.occupied(name) || my.listOrder[name] != "" || my.model.spatial(name) || slices.Contains(filterOperators, name) || !embedded && my.model.exposed[name].scalar != nil {
+		return fmt.Errorf("ambiguous relation %s.%s", my.model.Table, name)
+	}
+	if len(r.keys) == 1 && (r.array == arrayParent || !r.list && r.keys[0].child == r.target.model.key) && my.model.exposed[r.keys[0].parent].writable {
+		f := r.keys[0].parent
+		if _, custom := my.model.TextInputs[f]; custom {
+			return fmt.Errorf("text input conflicts with relation on %s.%s", my.model.Table, f)
+		}
+		if r.target == my {
+			my.selfKeys = append(my.selfKeys, f)
+		} else {
+			if my.bindings[f] != "" {
+				return fmt.Errorf("ambiguous writable relation on %s.%s", my.model.Table, f)
+			}
+			ensureMap(&my.bindings)[f] = name
+			my.writeKeys = append(my.writeKeys, f)
+		}
+	}
+	if !r.list && r.target.relatedOrder != nil {
+		my.order[name] = inputField(r.target.relatedOrder, "按可见关联记录的列排序，不可见关联按空值处理。")
+		my.publishOrder()
+	}
+	if r.list && r.target.args["after"] != nil {
+		r.cursorScope = my.model.Table + "." + name
+	}
+	my.relations[name] = r
+	return nil
+}
+
+func (my *Schema) linkJSONRows(t *tableSchema) error {
+	m := t.model
+	for _, col := range sortedKeys(m.JSONRows) {
+		def := m.JSONRows[col]
+		child, err := def.compile(my, m, col)
+		if err != nil {
+			return err
+		}
+		if child.embedded.input != nil {
+			t.rowWrites = append(t.rowWrites, child)
+		}
+		field := m.exposed[col]
+		field.name = strcase.ToCamel(col)
+		m.exposed[col] = field
+		if err = t.addRelation(col, tableRelation{target: child, list: true}); err != nil {
+			return err
+		}
+		for name, j := range def.Joins {
+			target := my.tables[j.Table]
+			kind := unionKeyType(child.model.columns[j.Column].Type)
+			if target == nil || target.model.key == "" || !target.model.allows("list") || !identifier.MatchString(name) || kind == "" || kind != unionKeyType(target.model.columns[target.model.key].Type) {
+				return fmt.Errorf("invalid JSON row relation %s.%s", col, name)
+			}
+			if err = child.addRelation(name, tableRelation{target: target, keys: []joinKey{{j.Column, target.model.key}}}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (my *Schema) linkTables(unique catalog.KeySets) error {
 	tables := my.tables
-	add := func(t *tableSchema, name string, r tableRelation) error {
-		name = strcase.ToCamel(name)
-		embedded := r.target.embedded != nil && r.target.embedded.column == name
-		if t.occupied(name) || t.listOrder[name] != "" || t.model.spatial(name) || slices.Contains(filterOperators, name) || !embedded && t.model.exposed[name].scalar != nil {
-			return fmt.Errorf("ambiguous relation %s.%s", t.model.Table, name)
-		}
-		if len(r.keys) == 1 && (r.array == arrayParent || !r.list && r.keys[0].child == r.target.model.key) && t.model.exposed[r.keys[0].parent].writable {
-			f := r.keys[0].parent
-			if _, custom := t.model.TextInputs[f]; custom {
-				return fmt.Errorf("text input conflicts with relation on %s.%s", t.model.Table, f)
-			}
-			if r.target == t {
-				t.selfKeys = append(t.selfKeys, f)
-			} else {
-				if t.bindings[f] != "" {
-					return fmt.Errorf("ambiguous writable relation on %s.%s", t.model.Table, f)
-				}
-				ensureMap(&t.bindings)[f] = name
-				t.writeKeys = append(t.writeKeys, f)
-			}
-		}
-		if !r.list && r.target.relatedOrder != nil {
-			t.order[name] = &gql.InputObjectFieldConfig{Type: r.target.relatedOrder, Description: "按可见关联记录的列排序，不可见关联按空值处理。"}
-			t.publishOrder()
-		}
-		if r.list && r.target.args["after"] != nil {
-			r.cursorScope = t.model.Table + "." + name
-		}
-		t.relations[name] = r
-		return nil
-	}
 	for _, t := range tables {
 		m := t.model
-		for _, col := range sortedKeys(m.JSONRows) {
-			def := m.JSONRows[col]
-			child, err := def.compile(my, m, col)
-			if err != nil {
-				return err
-			}
-			if child.embedded.input != nil {
-				t.rowWrites = append(t.rowWrites, child)
-			}
-			field := m.exposed[col]
-			field.name = strcase.ToCamel(col)
-			m.exposed[col] = field
-			if err = add(t, col, tableRelation{target: child, list: true}); err != nil {
-				return err
-			}
-			for name, j := range def.Joins {
-				target := tables[j.Table]
-				kind := unionKeyType(child.model.columns[j.Column].Type)
-				if target == nil || target.model.key == "" || !target.model.allows("list") || !identifier.MatchString(name) || kind == "" || kind != unionKeyType(target.model.columns[target.model.key].Type) {
-					return fmt.Errorf("invalid JSON row relation %s.%s", col, name)
-				}
-				if err = add(child, name, tableRelation{target: target, keys: []joinKey{{j.Column, target.model.key}}}); err != nil {
-					return err
-				}
-			}
+		if err := my.linkJSONRows(t); err != nil {
+			return err
 		}
 		for col, a := range m.Arrays {
 			if a.Table == "" {
@@ -671,11 +695,11 @@ func (my *Schema) linkTables(unique catalog.KeySets) error {
 			if !a.matches(target.model, key, unique[a.Table]) {
 				return fmt.Errorf("%s.%s: invalid array relation key %s.%s", m.Table, col, a.Table, key)
 			}
-			if err := add(t, target.model.PublicName, tableRelation{target: target, list: true, array: arrayParent, keys: []joinKey{{col, key}}}); err != nil {
+			if err := t.addRelation(target.model.PublicName, tableRelation{target: target, list: true, array: arrayParent, keys: []joinKey{{col, key}}}); err != nil {
 				return err
 			}
 			if m.allows("list") {
-				if err := add(target, m.PublicName, tableRelation{target: t, list: true, array: arrayChild, keys: []joinKey{{key, col}}}); err != nil {
+				if err := target.addRelation(m.PublicName, tableRelation{target: t, list: true, array: arrayChild, keys: []joinKey{{key, col}}}); err != nil {
 					return err
 				}
 			}
@@ -685,7 +709,7 @@ func (my *Schema) linkTables(unique catalog.KeySets) error {
 			if target == nil || !target.model.allows("list") {
 				continue
 			}
-			if err := add(t, name, tableRelation{target: target, keys: l.keys}); err != nil {
+			if err := t.addRelation(name, tableRelation{target: target, keys: l.keys}); err != nil {
 				return err
 			}
 		}
@@ -694,7 +718,7 @@ func (my *Schema) linkTables(unique catalog.KeySets) error {
 			if target == nil || !target.model.allows("list") {
 				continue
 			}
-			if err := add(t, name, tableRelation{target: target, keys: []joinKey{{m.key, c.target.key}}, pivot: c.pivot, from: c.from, to: c.to, list: true}); err != nil {
+			if err := t.addRelation(name, tableRelation{target: target, keys: []joinKey{{m.key, c.target.key}}, pivot: c.pivot, from: c.from, to: c.to, list: true}); err != nil {
 				return err
 			}
 		}
@@ -709,7 +733,7 @@ func (my *Schema) linkTables(unique catalog.KeySets) error {
 		for name, l := range t.model.links {
 			if l.target == t.model && counts[l.target] == 1 && len(l.keys) == 1 && l.keys[0].child == t.model.key && t.model.allows("list") {
 				key, parent := t.model.key, l.keys[0].parent
-				if err := add(t, "walk", tableRelation{target: t, list: true, walk: walkArguments(t), keys: []joinKey{{key, key}, {parent, parent}}}); err != nil {
+				if err := t.addRelation("walk", tableRelation{target: t, list: true, walk: walkArguments(t), keys: []joinKey{{key, key}, {parent, parent}}}); err != nil {
 					return err
 				}
 			}
@@ -722,7 +746,7 @@ func (my *Schema) linkTables(unique catalog.KeySets) error {
 				reverse += "_by_" + name
 			}
 			reverseKeys := mapSlice(l.keys, func(k joinKey) joinKey { return joinKey{k.child, k.parent} })
-			if err := add(target, reverse, tableRelation{target: t, keys: reverseKeys, list: true}); err != nil {
+			if err := target.addRelation(reverse, tableRelation{target: t, keys: reverseKeys, list: true}); err != nil {
 				return err
 			}
 			key := strcase.ToCamel(name)
@@ -778,7 +802,8 @@ func (my *tableSchema) name(column string) string { return my.model.exposed[colu
 func (my *tableSchema) column(name string) string {
 	return cmp.Or(my.physical[name], name)
 }
-func (my *tableSchema) inputRow(row map[string]any) map[string]any {
+func (my *tableSchema) inputRow(row map[string]any) (map[string]any, bool) {
+	nested := false
 	out := make(map[string]any, len(row))
 	for k, v := range row {
 		col := cmp.Or(my.merges[k], my.column(k))
@@ -791,14 +816,17 @@ func (my *tableSchema) inputRow(row map[string]any) map[string]any {
 				continue
 			}
 			if r.list && r.array != arrayParent {
+				// Reverse inserts run after the parent gets its key.
+				children, _ := v.([]any)
+				nested = nested || len(children) > 0 && my.children[k] != nil
 				continue
-			} // reverse inserts run after the parent gets its key
+			}
 			out[r.keys[0].parent] = v
 		} else {
 			out[col] = v
 		}
 	}
-	return out
+	return out, nested
 }
 func (my *tableSchema) conditionArg() *gql.ArgumentConfig {
 	return inputArg(my.where, "只在当前行满足条件时返回该字段，否则返回 null。不能用于聚合。")

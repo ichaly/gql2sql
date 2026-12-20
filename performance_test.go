@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,4 +207,52 @@ func BenchmarkSharedSubscription(b *testing.B) {
 			b.Fatal("connections still in use", n)
 		}
 	})
+}
+
+// Same rows and policy for every workload. The mixed workload interleaves
+// recurring operations with a scan larger than the document cache.
+func BenchmarkDocumentTraffic(b *testing.B) {
+	db := sqliteDB(b)
+	exec(b, db, "CREATE TABLE products(id INTEGER PRIMARY KEY,tenant TEXT,name TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<512) INSERT INTO products SELECT i,'A','item-'||i FROM n")
+	ctx := context.WithValue(b.Context(), identity{}, "A")
+	for _, kind := range []string{"Variables", "LongTemplate", "Literals", "Mixed"} {
+		b.Run(kind, func(b *testing.B) {
+			e := setup(b, db, sqlite.Dialect{}, configured())
+			defer e.Retire()
+			suffix := ""
+			if kind == "LongTemplate" {
+				// Increase the document size without changing the result or SQL.
+				suffix = " #" + strings.Repeat("x", 4096)
+			}
+			var docs [1024]string
+			var vars [1024]map[string]any
+			for i := range docs {
+				id := 1 + i%512
+				if kind == "Mixed" {
+					id = 1 + i/2
+				}
+				switch {
+				case kind == "Literals" || kind == "Mixed" && i%2 != 0:
+					docs[i] = fmt.Sprintf("query Product{products(id:%d){id name}}", id)
+				default:
+					name := "Product"
+					if kind == "Mixed" {
+						name += fmt.Sprint(i / 2 % 160)
+					}
+					docs[i] = "query " + name + "($id:ID!){products(id:$id){id name}}" + suffix
+					vars[i] = map[string]any{"id": id}
+				}
+				rows := success(b, e.Execute(ctx, docs[i], "", vars[i]))["products"].([]any)
+				if len(rows) != 1 || rows[0].(map[string]any)["id"] != fmt.Sprint(id) || rows[0].(map[string]any)["name"] != fmt.Sprint("item-", id) {
+					b.Fatal(kind, i, rows)
+				}
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				success(b, e.Execute(ctx, docs[i], "", vars[i]))
+				i = (i + 1) % len(docs)
+			}
+		})
+	}
 }

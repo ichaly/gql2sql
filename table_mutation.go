@@ -114,14 +114,14 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 			if mandatory(f) || slices.ContainsFunc(m.Derived[f].Columns, mandatory) {
 				typ = required(typ)
 			}
-			row[name] = &gql.InputObjectFieldConfig{Type: typ, Description: describe(f, "写入 "+f+"。"+m.TextInputs[f].Description)}
+			row[name] = inputField(typ, describe(f, "写入 "+f+"。"+m.TextInputs[f].Description))
 		}
 		if m.hasSingleID() {
 			var typ gql.Input = gql.ID
 			if !canGenerateKey {
 				typ = required(typ)
 			}
-			row[my.name(m.key)] = &gql.InputObjectFieldConfig{Type: typ, Description: "新记录的主键。标为可选时可由数据库生成。"}
+			row[my.name(m.key)] = inputField(typ, "新记录的主键。标为可选时可由数据库生成。")
 		}
 		if len(row) > 0 {
 			my.insertFields = row
@@ -138,9 +138,9 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 					if _, mandatory := row[name].Type.(*gql.NonNull); mandatory {
 						typ = required(typ)
 					}
-					upsertFields[name] = &gql.InputObjectFieldConfig{Type: typ, Description: describe(f, "绑定可见的关联记录。")}
+					upsertFields[name] = inputField(typ, describe(f, "绑定可见的关联记录。"))
 				}
-				upsertFields[my.name(m.key)] = &gql.InputObjectFieldConfig{Type: required(gql.ID), Description: "冲突目标，必须显式提供主键。"}
+				upsertFields[my.name(m.key)] = inputField(required(gql.ID), "冲突目标，必须显式提供主键。")
 				upsert := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "UpsertRow", Description: "按主键写入一条记录。", Fields: upsertFields})
 				args["upsert"] = inputArg(upsert, "按显式主键新增或更新记录，需要同时拥有创建和更新权限。")
 			}
@@ -150,7 +150,7 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 		fields := gql.InputObjectConfigFieldMap{}
 		for _, f := range m.Writable {
 			name, typ := my.writeInput(f, false)
-			fields[name] = &gql.InputObjectFieldConfig{Type: typ, Description: describe(f, "指定 "+f+" 的新值。"+m.TextInputs[f].Description)}
+			fields[name] = inputField(typ, describe(f, "指定 "+f+" 的新值。"+m.TextInputs[f].Description))
 		}
 		patch := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Patch", Description: "只更新提供的列。可空列可显式传 null 清空。", Fields: fields})
 		args["update"] = inputArg(patch, "修改匹配记录并返回可读结果。")
@@ -189,190 +189,223 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 	}}
 }
 
+// A table write is local to one root field in the current transaction.
+type tableWrite struct {
+	*tableSchema
+	op        string
+	links     map[string][]relationWrite
+	returning []*relationWrite
+	expected  int
+	discard   bool
+}
+
 func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]*resultRow, error) {
-	m := my.model
-	runner := executionFrom(p.Context).runner
-	var op string
-	for _, key := range []string{"insert", "upsert", "update", "changes", "moveTo", "delete"} {
-		if _, ok := p.Args[key]; ok {
-			if op != "" {
-				return nil, errors.New("choose exactly one mutation operation")
-			}
-			op = key
-		}
-	}
-	if op == "" {
-		return nil, errors.New("choose exactly one mutation operation")
-	}
-	discard := p.Args["returnRows"] == false
-	if discard && (p.Args["orderBy"] != nil || p.Args["returning"] != nil || p.Args["onConflict"] != nil) {
-		return nil, errors.New("returnRows:false conflicts with orderBy, returning or onConflict")
-	}
-	filter, hasWhere := p.Args["where"].(map[string]any)
-	if err := checkSelector(p.Info, p.Args, true); err != nil {
+	w := tableWrite{tableSchema: my, discard: p.Args["returnRows"] == false}
+	if err := w.validate(p); err != nil {
 		return nil, err
 	}
-	if p.Args["onConflict"] != nil && op != "insert" {
-		return nil, errors.New("onConflict requires insert")
+	r := executionFrom(p.Context).runner
+	filter, _ := p.Args["where"].(map[string]any)
+	switch w.op {
+	case "moveTo":
+		return my.moveTo(e, p, r)
+	case "changes":
+		return my.changeBatch(e, p, r, filter, nil)
 	}
-	links, err := relationWrites(op, p.Args, 0)
+	selected := p.Args["id"] != nil || filter != nil
+	if (w.op == "update" || w.op == "delete") != selected {
+		return nil, errors.New("update and delete require a selector, insert and upsert forbid one")
+	}
+	if selected {
+		return w.change(e, p, r, filter)
+	}
+	return w.create(e, p, r)
+}
+
+func (my *tableWrite) validate(p gql.ResolveParams) error {
+	args := p.Args
+	for _, key := range []string{"insert", "upsert", "update", "changes", "moveTo", "delete"} {
+		if _, ok := args[key]; ok {
+			if my.op != "" {
+				return errors.New("choose exactly one mutation operation")
+			}
+			my.op = key
+		}
+	}
+	if my.op == "" {
+		return errors.New("choose exactly one mutation operation")
+	}
+	if my.discard && (args["orderBy"] != nil || args["returning"] != nil || args["onConflict"] != nil) {
+		return errors.New("returnRows:false conflicts with orderBy, returning or onConflict")
+	}
+	if err := checkSelector(p.Info, args, true); err != nil {
+		return err
+	}
+	if args["onConflict"] != nil && my.op != "insert" {
+		return errors.New("onConflict requires insert")
+	}
+	var err error
+	my.links, err = relationWrites(my.op, args, 0)
+	if err != nil {
+		return err
+	}
+	// Resolve the child keys only after locking.
+	if returning, ok := args["returning"].(map[string]any); ok {
+		for name, writes := range my.links {
+			if my.relations[name].target == my.tableSchema && writes[0].action != "related" {
+				for i := range writes {
+					my.returning = append(my.returning, &writes[i])
+				}
+			}
+		}
+		if len(my.returning) == 0 || len(returning) == 0 {
+			return errors.New("returning requires a self attachment or detachment and a nonempty filter")
+		}
+	}
+	if n, ok := args["expectedCount"].(int); ok {
+		if n < 1 || args["where"] == nil || my.op != "update" && my.op != "delete" {
+			return errors.New("expectedCount requires a positive count and an update or delete with where")
+		}
+		if n > 200 && (!my.discard || len(my.links) > 0) {
+			return errors.New("expectedCount above 200 requires returnRows:false without related writes")
+		}
+		my.expected = n
+	}
+	return nil
+}
+
+func (my *tableWrite) readBack(e *Engine, p gql.ResolveParams, r Runner, ids []any, scopes ...Grant) ([]*resultRow, error) {
+	for _, w := range my.returning {
+		ids = append(ids, w.ids...)
+	}
+	return my.returnRows(e, p, r, ids, scopes...)
+}
+
+func (my *tableWrite) create(e *Engine, p gql.ResolveParams, r Runner) ([]*resultRow, error) {
+	batch := insertBatch{upsert: my.op == "upsert", discard: my.discard && len(my.links) == 0}
+	if batch.upsert {
+		batch.items = []any{p.Args["upsert"]}
+	} else {
+		batch.items, _ = p.Args["insert"].([]any)
+	}
+	if p.Args["onConflict"] == "get" {
+		target, err := my.conflictTarget(batch.items)
+		if err != nil {
+			return nil, err
+		}
+		batch.target = target
+	}
+	ids, err := my.insertRows(e, p.Context, r, &batch, 0)
 	if err != nil {
 		return nil, err
 	}
-	// Validate the input before writing. Resolve the child keys only after locking.
-	var children []*relationWrite
-	if returning, ok := p.Args["returning"].(map[string]any); ok {
-		for name, writes := range links {
-			if my.relations[name].target == my && writes[0].action != "related" {
-				for i := range writes {
-					children = append(children, &writes[i])
-				}
-			}
-		}
-		if len(children) == 0 || len(returning) == 0 {
-			return nil, errors.New("returning requires a self attachment or detachment and a nonempty filter")
-		}
-	}
-	expected, checked := p.Args["expectedCount"].(int)
-	switch {
-	case checked && (expected < 1 || !hasWhere || op != "update" && op != "delete"):
-		return nil, errors.New("expectedCount requires a positive count and an update or delete with where")
-	case expected > 200 && (!discard || len(links) > 0):
-		return nil, errors.New("expectedCount above 200 requires returnRows:false without related writes")
-	case op == "moveTo":
-		return my.moveTo(e, p, runner)
-	case op == "changes":
-		return my.changeBatch(e, p, runner, filter, nil)
-	}
-	if id := p.Args["id"]; id != nil {
-		filter = map[string]any{my.name(m.key): map[string]any{"eq": id}}
-		hasWhere = true
-	}
-	if (op == "update" || op == "delete") != hasWhere {
-		return nil, errors.New("update and delete require a selector, insert and upsert forbid one")
-	}
-	var ids []any
-	var scopes []Grant
-	if op == "insert" || op == "upsert" {
-		items, _ := p.Args[op].([]any)
-		if op == "upsert" {
-			items = []any{p.Args[op]}
-		}
-		var target *catalog.UniqueKey
-		var err error
-		if p.Args["onConflict"] == "get" {
-			target, err = my.conflictTarget(items)
-			if err != nil {
-				return nil, err
-			}
-		}
-		batch := insertBatch{items: items, upsert: op == "upsert", target: target, discard: discard && len(links) == 0}
-		ids, err = my.insertRows(e, p.Context, runner, &batch, 0)
-		if err != nil {
+	if len(my.links) > 0 {
+		s := statement{dialect: e.dialect}
+		s.match(my.model.key, ids[0])
+		if _, err := my.updateRelated(p.Context, e, r, &s, my.links, nil, ""); err != nil {
 			return nil, err
 		}
-		if len(links) > 0 {
-			s := statement{dialect: e.dialect}
-			s.match(m.key, ids[0])
-			if _, err := my.updateRelated(p.Context, e, runner, &s, links, nil, ""); err != nil {
-				return nil, err
-			}
-		}
-		if target != nil && target.Columns[0] != m.key {
-			return my.returnSelection(e, p, runner, ids, &batch, false)
-		}
-	} else {
-		if op == "delete" && p.Args["delete"] != true {
-			return nil, errors.New("delete must be true")
-		}
-		patch, _ := p.Args["update"].(map[string]any)
-		patch = my.inputRow(patch)
-		if op == "update" && len(patch) == 0 {
+	}
+	if batch.target != nil && batch.target.Columns[0] != my.model.key {
+		return my.returnSelection(e, p, r, ids, &batch, false)
+	}
+	return my.readBack(e, p, r, ids)
+}
+
+func (my *tableWrite) change(e *Engine, p gql.ResolveParams, r Runner, filter map[string]any) ([]*resultRow, error) {
+	m, ctx := my.model, p.Context
+	var patch map[string]any
+	if my.op == "update" {
+		input, _ := p.Args["update"].(map[string]any)
+		patch, _ = my.inputRow(input)
+		if len(patch) == 0 {
 			return nil, errors.New("empty update")
 		}
-		c := tableCompiler{engine: e, dialect: e.dialect}
-		s := &c.statement
-		used := map[string]bool{}
-		cond, err := c.predicate(p.Context, my, e.dialect.Quote(m.Table), filter, used, 0, nil)
+	} else if p.Args["delete"] != true {
+		return nil, errors.New("delete must be true")
+	}
+	c := tableCompiler{engine: e, dialect: e.dialect}
+	key := my.name(m.key)
+	if id := p.Args["id"]; id != nil {
+		filter = map[string]any{key: map[string]any{"eq": id}}
+	}
+	used := map[string]bool{}
+	cond, err := c.predicate(ctx, my.tableSchema, e.dialect.Quote(m.Table), filter, used, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.conditions = []string{cond}
+	g, err := e.authorize(ctx, m, m.changeAccess(my.op, sortedKeys(used), patch, nil))
+	if err != nil {
+		return nil, err
+	}
+	rows := []map[string]any{patch}
+	if patch != nil && len(my.selfKeys) > 0 {
+		if _, err := my.dependencies(e, ctx, r, rows, g.Tenant); err != nil {
+			return nil, err
+		}
+	}
+	c.restrict(g.Match)
+	// Resolve staged inputs only after confirming the authorized targets.
+	var ids []any
+	lock := len(my.links) > 0 || my.expected > 0 || len(m.TextInputs) > 0 && my.bindWrites(patch)
+	if lock {
+		if len(my.links) > 0 {
+			ids, err = my.updateRelated(ctx, e, r, &c.statement, my.links, patch, g.Tenant)
+		} else {
+			limit := 0
+			if my.expected > 0 {
+				limit = my.expected + 1
+			}
+			ids, err = my.lockMatchingKeys(ctx, e, r, &c.statement, "", limit)
+		}
 		if err != nil {
 			return nil, err
 		}
-		g, err := e.authorize(p.Context, m, m.changeAccess(op, sortedKeys(used), patch, nil))
-		if err != nil {
-			return nil, err
-		}
-		if op == "update" && len(my.selfKeys) > 0 {
-			if _, err := my.dependencies(e, p.Context, runner, []map[string]any{patch}, g.Tenant); err != nil {
-				return nil, err
-			}
-		}
-		s.conditions = []string{cond}
-		s.restrict(g.Match)
-		// A stale update must not consume a staged input or publish an object.
-		if checked || len(links) > 0 || op == "update" && len(m.TextInputs) > 0 && my.bindWrites(patch) {
-			if len(links) > 0 {
-				ids, err = my.updateRelated(p.Context, e, runner, s, links, patch, g.Tenant)
-			} else {
-				limit := 0
-				if checked {
-					limit = expected + 1
-				}
-				ids, err = my.lockMatchingKeys(p.Context, e, runner, s, "", limit)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if checked && len(ids) != expected {
-				return nil, errors.New("change target unavailable")
-			}
-			if len(ids) == 0 {
-				return []*resultRow{}, nil
-			}
-		}
-		if op == "update" && (len(my.objects) > 0 || len(my.rowWrites) > 0 || len(my.writeKeys) > 0 || len(m.TextInputs) > 0) {
-			if err := my.bindRows(e, p.Context, runner, []map[string]any{patch}, 0, g.Tenant, nil); err != nil {
-				return nil, err
-			}
-		}
-		// Checked writes without a result already hold the complete target set.
-		if !checked || !discard {
-			if data, used, err := my.directChange(e, p, runner, op, patch, g, *s, ids); used || err != nil {
-				return data, err
-			}
+		if my.expected > 0 && len(ids) != my.expected {
+			return nil, errors.New("change target unavailable")
 		}
 		if len(ids) == 0 {
-			id := equalValue(filter[my.name(m.key)])
-			if op == "update" && len(filter) == 1 && id != nil && !m.checksPatch(patch) {
-				// No pre-read: restrict the returned key to the update grant as well.
-				ids, scopes = []any{id}, []Grant{g}
-			} else {
-				ids, err = my.lockMatchingKeys(p.Context, e, runner, s, "", 0)
-				if err != nil {
-					return nil, err
-				}
-				if len(ids) == 0 {
-					return []*resultRow{}, nil
-				}
-			}
+			return []*resultRow{}, nil
 		}
-		var before []*resultRow
-		if op == "delete" && !discard {
-			before, err = my.returnRows(e, p, runner, ids)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if err := my.changeRows(p.Context, e, runner, op, patch, ids, g); err != nil {
+	}
+	if patch != nil {
+		if err := my.bindRows(e, ctx, r, rows, 0, rowLocator{tenant: g.Tenant}); err != nil {
 			return nil, err
 		}
-		if op == "delete" && !discard {
-			return before, nil
+	}
+	// Checked writes without a result already hold the complete target set.
+	if my.expected == 0 || !my.discard {
+		if data, used, err := my.directChange(e, p, r, patch, g, c.statement, ids); used || err != nil {
+			return data, err
 		}
 	}
-	for _, w := range children {
-		ids = append(ids, w.ids...)
+	var scopes []Grant
+	if len(ids) == 0 {
+		if id := equalValue(filter[key]); patch != nil && len(filter) == 1 && id != nil && !m.checksPatch(patch) {
+			// Without a pre-read, restrict the returned key to the update grant as well.
+			ids, scopes = []any{id}, []Grant{g}
+		} else {
+			ids, err = my.lockMatchingKeys(ctx, e, r, &c.statement, "", 0)
+			if err != nil || len(ids) == 0 {
+				return []*resultRow{}, err
+			}
+		}
 	}
-	return my.returnRows(e, p, runner, ids, scopes...)
+	var before []*resultRow
+	if my.op == "delete" {
+		before, err = my.returnRows(e, p, r, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := my.changeRows(ctx, e, r, my.op, patch, ids, g); err != nil {
+		return nil, err
+	}
+	if my.op == "delete" {
+		return before, nil
+	}
+	return my.readBack(e, p, r, ids, scopes...)
 }
 
 // bindWrites reports whether binding may change state before the main write.
@@ -485,22 +518,19 @@ func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner,
 	return b.read(my, p, r, args, func(alias string, filters map[string]bool, _ *cursorGrants) (string, error) {
 		// Authorize identical filter columns for a new row and a conflict.
 		filters[my.model.key] = true
-		var target []string
 		if conflict != nil {
-			target = conflict.target.Columns
-		}
-		for _, f := range target {
-			if f != my.model.Tenant {
-				filters[f] = true
+			target := conflict.target.Columns
+			for _, f := range target {
+				if f != my.model.Tenant {
+					filters[f] = true
+				}
 			}
-		}
-		if len(ids) == 0 && len(target) > 0 {
-			input := conflict.existing
-			terms := make([]string, len(target))
-			for i, f := range target {
-				terms[i] = alias + "." + e.dialect.Quote(f) + "=" + c.bind(input[f])
+			if len(ids) == 0 {
+				terms := mapSlice(target, func(f string) string {
+					return alias + "." + e.dialect.Quote(f) + "=" + c.bind(conflict.existing[f])
+				})
+				return strings.Join(terms, " AND "), nil
 			}
-			return strings.Join(terms, " AND "), nil
 		}
 		where := []string{c.inList(alias+"."+e.dialect.Quote(my.model.key), ids)}
 		for _, scope := range scopes {
@@ -579,18 +609,17 @@ func (my *tableSchema) changeSQL(ctx context.Context, s *statement, op string, p
 
 // A native RETURNING can deliver scalar rows directly if the write already
 // enforces the read scope. Otherwise perform the authorized transactional read.
-func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op string, patch map[string]any, grant Grant, s statement, locked []any) ([]*resultRow, bool, error) {
+func (my *tableWrite) directChange(e *Engine, p gql.ResolveParams, r Runner, patch map[string]any, grant Grant, s statement, locked []any) ([]*resultRow, bool, error) {
 	m := my.model
-	if op == "update" && m.checksPatch(patch) {
+	if my.op == "update" && m.checksPatch(patch) {
 		return nil, false, nil
 	}
 	var keys, loaders []string
-	discard := p.Args["returnRows"] == false
-	if !discard {
+	if !my.discard {
 		if _, ok := e.dialect.(interface{ ReturningKey(string) string }); !ok || p.Args["orderBy"] != nil || p.Args["returning"] != nil {
 			return nil, false, nil
 		}
-		selected := fieldsFor(p.Info, my)
+		selected := selection{}.collect(p.Info, my.tableSchema)
 		delete(selected, "__typename")
 		keys = sortedKeys(selected)
 		for _, f := range keys {
@@ -614,10 +643,10 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 	var whereArgs []any
 	if len(locked) > 0 {
 		s = statement{dialect: e.dialect}
-	} else if op == "update" && s.positional() {
+	} else if my.op == "update" && s.positional() {
 		whereArgs, s.args = s.args, nil
 	}
-	query, err := my.changeSQL(p.Context, &s, op, patch, grant)
+	query, err := my.changeSQL(p.Context, &s, my.op, patch, grant)
 	if err != nil {
 		return nil, true, err
 	}
@@ -626,7 +655,7 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		s.restrict(grant.Match)
 	}
 	s.args = append(s.args, whereArgs...)
-	if discard {
+	if my.discard {
 		if _, err := r.ExecContext(p.Context, query+s.where(), s.args...); err != nil {
 			return nil, true, e.failed(p.Context, err)
 		}
@@ -653,7 +682,7 @@ type insertBatch struct {
 	target   *catalog.UniqueKey
 	existing map[string]any // actual bound row on unique conflict, including presets
 	parent   string
-	links    []map[string]any
+	links    []any
 }
 
 // A set of generated keys suffices for a root read. Nested inserts need
@@ -679,15 +708,8 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 		if !ok {
 			return nil, errors.New("expected an input object")
 		}
-		if !hasChildren && len(my.children) > 0 {
-			for name, value := range input {
-				if children, ok := value.([]any); ok && len(children) > 0 && my.children[name] != nil {
-					hasChildren = true
-					break
-				}
-			}
-		}
-		input = my.inputRow(input)
+		input, nested := my.inputRow(input)
+		hasChildren = hasChildren || nested
 		if batch.parent != "" {
 			input[batch.parent] = batch.links[i]
 		}
@@ -729,16 +751,13 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 		}
 	}
 	// A losing insert must not leave nested records or consume an upload.
-	savepoint := false
-	if target != nil {
-		savepoint = my.bindWrites(rows[0])
-		if savepoint {
-			if _, err := r.ExecContext(ctx, "SAVEPOINT gql_insert"); err != nil {
-				return nil, e.failed(ctx, err)
-			}
+	savepoint := target != nil && my.bindWrites(rows[0])
+	if savepoint {
+		if _, err := r.ExecContext(ctx, "SAVEPOINT gql_insert"); err != nil {
+			return nil, e.failed(ctx, err)
 		}
 	}
-	if err := my.bindRows(e, ctx, r, rows, depth, tenant, batch.at); err != nil {
+	if err := my.bindRows(e, ctx, r, rows, depth, rowLocator{tenant: tenant, parent: batch.parent, at: batch.at}); err != nil {
 		if _, located := err.(*inputError); !located && len(rows) == 1 {
 			return nil, batch.at(0, err)
 		}
@@ -782,18 +801,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 		}
 		inserted, err := plan.write(e, ctx, r, rows[start:end], cols, ids[start:end:end])
 		if err != nil {
-			// A multi-row statement cannot identify the offending input.
-			index := start
-			if failure, ok := err.(*inputError); ok {
-				index += failure.row
-				err = failure.error
-			} else if end != start+1 {
-				return nil, err
-			}
-			if order != nil {
-				index = order[index]
-			}
-			return nil, batch.at(index, err)
+			return nil, batch.writeError(start, end, order, err)
 		}
 		if !inserted {
 			// A conflict reads the original row and skips all children.
@@ -809,8 +817,10 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 		return nil, nil
 	}
 	m.trackWrites[any](ctx, ids, nil)
-	if err := my.insertChildren(e, ctx, r, items, ids, depth); err != nil {
-		return nil, err
+	if hasChildren {
+		if err := my.insertChildren(e, ctx, r, items, ids, depth); err != nil {
+			return nil, err
+		}
 	}
 	if m.afterInsert != nil {
 		if err := m.afterInsert(ctx, r, ids); err != nil {
@@ -818,6 +828,21 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 		}
 	}
 	return ids, nil
+}
+
+func (my *insertBatch) writeError(start, end int, order []int, err error) error {
+	// A multi-row statement cannot identify the offending input.
+	index := start
+	if failure, ok := err.(*inputError); ok {
+		index += failure.row
+		err = failure.error
+	} else if end != start+1 {
+		return err
+	}
+	if order != nil {
+		index = order[index]
+	}
+	return my.at(index, err)
 }
 
 func sameInsertColumns(row map[string]any, cols []string) bool {

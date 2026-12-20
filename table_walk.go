@@ -30,7 +30,7 @@ func walkArguments(t *tableSchema) gql.FieldConfigArgument {
 func walkFilter(t *tableSchema, args gql.FieldConfigArgument) *gql.InputObject {
 	fields := gql.InputObjectConfigFieldMap{"where": {Type: required(t.where), Description: args["where"].Description}}
 	for _, key := range []string{"direction", "depth"} {
-		fields[key] = &gql.InputObjectFieldConfig{Type: args[key].Type, Description: args[key].Description}
+		fields[key] = inputField(args[key].Type, args[key].Description)
 	}
 	return gql.NewInputObject(gql.InputObjectConfig{Name: t.model.typeName + "WalkWhere", Fields: fields})
 }

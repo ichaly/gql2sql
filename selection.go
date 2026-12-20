@@ -8,7 +8,9 @@ import (
 
 // Only the immediate projection is needed here. GraphQL handles output
 // completion and aliases; loaders sharing a field are called once per page.
-func fieldsFor(info gql.ResolveInfo, table *tableSchema) map[string][]*ast.Field {
+type selection map[string][]*ast.Field
+
+func (my selection) collect(info gql.ResolveInfo, table *tableSchema) selection {
 	matches := func(cond *ast.Named) bool {
 		if table == nil || cond == nil || cond.Name.Value == table.row.Name() {
 			return true
@@ -16,7 +18,7 @@ func fieldsFor(info gql.ResolveInfo, table *tableSchema) map[string][]*ast.Field
 		typ := info.Schema.Type(cond.Name.Value)
 		return gql.IsAbstractType(typ) && info.Schema.IsPossibleType(typ, table.row)
 	}
-	fields, seen := map[string][]*ast.Field{}, map[string]bool{}
+	seen := map[string]bool{}
 	var visit func(*ast.SelectionSet)
 	visit = func(set *ast.SelectionSet) {
 		if set == nil {
@@ -30,7 +32,7 @@ func fieldsFor(info gql.ResolveInfo, table *tableSchema) map[string][]*ast.Field
 					if table != nil {
 						name = table.column(name)
 					}
-					fields[name] = append(fields[name], n)
+					my[name] = append(my[name], n)
 				}
 			case *ast.InlineFragment:
 				if matches(n.TypeCondition) && included(n.Directives, info.VariableValues) {
@@ -51,7 +53,7 @@ func fieldsFor(info gql.ResolveInfo, table *tableSchema) map[string][]*ast.Field
 	for _, f := range info.FieldASTs {
 		visit(f.SelectionSet)
 	}
-	return fields
+	return my
 }
 
 func argument(args []*ast.Argument, name string) ast.Value {
@@ -91,7 +93,7 @@ func fieldAliases(fields []*ast.Field) [][]*ast.Field {
 
 // Projection resolves fragments and directives once for all field checks in a resolver.
 func Projection(info gql.ResolveInfo) func(string) bool {
-	fields := fieldsFor(info, nil)
+	fields := selection{}.collect(info, nil)
 	return func(name string) bool { return len(fields[name]) != 0 }
 }
 

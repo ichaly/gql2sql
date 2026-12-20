@@ -148,8 +148,15 @@ func numeric(c catalog.Column) bool {
 }
 func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 	// Preserve explicit empty allowlists. Populate only unspecified capabilities.
-	fields, groups, sums := r.Fields == nil, r.Groups == nil, r.Sums == nil
-	writes := r.View == nil && r.Writable == nil
+	reserve := func(names *[]string) bool {
+		if *names != nil {
+			return false
+		}
+		*names = make([]string, 0, len(cols))
+		return true
+	}
+	fields, groups, sums := reserve(&r.Fields), reserve(&r.Groups), reserve(&r.Sums)
+	writes := r.View == nil && reserve(&r.Writable)
 	for field, col := range r.References {
 		if hidden[col] {
 			return fmt.Errorf("excluded column %s.%s used by reference %s", r.Table, col, field)
