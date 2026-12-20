@@ -100,7 +100,7 @@ export default withMermaid({
   },
   themeConfig: {
     logo: { src: logoPath, alt: '' },
-    nav: [...nav, { text: 'Gitee', link: 'https://gitee.com/ichaly/gql2sql' }],
+    nav,
     socialLinks: [{ icon: 'github', link: repository }],
     sidebar,
     search: {

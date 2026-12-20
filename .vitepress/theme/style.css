@@ -39,12 +39,20 @@
   --vp-sidebar-bg-color: var(--vp-c-bg-alt);
 }
 
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
 .VPNavBar.has-sidebar .wrapper { background: var(--vp-nav-bg-color); }
 .VPNavBar .VPNavBarTitle .title { font-size: 21px; letter-spacing: -.6px; }
 .VPNavBar .logo { color-scheme: light; }
 .dark .VPNavBar .logo { color-scheme: dark; }
 .VPNavBar .VPNavBarMenuLink.active { box-shadow: inset 0 -3px var(--vp-c-brand-1); }
 
+/* 长短页面和菜单切换时，保持各栏宽度不变。 */
+html, .VPSidebar { scrollbar-gutter: stable; }
 .VPSidebar { border-right: 1px solid var(--vp-c-divider); }
 .VPSidebar .nav { padding-top: 18px; }
 .VPSidebar .group + .group { border-top: 0; padding-top: 4px; }
