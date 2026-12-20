@@ -1,26 +1,111 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 96" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" id="still" viewBox="0 0 216 96" fill="none">
+  <title>从 GraphQL 查询到数据库读取</title>
+  <style>
+    :root { --signal: #008c75; --glow: #14dcad; --dot: #00a98c; }
+    @media (prefers-color-scheme: dark) {
+      :root { --signal: #72ffdc; --glow: #2fffd2; --dot: #58f6ce; }
+    }
+
+    /* 波峰每次前进 10 列，下一道波无缝接上。 */
+    #tide stop { stop-color: var(--dot); }
+    @keyframes wave {
+      to { transform: translateX(120px); }
+    }
+    @keyframes pulse {
+      0%, 26%, 100% { transform: scale(1); fill: #f8fffe; stroke: #169e86; filter: none; }
+      8% {
+        transform: scale(1.2);
+        fill: #32efbd;
+        stroke: var(--signal);
+        filter: drop-shadow(0 0 3px var(--glow));
+      }
+    }
+    /* 每次移动一组虚线的完整长度，循环时位置连续。 */
+    @keyframes flow {
+      from { stroke-dashoffset: 22; }
+      to { stroke-dashoffset: -110; }
+    }
+    @keyframes read {
+      0%, 15%, 30%, 100% { fill: #138c80; stroke: #138c80; filter: none; }
+      6%, 21% { fill: #00efa7; stroke: #009b73; filter: drop-shadow(0 0 2px #00eeb2); }
+    }
+
+    #wave, #signals { display: none; }
+    /* 每个顶点间隔 0.6 秒，三路流光相隔 0.3 秒，灯光跟随流光到达时间。 */
+    @media (prefers-reduced-motion: no-preference) {
+      #wave { display: inline; animation: wave 2.4s linear infinite; }
+      #nodes circle {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: pulse 3.6s ease-in-out var(--delay) infinite;
+      }
+      #signals { display: inline; filter: drop-shadow(0 0 1.5px var(--glow)); }
+      #signals use { animation: flow 1.8s linear var(--delay) infinite; }
+      #lights circle { animation: read 1.8s ease-in-out var(--delay) infinite; }
+    }
+    /* 背景 SVG 不一定能读取页面的减弱动效设置。 */
+    #still:target * { animation: none; }
+    #still:target #wave, #still:target #signals { display: none; }
+  </style>
   <defs>
     <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">
-      <circle cx="6" cy="6" r="1" fill="#40ae99" opacity=".35"/>
+      <circle cx="6" cy="6" r="1" fill="#40ae99"/>
     </pattern>
+    <pattern id="peaks" href="#dots" fill="white">
+      <circle cx="6" cy="6" r="3.6" opacity=".14"/>
+      <circle cx="6" cy="6" r="2.1"/>
+    </pattern>
+    <mask id="grid">
+      <rect width="216" height="96" fill="url(#peaks)"/>
+      <!-- 连线后方的点稍暗，避免盖过流光。 -->
+      <rect x="72" y="24" width="84" height="48" fill="black" opacity=".52"/>
+    </mask>
+    <linearGradient id="tide" gradientUnits="userSpaceOnUse" x2="120" gradientTransform="skewX(-30)" spreadMethod="repeat">
+      <stop stop-opacity="0"/>
+      <stop offset=".28" stop-opacity=".12"/>
+      <stop offset=".46" stop-opacity=".94"/>
+      <stop offset=".54" stop-opacity=".94"/>
+      <stop offset=".68" stop-opacity="0"/>
+    </linearGradient>
+    <path id="branch" d="M68 35h11c14 0 13-12 28-12h44"/>
+    <path id="direct" d="M68 48h84"/>
   </defs>
-  <rect width="216" height="96" fill="url(#dots)"/>
+  <rect width="216" height="96" fill="url(#dots)" opacity=".36"/>
+  <g mask="url(#grid)">
+    <rect id="wave" x="-120" width="336" height="96" fill="url(#tide)"/>
+  </g>
   <g stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
-    <path d="M62 48h90m-90-13h17c14 0 13-12 28-12h44M62 61h17c14 0 13 12 28 12h44" stroke="#55baa7" stroke-dasharray="3 5"/>
+    <g stroke="#55baa7" stroke-dasharray="3 5" opacity=".8">
+      <use href="#branch"/>
+      <use href="#direct"/>
+      <use href="#branch" transform="translate(0 96) scale(1 -1)"/>
+    </g>
+    <g id="signals" stroke="var(--signal)" stroke-dasharray="2 5 4 3 8 110">
+      <use href="#branch" style="--delay:-1.6s"/>
+      <use href="#direct" style="--delay:-1.3s"/>
+      <use href="#branch" transform="translate(0 96) scale(1 -1)" style="--delay:-1s"/>
+    </g>
     <path d="m145 42 7 6-7 6" stroke="#14ab91"/>
     <g stroke="#169e86" fill="#e2faf2">
       <path d="m44 20 24 14v28L44 76 20 62V34z"/>
       <path d="M20 62 44 20l24 42H20zm0-28 24 42 24-42z" fill="none"/>
-      <g fill="#f8fffe" stroke-width="3">
-        <circle cx="20" cy="34" r="4"/><circle cx="44" cy="20" r="4"/><circle cx="68" cy="34" r="4"/>
-        <circle cx="20" cy="62" r="4"/><circle cx="44" cy="76" r="4"/><circle cx="68" cy="62" r="4"/>
+      <g id="nodes" fill="#f8fffe" stroke-width="3">
+        <circle cx="44" cy="20" r="4" style="--delay:-.6s"/>
+        <circle cx="68" cy="34" r="4" style="--delay:0s"/>
+        <circle cx="68" cy="62" r="4" style="--delay:-3s"/>
+        <circle cx="44" cy="76" r="4" style="--delay:-2.4s"/>
+        <circle cx="20" cy="62" r="4" style="--delay:-1.8s"/>
+        <circle cx="20" cy="34" r="4" style="--delay:-1.2s"/>
       </g>
     </g>
     <g stroke="#138c80">
       <path fill="#c7f6e9" d="M157 30v36a22 9 0 0 0 44 0V30"/>
       <path fill="#e5faf5" d="M157 47v-17h44v17a22 9 0 0 1-44 0Z"/>
       <ellipse cx="179" cy="30" rx="22" ry="9" fill="#f5fffb"/>
-      <path d="M164 44v2m0 16v2" stroke-width="3"/>
+      <g id="lights" fill="#138c80" stroke-width="1">
+        <circle cx="164" cy="45" r="1.8" style="--delay:-.55s"/>
+        <circle cx="164" cy="63" r="1.8" style="--delay:0s"/>
+      </g>
     </g>
   </g>
 </svg>

@@ -47,8 +47,8 @@
 
 .VPNavBar.has-sidebar .wrapper { background: var(--vp-nav-bg-color); }
 .VPNavBar .VPNavBarTitle .title { font-size: 21px; letter-spacing: -.6px; }
-.VPNavBar .logo { color-scheme: light; }
-.dark .VPNavBar .logo { color-scheme: dark; }
+.VPNavBar .logo, .quick-start h1::after { color-scheme: light; }
+.dark .VPNavBar .logo, .dark .quick-start h1::after { color-scheme: dark; }
 .VPNavBar .VPNavBarMenuLink.active { box-shadow: inset 0 -3px var(--vp-c-brand-1); }
 
 /* 长短页面和菜单切换时，保持各栏宽度不变。 */
@@ -128,6 +128,10 @@ html, .VPSidebar { scrollbar-gutter: stable; }
     margin-top: -10px;
     background: url('./query.svg') right center / contain no-repeat;
   }
+}
+
+@media (min-width: 768px) and (prefers-reduced-motion: reduce) {
+  .quick-start h1::after { background-image: url('./query.svg#still'); }
 }
 
 @media (max-width: 767px) {
