@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-
+	"strings"
 	"testing"
 	"time"
 
@@ -147,4 +147,99 @@ func TestTableSupportsCompiledOperations(t *testing.T) {
 	if !logs.Supports("list") || !logs.Supports("update") || logs.Supports("get") || logs.Supports("count") {
 		t.Error("hidden key or modified config changed compiled capabilities")
 	}
+}
+
+func TestResourceFieldTypes(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE packages(id INTEGER PRIMARY KEY, label VARCHAR(30) NOT NULL, entries JSON)")
+		defer exec(t, db, "DROP TABLE packages")
+		exec(t, db, `INSERT INTO packages VALUES(1,'Tea','[{"qty":2}]')`)
+		rows := map[string]engine.JSONRows{"entries": {Fields: map[string]engine.JSONKey{"qty": {Type: gql.Int}}}}
+		var table *engine.Table
+		cfg := engine.Config{
+			NumericScalars: true, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
+			Resources:  []engine.Resource{{Table: "packages", Fields: []string{"id", "label", "entries"}, Writable: []string{"label"}, Conditional: []string{"label"}, JSONRows: rows}},
+			Extensions: []engine.Extension{func(s *engine.Schema) error { table = s.Table("packages"); return nil }},
+		}
+		e := setup(t, db, d, &cfg)
+		defer e.Retire()
+		clear(rows)
+		cfg.Resources[0].Writable[0] = "entries"
+		cfg.Resources[0].Conditional[0] = "id"
+		fields := table.Fields()
+		if len(fields) != 2 || fields[0].Type != "ID" || fields[0].Output != "DatabaseNumber!" || fields[1].Output != "String" || fields[1].Nullable || !fields[1].Required || !fields[1].Writable {
+			t.Fatalf("compiled output and storage constraints: %+v", fields)
+		}
+		const q = `{packages{id label(where:{id:{eq:2}}) entries{qty}}}`
+		checkSpecClient(t, e, map[string][]string{"conditional": {"", "", q, "{}"}}, "conditional")
+		r := &counting{Runner: db}
+		result := success(t, e.ExecuteOn(t.Context(), r, q, "", nil))
+		raw, err := json.Marshal(result)
+		if err != nil || string(raw) != `{"packages":[{"entries":[{"qty":2}],"id":1,"label":null}]}` || r.queries.Load() != 1 {
+			t.Fatal(string(raw), err, r.queries.Load())
+		}
+	})
+}
+
+func TestResourceWithoutSortableColumns(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE parcels(id INTEGER PRIMARY KEY, region_id INTEGER, payload JSON)")
+		defer exec(t, db, "DROP TABLE parcels")
+		exec(t, db, "CREATE TABLE regions(id INTEGER PRIMARY KEY, label VARCHAR(20))")
+		defer exec(t, db, "DROP TABLE regions")
+		exec(t, db, `INSERT INTO regions VALUES(1,'B'),(2,'A')`)
+		exec(t, db, `INSERT INTO parcels VALUES(1,1,'{"x":1}'),(2,2,'{"x":2}')`)
+		cfg := engine.Config{
+			Refresh: time.Second, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
+			Resources: []engine.Resource{{Table: "parcels", Fields: []string{"payload"}, Writable: []string{"payload"}, Operations: []string{"list", "update"}}},
+		}
+		e := setup(t, db, d, &cfg)
+		defer e.Retire()
+		const list = `{parcels{payload}}`
+		const sub = `subscription{parcels{payload}}`
+		checkSpecClient(t, e, map[string][]string{"read": {"", "", list, "{}"}, "live": {"", "", sub, "{}"}}, "read", "live")
+		schema, err := e.Introspect(t.Context())
+		if err != nil || strings.Contains(string(schema), `"orderBy"`) || strings.Contains(string(schema), "ParcelsOrderBy") {
+			t.Fatal("unexpected orderBy", err)
+		}
+		r := &counting{Runner: db}
+		result, err := json.Marshal(success(t, e.ExecuteOn(t.Context(), r, list, "", nil)))
+		if err != nil || string(result) != `{"parcels":[{"payload":{"x":1}},{"payload":{"x":2}}]}` || r.queries.Load() != 1 {
+			t.Fatal(string(result), err, r.queries.Load())
+		}
+		if got := e.ExecuteOn(t.Context(), r, `{parcels(orderBy:{id:asc}){payload}}`, "", nil); len(got.Errors) == 0 || r.queries.Load() != 1 {
+			t.Fatal(got)
+		}
+		cfg.Resources[0].Joins = map[string]engine.Join{"region": {Table: "regions", Column: "region_id"}}
+		cfg.Resources = append(cfg.Resources, engine.Resource{Table: "regions", Fields: []string{"id", "label"}})
+		withRelation := setup(t, db, d, &cfg)
+		defer withRelation.Retire()
+		const linked = `{parcels(orderBy:{region:{label:asc}}){region{label}}}`
+		checkSpecClient(t, withRelation, map[string][]string{"linked": {"", "", linked, "{}"}}, "linked")
+		rows, err := db.Query("SELECT r.label FROM parcels p JOIN regions r ON p.region_id=r.id ORDER BY r.label")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var want []string
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, v)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		items := success(t, withRelation.ExecuteOn(t.Context(), r, linked, "", nil))["parcels"].([]any)
+		if len(items) != len(want) || len(want) != 2 || r.queries.Load() != 2 {
+			t.Fatal(items, want, r.queries.Load())
+		}
+		for i, item := range items {
+			if item.(map[string]any)["region"].(map[string]any)["label"] != want[i] {
+				t.Fatal(items, want)
+			}
+		}
+	})
 }

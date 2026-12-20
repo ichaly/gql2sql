@@ -64,7 +64,8 @@ func TestPostgresSoak(t *testing.T) {
 			tenant := fmt.Sprintf("tenant%d", worker)
 			var local []time.Duration
 			for time.Now().Before(deadline) {
-				query := fmt.Sprintf(`{"query":"query($after:ID){products(limit:50,after:$after){id name}}","variables":{"after":"%d"}}`, (worker*6217+len(local)*113)%90000)
+				after := (worker*6217 + len(local)*113) % 90000
+				query := fmt.Sprintf(`{"query":"query($after:ID){products(limit:50,after:$after){id name}}","variables":{"after":"%d"}}`, after)
 				req, err := http.NewRequestWithContext(t.Context(), "POST", srv.URL, strings.NewReader(query))
 				if err != nil {
 					t.Error(err)
@@ -80,7 +81,7 @@ func TestPostgresSoak(t *testing.T) {
 				}
 				var reply struct {
 					Data struct {
-						ListProduct []struct {
+						Products []struct {
 							ID   string
 							Name string
 						}
@@ -94,13 +95,14 @@ func TestPostgresSoak(t *testing.T) {
 					t.Error(drainErr)
 					return
 				}
-				if err != nil || res.StatusCode != 200 || len(reply.Errors) != 0 || len(reply.Data.ListProduct) != 50 {
-					t.Errorf("bad response: %d %v %v", res.StatusCode, reply.Errors, err)
+				if err != nil || res.StatusCode != 200 || len(reply.Errors) != 0 || len(reply.Data.Products) != 50 {
+					t.Errorf("bad response: status %d, rows %d, errors %v, decode %v", res.StatusCode, len(reply.Data.Products), reply.Errors, err)
 					return
 				}
-				for _, row := range reply.Data.ListProduct {
+				first := after + 1 + (worker+15-after%16)%16
+				for i, row := range reply.Data.Products {
 					id, err := strconv.Atoi(row.ID)
-					if err != nil || id%16 != worker || row.Name != "item"+row.ID {
+					if err != nil || id%16 != worker || id != first+i*16 || row.Name != "item"+row.ID {
 						t.Errorf("invalid row for tenant %d", worker)
 						return
 					}

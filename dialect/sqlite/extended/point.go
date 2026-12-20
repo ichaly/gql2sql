@@ -21,7 +21,8 @@ func (my Dialect) PointFilters(ctx context.Context, db *sql.DB, table, column st
 	var valid int
 	if err := db.QueryRowContext(ctx, `SELECT 1 FROM pragma_table_xinfo(?,'main')
  WHERE name=? AND upper(type)='GEOJSON_POINT' AND EXISTS
- (SELECT 1 FROM pragma_function_list WHERE name='gql_wgs84_distance' AND narg=4)`, table, column).Scan(&valid); err != nil {
+ (SELECT 1 FROM pragma_function_list WHERE name='gql_wgs84_distance' AND narg=4) AND EXISTS
+ (SELECT 1 FROM pragma_function_list WHERE name='gql_polygon' AND narg=4)`, table, column).Scan(&valid); err != nil {
 		return nil, fmt.Errorf("%s.%s requires GEOJSON_POINT and the extended SQLite driver: %w", table, column, err)
 	}
 	// CASE shields JSON extraction from malformed text. Invalid or missing
@@ -38,6 +39,7 @@ func (my Dialect) PointFilters(ctx context.Context, db *sql.DB, table, column st
 		}
 	}
 	return &catalog.PointFilters{
+		Polygon: polygonPredicate("Point"),
 		Inside: predicate(func(x, y string, a []string) string {
 			return x + ">" + a[0] + " AND " + y + ">" + a[1] + " AND " + x + "<" + a[2] + " AND " + y + "<" + a[3]
 		}),

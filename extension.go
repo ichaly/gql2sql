@@ -20,6 +20,10 @@ import (
 type Extension func(*Schema) error
 
 type Schema struct {
+	sortDirection, dates, unit, casts *gql.Enum
+	comparisons                       map[string]*gql.InputObject
+	text                              textComparison
+	numberOutput                      *gql.Scalar
 	engine                            *Engine
 	defaultLimit, maxLimit            int
 	tables                            map[string]*tableSchema
@@ -106,7 +110,7 @@ func (my *tableSchema) defaults(ctx context.Context) (map[string]any, error) {
 	}
 	defaults := maps.Clone(m.insertDefaults(ctx))
 	for col, value := range defaults {
-		name := my.names[col]
+		name := my.name(col)
 		if link := my.bindings[col]; link != "" {
 			name = link
 		}
@@ -126,7 +130,7 @@ func (my *tableSchema) defaults(ctx context.Context) (map[string]any, error) {
 		}
 		scalar, ok := field.Type.(*gql.Scalar)
 		if !ok || scalar == jsonColumn {
-			return nil, fmt.Errorf("invalid insert default for %s", my.names[col])
+			return nil, fmt.Errorf("invalid insert default for %s", my.name(col))
 		}
 		if value != nil {
 			defaults[col] = scalar.ParseValue(value)
@@ -237,7 +241,7 @@ func (my *Schema) query(name string, field gql.Field, run func(gql.ResolveParams
 func (my *Table) Loader(name string, loader Loader) error {
 	t := my.schema
 	m := t.model
-	if !loader.valid(m, name) || !t.available(name) || t.output[name] != nil || t.computed[name] != nil || t.unions[name].typ != nil {
+	if !loader.valid(m, name) || !t.available(name) {
 		return fmt.Errorf("%s: invalid loader %q", m.Name, name)
 	}
 	ensureMap(&m.Loaders)[name] = loader
@@ -266,7 +270,7 @@ func (my Loader) field(name string) *gql.Field {
 func (my *Table) Name() string               { return my.schema.model.PublicName }
 func (my *Table) TypeName() string           { return my.schema.model.typeName }
 func (my *Table) Key() string                { return my.schema.model.key }
-func (my *Table) Field(column string) string { return my.schema.names[column] }
+func (my *Table) Field(column string) string { return my.schema.name(column) }
 func (my *Table) MaxLimit() int              { return my.schema.maxLimit }
 func (my *Table) Live() bool                 { return my.engine.refresh > 0 }
 func (my *Table) ReadOnly() bool             { return my.schema.write.Args == nil }
@@ -304,7 +308,7 @@ func (my *Schema) CompareAndSwap(table, name, column, from, to string, after fun
 		return fmt.Errorf("invalid conditional mutation %q", name)
 	}
 	m, d := t.model, my.engine.dialect
-	if m.View != nil || m.types[m.key] == nil || column == m.key || m.types[column] != gql.String || unionKeyType(m.columns[column].Type) != "text" || m.columns[column].Generated || m.derivedSource(column) != "" || slices.Contains(m.Writable, column) || m.Arrays[column].Type != nil {
+	if m.View != nil || !m.hasSingleID() || column == m.key || m.exposed[column].scalar != gql.String || unionKeyType(m.columns[column].Type) != "text" || m.columns[column].Generated || m.derivedSource(column) != "" || m.exposed[column].writable || m.Arrays[column].Type != nil {
 		return fmt.Errorf("invalid guarded column %s.%s", table, column)
 	}
 	ensureMap(&m.transitions)[name] = transition{column, from}
@@ -325,8 +329,8 @@ func (my *Schema) CompareAndSwap(table, name, column, from, to string, after fun
 			}
 			s := statement{dialect: d}
 			update := prefix + s.bind(to)
-			s.match(m.key, "=", id)
-			s.match(column, "=", from)
+			s.match(m.key, id)
+			s.match(column, from)
 			s.restrictGrants(g, visible, lookup, stateList, stateGet)
 			res, err := r.ExecContext(ctx, update+s.where(), s.args...)
 			if err != nil {
@@ -354,11 +358,11 @@ type LookupKey struct{ ID, Value any }
 // Each call rechecks field, partition and row grants before executing the query.
 func (my *Table) Lookup(reads []string, match string, projection func(catalog.Dialect) string) (func(context.Context, Runner, []LookupKey, ...any) (*sql.Rows, error), error) {
 	t, m, d := my.schema, my.schema.model, my.engine.dialect
-	if m.key == "" || t.args["id"] == nil || m.View != nil || m.types[match] == nil || projection == nil || len(reads) == 0 {
+	if m.key == "" || t.args["id"] == nil || m.View != nil || m.exposed[match].scalar == nil || projection == nil || len(reads) == 0 {
 		return nil, errors.New("invalid lookup")
 	}
 	for _, col := range reads {
-		if m.types[col] == nil {
+		if m.exposed[col].scalar == nil {
 			return nil, fmt.Errorf("invalid lookup column %q", col)
 		}
 	}
@@ -394,7 +398,7 @@ func (my *Table) Lookup(reads []string, match string, projection func(catalog.Di
 // Column reports the key type family and external storage of an exposed physical column.
 func (my *Table) Column(name string) (typ string, external bool) {
 	m := my.schema.model
-	if m.types[name] == nil || m.Arrays[name].Type != nil {
+	if m.exposed[name].scalar == nil || m.Arrays[name].Type != nil {
 		return "", false
 	}
 	kind := m.columns[name].Type

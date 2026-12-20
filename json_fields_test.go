@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -48,7 +49,9 @@ func TestJSONMerge(t *testing.T) {
 		}
 		resource.Search.Columns = []string{"attrs.weight_grams", "attrs.label"}
 		type checkMember struct{}
+		var records *engine.Table
 		cfg.Extensions = []engine.Extension{func(s *engine.Schema) error {
+			records = s.Table("records")
 			return s.ValidateInput("records", "A supplied weight must be positive.", func(ctx context.Context, in engine.WriteInput) error {
 				if ctx.Value(checkMember{}) == nil {
 					return nil
@@ -81,6 +84,16 @@ func TestJSONMerge(t *testing.T) {
 		e := setup(t, db, d, &cfg)
 		clear(keys)
 		limited := context.WithValue(ctx, restricted{}, true)
+		for _, tc := range []struct {
+			ctx  context.Context
+			want []string
+		}{{ctx, []string{"label", "weightGrams"}}, {limited, []string{"label"}}} {
+			r := &counting{Runner: db}
+			access, err := records.ItemAccess(tc.ctx, r, 1, engine.ItemSelection{Update: true})
+			if err != nil || access == nil || !slices.Equal(access.Update, tc.want) || r.queries.Load() != 1 {
+				t.Fatal("unexpected writable JSON members", access, err, r.queries.Load())
+			}
+		}
 		counter := &counting{Runner: db}
 		denied := e.ExecuteOn(limited, counter, `mutation{other:records(id:1,update:{mergeAttrs:{label:"x",weightGrams:33}}){id}}`, "", nil)
 		if len(denied.Errors) != 1 || denied.Errors[0].Message != "access denied" || counter.queries.Load() != 0 || counter.execs.Load() != 0 {
@@ -226,6 +239,65 @@ func TestJSONFloat(t *testing.T) {
 		var doc4 string
 		if err := db.QueryRow("SELECT doc FROM ratings WHERE id=4").Scan(&doc4); err != nil || doc4 != "{}" {
 			t.Fatal(doc4, err)
+		}
+	})
+}
+
+func TestNestedJSONMember(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE signals(id INTEGER PRIMARY KEY,tenant_id VARCHAR(4), payload JSON, expected SMALLINT)")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE signals") })
+		exec(t, db, `INSERT INTO signals VALUES
+ (1,'A','{"event":{"data":{"value":4,"label":"a"}}}',4),
+ (2,'A','{"event":{"data":{"value":null}}}',NULL),
+ (3,'A','{"event":{"data":{"value":"7"}}}',NULL),
+ (4,'A','{"event":{"data":{"value":0}}}',0),
+ (5,'A','{"data":{"value":17}}',NULL),
+ (6,'B','{"event":{"data":{"value":23}}}',23)`)
+		const path = "payload.event.data.value"
+		type denied struct{}
+		keys := map[string]engine.JSONKey{"event.data.value": {Type: gql.Float, Aggregate: true}, "event.data.label": {Type: gql.String}}
+		cfg := engine.Config{Resources: []engine.Resource{{Table: "signals", Tenant: "tenant_id", Fields: []string{"id", "payload"}, JSONKeys: map[string]map[string]engine.JSONKey{"payload": keys}}},
+			Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+				if ctx.Value(denied{}) != nil && slices.Contains(a.Fields, path) {
+					if a.PublicField(path) != "eventDataValue" || !slices.Contains(a.Fields, "payload") {
+						t.Error(a.Fields)
+					}
+					return engine.Grant{}, errors.New("hidden path")
+				}
+				return policy(ctx, a)
+			}}
+		ctx := context.WithValue(t.Context(), identity{}, "A")
+		for _, bad := range []string{".name", "event.", "event..value", "event.data-value", "eventDataValue"} {
+			keys[bad] = engine.JSONKey{Type: gql.Int}
+			if _, err := engine.New(ctx, db, d, cfg); err == nil {
+				t.Fatal(bad)
+			}
+			delete(keys, bad)
+		}
+		e := setup(t, db, d, &cfg)
+		clear(keys)
+		const q = `{signals{
+ n:aggregate(expr:{count:{column:eventDataValue}})
+ total:aggregate(expr:{sum:{cast:{as:decimal,expr:{column:eventDataValue}}}})
+ filled:aggregate(expr:{sum:{coalesce:[{column:eventDataValue},{value:2}]}})
+}}`
+		const filter = `{signals(where:{payload:{has:[eventDataValue]}},orderBy:{eventDataValue:ascNullsLast}){id eventDataValue eventDataLabel}}`
+		checkSpecClient(t, e, map[string][]string{"members": {"", "", q, "{}"}, "filter": {"", "", filter, "{}"}}, "members", "filter")
+		counter := &counting{Runner: db}
+		got := success(t, e.ExecuteOn(ctx, counter, q, "", nil))["signals"].([]any)
+		checkWindowSQL(t, db, got, "n total filled", "SELECT COUNT(expected),SUM(expected),SUM(COALESCE(expected,2)) FROM signals WHERE tenant_id='A'")
+		rows, _ := json.Marshal(success(t, e.ExecuteOn(ctx, counter, filter, "", nil))["signals"])
+		if string(rows) != `[{"eventDataLabel":null,"eventDataValue":0,"id":"4"},{"eventDataLabel":"a","eventDataValue":4,"id":"1"},{"eventDataLabel":null,"eventDataValue":null,"id":"2"},{"eventDataLabel":null,"eventDataValue":null,"id":"3"}]` {
+			t.Fatal(string(rows))
+		}
+		for _, doc := range []string{q, filter, "{signals{payload}}", "{signals{eventDataValue}}", "{signals{aggregate(expr:{sum:{column:expected}})}}"} {
+			if len(e.ExecuteOn(context.WithValue(ctx, denied{}, true), counter, doc, "", nil).Errors) == 0 {
+				t.Fatal(doc)
+			}
+		}
+		if counter.queries.Load() != 2 {
+			t.Fatal(counter.queries.Load())
 		}
 	})
 }

@@ -373,7 +373,8 @@ func TestScopedCrossFieldSearch(t *testing.T) {
 		r := &cfg.Resources[0]
 		r.Fields = append(r.Fields, "score", "band")
 		r.Search = engine.Search{CrossField: true, Columns: []string{"name", "score"}}
-		var denyScore, denyName atomic.Bool
+		r.Groups = []string{"band"}
+		var denyScore, denyName, restrictStats atomic.Bool
 		cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			g, err := policy(ctx, a)
 			if slices.Contains(a.Fields, "name") {
@@ -387,6 +388,9 @@ func TestScopedCrossFieldSearch(t *testing.T) {
 					return g, engine.ErrFieldDenied
 				}
 				g.MatchAny = []map[string]any{{"band": 2}}
+				if a.Action == "stats" && restrictStats.Load() {
+					g.MatchAny = []map[string]any{{"band": 1}}
+				}
 			}
 			return g, err
 		}
@@ -431,6 +435,24 @@ func TestScopedCrossFieldSearch(t *testing.T) {
 		first := success(t, api.Execute(ctx, next, "", nil))["products"].([]any)[0].(map[string]any)
 		vars := map[string]any{"after": first["cursor"]}
 		success(t, api.Execute(ctx, next, "", vars))
+		// Grouped search checks list and stats independently. A change only
+		// to the stats scope still invalidates the previous cursor.
+		const groups = `query($after:ID){products(search:"42",limit:1,after:$after){band countRows cursor}}`
+		prev := success(t, api.Execute(ctx, groups, "", nil))["products"].([]any)[0].(map[string]any)
+		after := map[string]any{"after": prev["cursor"]}
+		var band any = 2
+		if _, ok := d.(sqlite.Dialect); ok {
+			band = "2" // SQLite INTEGER is a lossless 64-bit value.
+		}
+		if next := success(t, api.Execute(ctx, groups, "", after))["products"].([]any); len(next) != 1 || next[0].(map[string]any)["band"] != band || next[0].(map[string]any)["countRows"] != "1" {
+			t.Fatal(next)
+		}
+		restrictStats.Store(true)
+		counter.queries.Store(0)
+		if res := api.ExecuteOn(ctx, trace, groups, "", after); len(res.Errors) != 1 || counter.queries.Load() != 0 {
+			t.Fatal("accepted old grouped search scope", res)
+		}
+		restrictStats.Store(false)
 		live, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stream, err := api.Subscribe(live, `subscription{products(search:"42"){id}}`, "", nil)

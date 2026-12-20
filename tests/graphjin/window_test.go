@@ -58,6 +58,10 @@ func windowDocument(t *testing.T, source sample, fields map[string]engine.Comput
 		}
 		directive := field.Directives[0]
 		op := directive.Name.Value
+		column := field.Name.Value
+		if grouped {
+			column = "sumPrice"
+		}
 		w := &engine.Window{Function: op}
 		for _, arg := range directive.Arguments {
 			switch arg.Name.Value {
@@ -78,11 +82,19 @@ func windowDocument(t *testing.T, source sample, fields map[string]engine.Comput
 					w.PartitionBy = append(w.PartitionBy, key)
 				}
 			case "order":
-				w.Descending = arg.Value.GetValue() == "desc"
+				w.OrderBy = []engine.WindowOrder{{Column: column, Descending: arg.Value.GetValue() == "desc"}}
 			case "orderBy":
-				order := arg.Value.(*ast.ObjectValue).Fields[0]
-				w.OrderBy = order.Name.Value
-				w.Descending = order.Value.GetValue() == "desc"
+				for _, order := range arg.Value.(*ast.ObjectValue).Fields {
+					col := order.Name.Value
+					if col == "user_id" {
+						col = "owner_id"
+					}
+					dir := order.Value.GetValue()
+					if dir != "asc" && dir != "desc" {
+						t.Fatal(dir)
+					}
+					w.OrderBy = append(w.OrderBy, engine.WindowOrder{Column: col, Descending: dir == "desc"})
+				}
 			case "aggregate":
 				w.Function = arg.Value.GetValue().(string)
 			case "rows":
@@ -96,10 +108,6 @@ func windowDocument(t *testing.T, source sample, fields map[string]engine.Comput
 			}
 		}
 		name := op + "Price" + suffix
-		column := field.Name.Value
-		if grouped {
-			column = "sumPrice"
-		}
 		fields[name] = engine.Computed{Window: w, Column: column, Description: printer.Print(directive).(string)}
 		field.Name.Value = name
 		field.Directives = nil
@@ -162,12 +170,14 @@ func checkWindows(t *testing.T, db *sql.DB, d catalog.Dialect, cases inventory) 
 	if len(fields) != 26 {
 		t.Fatal(fields)
 	}
+	add("orderedPeers", "rank(by:user_id,orderBy:{created_at:asc,price:desc})", "RANK() OVER (PARTITION BY owner_id ORDER BY created_at,price DESC)")
+	add("runningByTimeAndPrice", "running(aggregate:sum,orderBy:{created_at:desc,price:asc})", "SUM(price) OVER (ORDER BY created_at DESC,price,id ROWS UNBOUNDED PRECEDING)")
 	var restrictProducts, denyPrice bool
 	api, err := engine.New(ctx, db, d, engine.Config{DefaultLimit: 100, NumericScalars: true, Resources: []engine.Resource{
 		{Table: "products", Fields: []string{"id", "owner_id", "price", "created_at"}, Groups: []string{"owner_id", "created_at"}, Sums: []string{"price"}, Computed: fields, Relations: map[string]string{"owner": "owner_id"}},
 		{Table: "users", Fields: []string{"id", "phone"}, Groups: []string{"phone"}, Sums: []string{"id"}, Computed: map[string]engine.Computed{
-			"runningId":    {Column: "id", Description: "累计编号", Window: &engine.Window{Function: "sum", OrderBy: "id"}},
-			"runningTotal": {Column: "sumId", Description: "各组编号累计", Window: &engine.Window{Function: "sum", OrderBy: "phone"}},
+			"runningId":    {Column: "id", Description: "累计编号", Window: &engine.Window{Function: "sum", OrderBy: []engine.WindowOrder{{Column: "id"}}}},
+			"runningTotal": {Column: "sumId", Description: "各组编号累计", Window: &engine.Window{Function: "sum", OrderBy: []engine.WindowOrder{{Column: "phone"}}}},
 		}},
 	}, Policy: func(_ context.Context, a engine.Access) (engine.Grant, error) {
 		if a.PublicName == "products" {

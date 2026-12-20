@@ -36,9 +36,9 @@ func (my *Schema) Restore(table, history, owner string, columns ...string) error
 	var links []string
 	labels := make([]string, len(columns))
 	for i, col := range columns {
-		if _, custom := m.TextInputs[col]; custom || i > 0 && columns[i-1] == col || !slices.Contains(m.Writable, col) || col == owner || col == source.key ||
+		if _, custom := m.TextInputs[col]; custom || i > 0 && columns[i-1] == col || !m.exposed[col].writable || col == owner || col == source.key ||
 			h.Field(col) == "" || t.Field(col) == "" || m.columns[col].Type != source.columns[col].Type ||
-			m.Arrays[col].Type != nil || m.listColumn(col) || t.schema.objects[col].input != nil {
+			m.Arrays[col].Type != nil || m.exposed[col].list || t.schema.objects[col].input != nil {
 			return fmt.Errorf("invalid snapshot column %s.%s", table, col)
 		}
 		labels[i] = t.Field(col)
@@ -80,8 +80,8 @@ func (my *Schema) Restore(table, history, owner string, columns ...string) error
 			return nil, err
 		}
 		s := statement{dialect: d}
-		s.match(source.key, "=", values["revision"])
-		s.match(owner, "=", values["id"])
+		s.match(source.key, values["revision"])
+		s.match(owner, values["id"])
 		s.restrict(g.Match)
 		r := executionFrom(p.Context).runner
 		rows, err := readRows(p.Context, r, prefix+s.where(), s.args, names)

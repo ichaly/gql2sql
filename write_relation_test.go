@@ -332,6 +332,7 @@ func TestSelfReturning(t *testing.T) {
 		}{
 			{insert, `[{"id":"6","parentId":null},{"id":"3","parentId":"6"}]`, 5},
 			{`mutation{nodes(id:1,update:{name:"moved"},attach:{nodes:{ids:[3]}},detach:{nodes:{ids:[2]}},returning:{id:{in:[1,2,3,4,5]}}){id name parentId}}`, `[{"id":"1","name":"moved","parentId":null},{"id":"2","name":"old","parentId":null},{"id":"3","name":"new","parentId":"1"}]`, 6},
+			{`mutation{nodes(id:1,update:{name:"moved"},attach:{nodes:{where:{and:[{id:{eq:3}},{parentId:{isNull:true}}]},expectedCount:1}},detach:{nodes:{where:{parentId:{eq:1}},expectedCount:1}},returning:{id:{in:[1,2,3,4,5]}}){id name parentId}}`, `[{"id":"1","name":"moved","parentId":null},{"id":"2","name":"old","parentId":null},{"id":"3","name":"new","parentId":"1"}]`, 6},
 			{`mutation{nodes(id:1,update:{name:"moved"},detach:{nodes:{ids:[2]}},returning:{id:{eq:2}}){id parentId}}`, `[{"id":"2","parentId":null}]`, 5},
 			{`mutation{nodes(id:1,update:{name:"moved"},detach:{nodes:{ids:[2]}},returning:{id:{eq:5}}){id}}`, `[]`, 5},
 		} {

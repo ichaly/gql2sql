@@ -82,7 +82,8 @@ func TestGatewayClient(t *testing.T) {
 				handlers[r.URL.Path].ServeHTTP(w, r.WithContext(ctx))
 			})
 			_, regex := source.d.(catalog.Regexp)
-			client.Run(t, handler, "gateway", strconv.FormatBool(regex))
+			_, similar := source.d.(catalog.Similar)
+			client.Run(t, handler, "gateway", strconv.FormatBool(regex), strconv.FormatBool(similar))
 			var total, matched int
 			if err := db.QueryRow(`SELECT COUNT(*), COUNT(CASE WHEN
  (id=1 AND tenant='a' AND amount=15 AND customer_id=10) OR

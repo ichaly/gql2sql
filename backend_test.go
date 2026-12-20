@@ -15,7 +15,17 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/postgres"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
+	"gitee.com/ichaly/gql2sql/dialect/sqlite/extended"
 )
+
+func allDatabases(t *testing.T, check func(*testing.T, *sql.DB, catalog.Dialect)) {
+	testDatabases(t, check)
+	t.Run("extended", func(t *testing.T) {
+		db := database(t, extended.Driver, ":memory:")
+		db.SetMaxOpenConns(1)
+		check(t, db, extended.Dialect{})
+	})
+}
 
 func testDatabases(t *testing.T, run func(*testing.T, *sql.DB, catalog.Dialect)) {
 	for _, tc := range []struct {

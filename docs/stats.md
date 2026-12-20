@@ -94,9 +94,30 @@ query Inventory {
 
 `when` 使用该表的 `where` 输入。至少提供一个分支，每行按顺序采用首个命中的 `then`。省略 `else` 时，未命中的行产生 null，求平均时不计入分母。填写 `else: {value: 0}` 时这些行参与平均。没有任何可见行时，示例中的 `sum` 仍返回 null。条件不改变同一查询的 `countRows`。条件列需要筛选权限，各分支中的度量列都需要统计权限。
 
+### 数值和空值运算
+
+```graphql
+query Quantities($fallback: Float!) {
+  products {
+    amount: aggregate(expr: {sum: {coalesce: [{column: price}, {value: $fallback}]}})
+    known: aggregate(expr: {count: {nullIf: [{column: price}, {value: 0}]}})
+    opposite: aggregate(expr: {neg: {sum: {column: stock}}})
+    odd: aggregate(expr: {sum: {mod: [{column: stock}, {value: 2}]}})
+    converted: aggregate(expr: {sum: {cast: {expr: {column: stock}, as: integer}}})
+    named: aggregate(expr: {count: {nullIf: [{attribute: name}, {text: ""}]}})
+  }
+}
+```
+
+示例使用商品表的 `price` 和 `stock` 度量以及允许分组的 `name`。`coalesce` 返回首个非空值，至少给一项。`nullIf` 要求正好两项，相等时返回 null，否则返回第一项。`count` 统计非空值，空集返回 0。即使首项非空，后续分支也需要通过权限检查。
+
+`cast.as` 用自省中的 `PostgresCastType`、`MySQLCastType` 或 `SQLiteCastType` 枚举声明转换类型。三库都提供 `integer`、`decimal`、`double`。PostgreSQL 另有 `smallint`、`bigint`、`real`，MySQL 还有 `real`。取整和溢出按数据库规则处理。MySQL 的 decimal 使用 DECIMAL(65,30)，SQLite 使用 NUMERIC 亲和性。
+
+`attribute` 只列出分组白名单中的非数值列，可沿 `related` 取值。`text` 和 `boolean` 分别绑定文本和布尔常量。它们都可以用于 `count` 或显式转换，不能直接用作算术操作数。最终的 `aggregate` 结果仍是数值。三库都支持转换到 `text`。PostgreSQL 还支持 `char`、`boolean`、`date`、`timestamp`、`timestamptz`，MySQL 支持 `date` 和 `timestamp`（DATETIME）。非数值转换结果需要计数或再次转换。
+
 ### 公式限制
 
-- 自省中的 `PurchasesExpression` 每层只选一项，最多 12 层、64 个节点。`column` 和 `related` 中的列来自各表允许求和的枚举，必须出现在聚合函数内。所有方言均提供 `sum`、`avg`、`min` 和 `max`。聚合不能嵌套。
-- `value` 接受数值常量。`add`、`sub`、`mul`、`div` 接受两个有序操作数。可以先逐行运算再聚合，也可以组合多个聚合结果。除零、无非空输入的聚合返回 null。
+- 自省中的 `PurchasesExpression` 每层只选一项，最多 12 层、64 个节点。本表和关联表的 `column` 来自各表允许求和的枚举，必须出现在聚合函数内。三库都提供 `sum`、`avg`、`min`、`max` 和 `count`。聚合不能嵌套。
+- `value` 接受数值常量。`add`、`sub`、`mul`、`div`、`mod` 按列表顺序计算，至少两项。`neg` 对单项取负。可以先逐行运算再聚合，也可以组合多个聚合结果。除法和取余的除数为零时返回 null。取余建议使用整数，SQLite 按整数取余。除计数外，没有非空输入的聚合返回 null。
 - 表达式以双精度浮点数运算并返回 GraphQL Float。需要精确小数的结算请使用精确数值列及相应的单列聚合。
 - 分组时可用 `orderBy: {aggregate: desc}`，此时只允许选择一个表达式。查询与订阅共用同一表达式和授权检查。

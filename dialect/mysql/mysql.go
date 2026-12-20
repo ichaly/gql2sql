@@ -18,21 +18,25 @@ func (my Dialect) Quote(s string) string {
 	const quote = "`"
 	return quote + strings.ReplaceAll(s, quote, quote+quote) + quote
 }
-func (my Dialect) Bind(int) string { return "?" }
-func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
+func (my Dialect) Distinct(left, right string) string { return "NOT (" + left + " <=> " + right + ")" }
+func (my Dialect) Bind(int) string                    { return "?" }
+
+const requestedTables = `(SELECT n FROM JSON_TABLE(?, '$[*]' COLUMNS (n VARCHAR(64) PATH '$')) AS requested)`
+
+func (my Dialect) Columns(ctx context.Context, db *sql.DB, tables []string) (catalog.ColumnSets, error) {
 	// MySQL reports BOOL and BOOLEAN as signed tinyint(1). Keep other
 	// tinyints numeric, including unsigned flags and counters.
-	return catalog.Read(ctx, db, `SELECT column_name, CASE
+	return catalog.ReadColumns(ctx, db, `SELECT c.table_name, column_name, CASE
  WHEN column_type='tinyint(1)' THEN 'boolean'
  WHEN data_type='int' AND column_type LIKE '%unsigned%' THEN 'bigint'
  ELSE data_type END,is_nullable='NO',column_default IS NOT NULL OR extra LIKE '%auto_increment%',column_key='PRI',generation_expression<>'' OR extra LIKE '%auto_increment%',t.table_type='VIEW'
-FROM information_schema.columns c JOIN information_schema.tables t USING(table_schema,table_name) WHERE c.table_schema=DATABASE() AND c.table_name=? ORDER BY ordinal_position`, table)
+FROM information_schema.columns c JOIN information_schema.tables t USING(table_schema,table_name) WHERE c.table_schema=DATABASE() AND c.table_name IN `+requestedTables+` ORDER BY c.table_name, ordinal_position`, tables)
 }
 
-func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, [][]catalog.Relation, error) {
-	return catalog.ReadRelations(ctx, db, nil, `SELECT constraint_name,column_name,referenced_table_name,referenced_column_name,''
- FROM information_schema.key_column_usage WHERE table_schema=DATABASE() AND table_name=?
- AND referenced_table_schema=table_schema ORDER BY constraint_name,ordinal_position`, table)
+func (my Dialect) Relations(ctx context.Context, db *sql.DB, tables []string) (catalog.RelationSets, error) {
+	return catalog.ReadRelations(ctx, db, nil, `SELECT table_name,constraint_name,column_name,referenced_table_name,referenced_column_name,''
+ FROM information_schema.key_column_usage WHERE table_schema=DATABASE() AND table_name IN `+requestedTables+`
+ AND referenced_table_schema=table_schema ORDER BY table_name,constraint_name,ordinal_position`, tables)
 }
 
 func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
@@ -49,8 +53,7 @@ func (my Dialect) DefaultInsert(table string) string {
 
 func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, tables []string) (catalog.KeySets, error) {
 	return catalog.ReadKeys(ctx, db, `SELECT table_name,index_name,IF(sub_part IS NULL,coalesce(column_name,''),'') FROM information_schema.statistics
- WHERE table_schema=DATABASE() AND non_unique=0 AND table_name IN
- (SELECT n FROM JSON_TABLE(?, '$[*]' COLUMNS (n VARCHAR(64) PATH '$')) AS requested)
+ WHERE table_schema=DATABASE() AND non_unique=0 AND table_name IN `+requestedTables+`
  ORDER BY table_name,index_name,seq_in_index`, tables)
 }
 
@@ -131,6 +134,13 @@ func (my Dialect) ConflictGet(table string, key catalog.UniqueKey) (string, func
 		duplicate, ok := errors.AsType[*driver.MySQLError](err)
 		return ok && duplicate.Number == 1062 && (strings.HasSuffix(duplicate.Message, suffix) || index == "PRIMARY" && strings.HasSuffix(duplicate.Message, "'PRIMARY'"))
 	}
+}
+
+// CAST AS CHAR would give a bound literal the connection collation and conflict with the column.
+func (my Dialect) TextParameter(placeholder string) string { return placeholder }
+
+func (my Dialect) ScalarCasts() (string, map[string]string) {
+	return "MySQLCastType", map[string]string{"integer": "SIGNED", "decimal": "DECIMAL(65,30)", "real": "FLOAT", "double": "DOUBLE", "text": "CHAR", "date": "DATE", "timestamp": "DATETIME"}
 }
 
 func (my Dialect) JSONHas(column, key string) string {

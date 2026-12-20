@@ -476,7 +476,7 @@ func newCandidate(conf *up.Config, pool *sql.DB, opts ...documentFiles) (*candid
 		col := t.Columns[0]
 		target, ok := strings.CutSuffix(col.ForeignKey, ".id")
 		if ok && target != "" && reflect.DeepEqual(t, up.Table{Name: t.Name, Columns: []up.Column{{Name: col.Name, Array: true, ForeignKey: col.ForeignKey}}}) {
-			columns, err := d.Columns(context.Background(), pool, target)
+			columns, err := catalog.TableColumns(context.Background(), pool, d, target)
 			if err != nil {
 				return nil, err
 			}

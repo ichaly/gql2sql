@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"github.com/gql-go/graphql/language/ast"
 )
 
 type statement struct {
@@ -24,12 +23,16 @@ func (my *statement) bind(v any) string {
 	my.args = append(my.args, v)
 	return my.dialect.Bind(len(my.args))
 }
-func (my *statement) match(col, op string, value any) {
+func (my *statement) positional() bool {
+	return my.dialect.Bind(1) == my.dialect.Bind(2)
+}
+
+func (my *statement) match(col string, value any) {
 	expr := my.dialect.Quote(col)
 	if value == nil {
 		expr += " IS NULL"
 	} else {
-		expr += op + my.bind(value)
+		expr += "=" + my.bind(value)
 	}
 	my.conditions = append(my.conditions, expr)
 }
@@ -73,14 +76,14 @@ func loaderKey(v any) string {
 	return fmt.Sprint(v)
 }
 
-func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, records []map[string]any, selected map[string][]*ast.Field) error {
-	for f := range selected {
+func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, records []map[string]any, loaders []string) error {
+	if len(records) == 0 {
+		return nil
+	}
+	for _, f := range loaders {
 		loader := m.Loaders[f]
-		if load := m.TextInputs[f].Load; load != nil {
-			loader = Loader{Key: f, Load: load}
-		}
-		if loader.Load == nil || len(records) == 0 {
-			continue
+		if loader.Load == nil {
+			loader = Loader{Key: f, Load: m.TextInputs[f].Load}
 		}
 		keys := map[string]bool{}
 		for _, row := range records {

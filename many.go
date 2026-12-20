@@ -3,7 +3,6 @@ package gql2sql
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"fmt"
 	"maps"
 	"slices"
@@ -57,7 +56,7 @@ func pivotModel(r Resource, cols []catalog.Column) *model {
 	return m
 }
 
-func connectMany(ctx context.Context, db *sql.DB, dialect catalog.Dialect, d catalog.ColumnReader, c Config, tables, pivots map[string]*model, hidden map[string]map[string]bool, unique catalog.KeySets) error {
+func connectMany(dialect catalog.Dialect, c Config, tables, pivots map[string]*model, hidden map[string]map[string]bool, unique catalog.KeySets, columns catalog.ColumnSets) error {
 	configured := map[string]bool{}
 	names := map[string]*model{}
 	for _, m := range tables {
@@ -74,11 +73,7 @@ func connectMany(ctx context.Context, db *sql.DB, dialect catalog.Dialect, d cat
 			p = pivots[r.Table]
 		}
 		if p == nil {
-			cols, err := d.Columns(ctx, db, r.Table)
-			if err != nil {
-				return err
-			}
-			p = pivotModel(Resource{Name: resourceName(r.Table), Table: r.Table}, cols)
+			p = pivotModel(Resource{Name: resourceName(r.Table), Table: r.Table}, columns[r.Table])
 		}
 		if r.Set == "" && r.AfterSet != nil {
 			return fmt.Errorf("%s: AfterSet requires Set", r.Table)
@@ -92,8 +87,7 @@ func connectMany(ctx context.Context, db *sql.DB, dialect catalog.Dialect, d cat
 			return err
 		}
 	}
-	reader, hasRefs := d.(catalog.Relations)
-	if c.Resources == nil && len(unique) > 0 && hasRefs {
+	if c.Resources == nil && len(unique) > 0 {
 		all := maps.Clone(pivots)
 		maps.Copy(all, tables)
 		for _, p := range all {
@@ -101,13 +95,6 @@ func connectMany(ctx context.Context, db *sql.DB, dialect catalog.Dialect, d cat
 				continue
 			}
 			refs := p.foreign
-			if tables[p.Table] == nil {
-				var err error
-				refs, _, err = reader.Relations(ctx, db, p.Table)
-				if err != nil {
-					return err
-				}
-			}
 			if len(refs) < 2 {
 				continue
 			}
@@ -162,7 +149,7 @@ func inferMany(p *model, tables map[string]*model, hidden map[string]bool, uniqu
 	ends := map[string]End{}
 	for _, ref := range refs {
 		t := tables[ref.Table]
-		if t == nil || t == p || t.types[t.key] == nil || (ref.Target != "" && ref.Target != t.key) {
+		if t == nil || t == p || !t.hasSingleID() || (ref.Target != "" && ref.Target != t.key) {
 			continue
 		}
 		if !p.columns[ref.Column].Required || hidden[ref.Column] || p.Fields != nil && !slices.Contains(p.Fields, ref.Column) {
@@ -222,7 +209,7 @@ func bindMany(p *model, r Many, tables map[string]*model, hidden map[string]map[
 		field := from.Field
 		field = cmp.Or(field, dst.PublicName)
 		ref, _ := strings.CutSuffix(field, "Key")
-		if !publicField(field) || src.types[src.key] == nil || src.columns[field].Name != "" || src.links[field].target != nil || src.Loaders[field].Load != nil || src.References[ref] != "" || src.References[field] != "" || src.many[field].target != nil {
+		if !publicField(field) || !src.hasSingleID() || src.columns[field].Name != "" || src.links[field].target != nil || src.Loaders[field].Load != nil || src.References[ref] != "" || src.References[field] != "" || src.many[field].target != nil {
 			return fmt.Errorf("%s.%s: conflicting collection name or hidden primary key; configure Many fields", src.Name, field)
 		}
 		ensureMap(&src.many)[field] = collection{p, dst, from.Column, to.Column, set, r.AfterSet}

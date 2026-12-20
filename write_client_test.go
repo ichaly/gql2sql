@@ -79,7 +79,7 @@ func TestWriteGuideClient(t *testing.T) {
 }
 
 func TestProductGuideClient(t *testing.T) {
-	clientDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+	allDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
 		key := generatedKeyType(d)
 		guideTables(t, db,
 			guideTable{"categories", "id INTEGER PRIMARY KEY,name VARCHAR(32) NOT NULL,parent_id INTEGER,FOREIGN KEY(parent_id) REFERENCES categories(id)"},
@@ -179,13 +179,13 @@ func TestProjectionGuideClient(t *testing.T) {
 		exec(t, db, "INSERT INTO feed VALUES('A',1,'product',1),('A',2,'category',3),('A',3,'product',3),('A',4,'product',2)")
 		exec(t, db, `INSERT INTO profiles VALUES('A',1,'[{"category_id":2,"amount":6},{"category_id":1,"amount":3}]'),('B',2,'[]')`)
 		window := func(column, fn, order string, frame *engine.WindowFrame) engine.Computed {
-			return engine.Computed{Column: column, Description: fn, Window: &engine.Window{Function: fn, PartitionBy: []string{"sensor"}, Descending: fn == "rank", OrderBy: order, Frame: frame}}
+			return engine.Computed{Column: column, Description: fn, Window: &engine.Window{Function: fn, PartitionBy: []string{"sensor"}, OrderBy: []engine.WindowOrder{{Column: order, Descending: fn == "rank"}}, Frame: frame}}
 		}
 		cfg := engine.Config{Policy: policy, Discovery: &engine.Discovery{Overrides: []engine.Resource{
 			{Table: "readings", Computed: map[string]engine.Computed{
-				"readingRank": window("reading", "rank", "", nil),
+				"readingRank": window("reading", "rank", "reading", nil),
 				"movingAvg":   window("reading", "avg", "stamp", &engine.WindowFrame{Start: new(-2), End: new(0)}),
-				"periodRank":  window("sumReading", "rank", "", nil),
+				"periodRank":  window("sumReading", "rank", "sumReading", nil),
 				"cumulative":  window("sumReading", "sum", "stamp", nil),
 			}},
 			{Table: "products", Arrays: map[string]engine.Array{"label_ids": labels}},

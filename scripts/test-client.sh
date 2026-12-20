@@ -4,8 +4,8 @@ set -eu
 cd "$(dirname "$0")/../tests"
 pnpm install --frozen-lockfile
 node --test client/contract.mjs
-(cd .. && go test -tags graphql_client -race -count=1 -run "^(TestWatch(History|ActionReview|FlowReview|Snooze)|TestSpecification|TestGuideClient|TestWriteGuideClient|TestProductGuideClient|TestProjectionGuideClient|TestGraphQLClient|TestFileClient|TestCMSClient|TestServicesClient)$" .)
-(cd .. && go test -tags graphql_client,sqlite_fts5 -race -count=1 -run '^(TestPolygon|TestMultiColumnSearch)$' .)
+(cd .. && go test -tags graphql_client -race -count=1 -run "^(TestWatch(History|ActionReview|FlowReview|Snooze)|TestSpecification|TestAggregateExpression|TestScalarExpression|TestNestedJSONMember|TestWindowFields|TestWindowArguments|TestPatternComparison|TestRelationMatch|TestResourceFieldTypes|TestResourceWithoutSortableColumns|TestGuideClient|TestWriteGuideClient|TestProductGuideClient|TestProjectionGuideClient|TestGraphQLClient|TestFileClient|TestCMSClient|TestServicesClient)$" .)
+(cd .. && go test -tags graphql_client,sqlite_fts5 -race -count=1 -run '^(TestPolygon|TestSQLitePoint|TestMultiColumnSearch)$' .)
 if [ -n "${GQL2SQL_TEST_POSTGRES:-}" ]; then
   (cd .. && go test -tags graphql_client -race -count=1 -run '^Test(FunctionResult|SingleColumnFunction)$/^pgx$' .)
 fi

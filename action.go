@@ -50,7 +50,7 @@ type Action struct {
 func (my *Engine) action(name string, t *tableSchema, a Action) *gql.Field {
 	m := t.model
 	if a.Rows != nil {
-		a.Type = required(gql.NewList(required(t.row)))
+		a.Type = t.resultList
 		args := make(gql.FieldConfigArgument, len(a.Args)+1)
 		maps.Copy(args, a.Args)
 		args["returnRows"] = &gql.ArgumentConfig{Type: gql.Boolean, DefaultValue: true, Description: "设为 false 时不回读记录，成功后返回空列表。"}
@@ -212,7 +212,7 @@ func (my Action) keyArgs() gql.FieldConfigArgument {
 	if my.AllowEmptyKeys {
 		description += " 允许无选择的动作可传空列表，不代表全部记录。"
 	}
-	args["keys"] = inputArg(required(gql.NewList(required(gql.ID))), description)
+	args["keys"] = inputArg(required(listOf(gql.ID)), description)
 	return args
 }
 
@@ -234,9 +234,9 @@ func (my *tableSchema) checkActionKeys(ctx context.Context, e *Engine, r Runner,
 		return nil
 	}
 	s := statement{dialect: e.dialect}
-	s.conditions = []string{inList(&s, e.dialect.Quote(my.model.key), ids)}
+	matchIDs(&s, my.model.key, ids)
 	s.restrictGrants(g, list, get)
-	keys, err := my.lockKeys(ctx, e, r, &s)
+	keys, err := my.lockMatchingKeys(ctx, e, r, &s, "", 0)
 	if err != nil {
 		return err
 	}

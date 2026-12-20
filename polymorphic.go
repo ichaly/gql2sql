@@ -49,17 +49,17 @@ func (my *tableSchema) linkUnions(tables map[string]*tableSchema) error {
 	my.unions = make(map[string]unionField, len(m.Polymorphic))
 	for name, spec := range m.Polymorphic {
 		id, kind := spec.ID, spec.Kind
-		if !my.available(name) || name == "and" || name == "or" || name == "not" || name == "compare" || m.spatial(name) {
+		if !my.available(name) || slices.Contains(filterOperators, name) || m.spatial(name) {
 			return fmt.Errorf("invalid or conflicting union field %s.%s", m.Table, name)
 		}
-		if id == kind || !identifier.MatchString(id) || !identifier.MatchString(kind) || m.types[kind] != gql.String || unionKeyType(m.columns[kind].Type) != "text" || m.types[id] == nil || len(spec.Targets) == 0 || slices.Contains(m.Writable, id) || slices.Contains(m.Writable, kind) {
+		if id == kind || !identifier.MatchString(id) || !identifier.MatchString(kind) || m.exposed[kind].scalar != gql.String || unionKeyType(m.columns[kind].Type) != "text" || m.exposed[id].scalar == nil || len(spec.Targets) == 0 || m.exposed[id].writable || m.exposed[kind].writable {
 			return fmt.Errorf("%s.%s requires read-only discriminator and key columns and registered targets", m.Table, name)
 		}
 		u := unionField{kind: kind, id: id}
 		var types []*gql.Object
 		for _, tag := range sortedKeys(spec.Targets) {
 			target := tables[spec.Targets[tag]]
-			if tag == "" || target == nil || target.model.key == "" || target.model.types[target.model.key] == nil || !target.model.allows("list") || slices.Contains(types, target.row) {
+			if tag == "" || target == nil || !target.model.hasSingleID() || !target.model.allows("list") || slices.Contains(types, target.row) {
 				return fmt.Errorf("invalid union target %s.%s[%q]", m.Table, name, tag)
 			}
 			key := target.model.columns[target.model.key]
@@ -104,23 +104,23 @@ func (my *tableCompiler) countBranches(n int) error {
 
 // CASE prevents evaluation of unrelated target subqueries. Each branch goes
 // through the usual field selection, row policy, nested SQL and loader paths.
-func (my *tableCompiler) selectUnion(u unionField, name, alias string, p gql.ResolveParams, depth int, add func(querySlot, string)) error {
+func (my *rowPlan) selectUnion(u unionField, name string, p gql.ResolveParams, depth int) error {
 	if err := my.countBranches(len(u.branches)); err != nil {
 		return err
 	}
-	kind := my.discriminator(alias, u.kind)
+	kind := my.discriminator(my.alias, u.kind)
 	p.Info.ReturnType = u.typ
 	for _, b := range u.branches {
 		dest := b.target.model
 		test := kind + "=" + my.bind(b.tag)
 		child, err := my.selectRows(b.target, p, map[string]any{"limit": 1}, depth+1, "", func(child string, filters map[string]bool, _ *cursorGrants) (string, error) {
 			filters[dest.key] = true
-			return child + "." + my.dialect.Quote(dest.key) + "=" + alias + "." + my.dialect.Quote(u.id), nil
+			return child + "." + my.dialect.Quote(dest.key) + "=" + my.alias + "." + my.dialect.Quote(u.id), nil
 		})
 		if err != nil {
 			return err
 		}
-		add(querySlot{name: "\x00" + name, kind: "union", child: child.projection}, "CASE WHEN "+test+" THEN "+child.render(false)+" END")
+		my.add(querySlot{name: "\x00" + name, kind: "union", child: child.projection}, "CASE WHEN "+test+" THEN "+child.render(false)+" END")
 	}
 	return nil
 }

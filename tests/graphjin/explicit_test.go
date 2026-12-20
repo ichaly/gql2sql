@@ -232,7 +232,7 @@ func (my clientSchema) parentBinding(row, parent, key string, fields []schemaFie
 }
 
 func (my clientSchema) inputKeys(value any, name string) any {
-	if name == "SortDirection" || strings.HasSuffix(name, "NumberColumn") || strings.HasSuffix(name, "Distinct") {
+	if name == "SortDirection" || strings.HasSuffix(name, "NumberColumn") || strings.HasSuffix(name, "AttributeColumn") || strings.HasSuffix(name, "Distinct") {
 		if dir, ok := value.(string); ok {
 			if f, ok := findField(my[name].EnumValues, strcase.ToCamel(dir)); ok {
 				return f.Name
@@ -252,17 +252,25 @@ func (my clientSchema) inputKeys(value any, name string) any {
 		return out
 	case map[string]any:
 		if len(x) > 0 && my.idLink(name) {
-			if match, ok := x["connect"].(map[string]any); ok && len(x) == 1 && scalarID(match["id"]) {
-				link := map[string]any{"connect": match["id"]}
-				if len(match) == 1 {
-					return link
+			if match, ok := x["connect"].(map[string]any); ok && len(x) == 1 && len(match) > 0 {
+				link := map[string]any{}
+				selector := "where"
+				if id, present := match["id"]; present {
+					if !scalarID(id) {
+						return x
+					}
+					link["connect"] = id
+					selector = "expected"
+					if len(match) == 1 {
+						return link
+					}
 				}
-				// Never discard an additional predicate to make a link fit.
-				expected, ok := findField(fields, "expected")
+				// Keep every condition. Unknown or invalid operands must still fail validation.
+				expected, ok := findField(fields, selector)
 				if !ok {
 					return x
 				}
-				where := make(map[string]any, len(match)-1)
+				where := make(map[string]any, len(match))
 				for key, value := range match {
 					if key == "id" {
 						continue
@@ -274,9 +282,13 @@ func (my clientSchema) inputKeys(value any, name string) any {
 					if _, ok = findField(my[field.Type.base()].InputFields, "eq"); !ok {
 						return x
 					}
-					where[field.Name] = map[string]any{"eq": value}
+					if expr, object := value.(map[string]any); object {
+						where[field.Name] = my.inputKeys(expr, field.Type.base())
+					} else {
+						where[field.Name] = map[string]any{"eq": value}
+					}
 				}
-				link["expected"] = where
+				link[selector] = where
 				return link
 			}
 			if row, ok := strings.CutSuffix(name, "Link"); ok {
@@ -471,8 +483,12 @@ func objectLimit(f *ast.Field, field schemaField) {
 	f.Arguments = append(f.Arguments, ast.NewArgument(&ast.Argument{Name: ast.NewName(&ast.Name{Value: "limit"}), Value: ast.NewIntValue(&ast.IntValue{Value: "1"})}))
 }
 
+func variableRef(name string) *ast.Variable {
+	return ast.NewVariable(&ast.Variable{Name: ast.NewName(&ast.Name{Value: name})})
+}
+
 func variableArgument(key, name string) *ast.Argument {
-	return ast.NewArgument(&ast.Argument{Name: ast.NewName(&ast.Name{Value: key}), Value: ast.NewVariable(&ast.Variable{Name: ast.NewName(&ast.Name{Value: name})})})
+	return ast.NewArgument(&ast.Argument{Name: ast.NewName(&ast.Name{Value: key}), Value: variableRef(name)})
 }
 
 func (my clientSchema) explicit(doc string, values map[string]any) (string, error) {
@@ -933,8 +949,7 @@ func (my clientSchema) translateDocument(d *ast.Document, values map[string]any,
 					my.hotProduct(parent, f)
 					my.recursiveRelation(parent, f)
 					my.columnMeasure(parent, f)
-					my.jsonMeasure(parent, f)
-					my.expression(parent, f)
+					my.expression(parent, f, op.VariableDefinitions)
 					key := f.Name.Value
 					field, ok := findField(my[parent].Fields, key)
 					if !ok {
@@ -1331,56 +1346,36 @@ func (my clientSchema) expressionOrder(f *ast.Field, field schemaField) {
 	}
 }
 
-// Only translate one registered numeric JSON member. More complex expressions
-// must still fail validation rather than silently dropping part of the AST.
-func (my clientSchema) jsonMeasure(row string, f *ast.Field) {
-	if len(f.Arguments) != 1 || f.Arguments[0].Name.Value != "expr" {
-		return
-	}
-	arg := f.Arguments[0].Value
-	switch f.Name.Value {
-	case "sum", "avg", "min", "max":
-		cast := objectValues(objectValues(arg, "cast")["cast"], "expr", "as")
-		typ, ok := cast["as"].(*ast.StringValue)
-		if !ok || typ.Value != "numeric" {
-			return
-		}
-		arg = cast["expr"]
-	case "count":
-	default:
-		return
-	}
-	member := objectValues(objectValues(arg, "json")["json"], "col", "path")
+// Use the registered member of this column, never another field with the same spelling.
+func (my clientSchema) jsonNumber(row string, v ast.Value) ast.Value {
+	member := objectValues(v, "col", "path")
 	col, ok := member["col"].(*ast.EnumValue)
 	path, list := member["path"].(*ast.ListValue)
-	if !ok || !list || len(path.Values) != 1 {
-		return
+	if !ok || !list || len(path.Values) == 0 {
+		return nil
 	}
-	key, ok := path.Values[0].(*ast.EnumValue)
-	if !ok {
-		return
+	parts := make([]string, len(path.Values))
+	for i, x := range path.Values {
+		key, ok := x.(*ast.EnumValue)
+		if !ok {
+			return nil
+		}
+		parts[i] = key.Value
 	}
 	column, ok := inputField(my[row+"Where"].InputFields, col.Value)
 	if !ok || !strings.HasSuffix(column.Type.base(), "Comparison") {
-		return
+		return nil
 	}
-	if _, ok = inputField(my[column.Type.base()].InputFields, key.Value); !ok {
-		return
+	name, ok := inputField(my[column.Type.base()].InputFields, strcase.ToCamel(strings.Join(parts, "_")))
+	if !ok {
+		return nil
 	}
-	value, ok := inputField(my[row].Fields, key.Value)
-	if !ok || value.Type.base() != "Float" {
-		return
+	if _, ok = findField(my[row+"NumberColumn"].EnumValues, name.Name); !ok {
+		return nil
 	}
-	name := f.Name.Value + strcase.ToPascal(value.Name)
-	if _, ok = findField(my[row].Fields, name); !ok {
-		return
-	}
-	if f.Alias == nil {
-		f.Alias = f.Name
-	}
-	f.Name = ast.NewName(&ast.Name{Value: name})
-	f.Arguments = nil
+	return wrapInput("column", ast.NewEnumValue(&ast.EnumValue{Value: name.Name}))
 }
+
 func objectValues(v ast.Value, names ...string) map[string]ast.Value {
 	o, ok := v.(*ast.ObjectValue)
 	if !ok || len(o.Fields) != len(names) {
@@ -1497,20 +1492,42 @@ func (my clientSchema) numberPath(row, target string) []string {
 	return nil
 }
 
-func (my clientSchema) expression(row string, f *ast.Field) {
+func (my clientSchema) expression(row string, f *ast.Field, declarations []*ast.VariableDefinition) {
 	if len(f.Arguments) != 1 || f.Arguments[0].Name.Value != "expr" {
 		return
 	}
 	if _, ok := findField(my[row].Fields, "aggregate"); !ok {
 		return
 	}
+	operand := func(table, field string) ast.Value {
+		name := strcase.ToCamel(field)
+		key := "column"
+		if _, ok := findField(my[table+"AttributeColumn"].EnumValues, name); ok {
+			key = "attribute"
+		}
+		return wrapInput(key, ast.NewEnumValue(&ast.EnumValue{Value: name}))
+	}
 	var convert func(ast.Value) ast.Value
 	convert = func(v ast.Value) ast.Value {
 		switch x := v.(type) {
+		case *ast.Variable:
+			for _, decl := range declarations {
+				if decl.Variable.Name.Value == x.Name.Value {
+					switch strings.TrimSuffix(printer.Print(decl.Type).(string), "!") {
+					case "Boolean":
+						return wrapInput("boolean", v)
+					case "String":
+						return wrapInput("text", v)
+					}
+				}
+			}
+			return wrapInput("value", v)
+		case *ast.BooleanValue:
+			return wrapInput("boolean", v)
 		case *ast.IntValue, *ast.FloatValue:
 			return wrapInput("value", v)
 		case *ast.EnumValue:
-			return wrapInput("column", v)
+			return operand(row, x.Value)
 		case *ast.StringValue:
 			target, col, remote := strings.Cut(x.Value, ".")
 			var path []string
@@ -1521,8 +1538,9 @@ func (my clientSchema) expression(row string, f *ast.Field) {
 				}
 			} else {
 				col = x.Value
+				target = row
 			}
-			ref := wrapInput("column", ast.NewEnumValue(&ast.EnumValue{Value: strcase.ToCamel(col)}))
+			ref := operand(strcase.ToPascal(target), col)
 			for _, name := range slices.Backward(path) {
 				ref = wrapInput("related", wrapInput(name, ref))
 			}
@@ -1540,6 +1558,55 @@ func (my clientSchema) expression(row string, f *ast.Field) {
 					if _, ok := item.Value.(*ast.StringValue); ok && len(x.Fields) == 1 {
 						return convert(item.Value)
 					}
+				case "json":
+					if len(x.Fields) == 1 {
+						if ref := my.jsonNumber(row, item.Value); ref != nil {
+							return ref
+						}
+					}
+					return v
+				case "cast":
+					cast := objectValues(item.Value, "expr", "as")
+					target, ok := cast["as"].(*ast.StringValue)
+					if !ok {
+						return v
+					}
+					name := target.Value
+					switch name {
+					case "numeric":
+						name = "decimal"
+					case "bool":
+						name = "boolean"
+					case "varchar":
+						name = "text"
+					case "int":
+						name = "integer"
+					case "double precision", "float":
+						name = "double"
+					}
+					for _, part := range item.Value.(*ast.ObjectValue).Fields {
+						if part.Name.Value == "as" {
+							part.Value = ast.NewEnumValue(&ast.EnumValue{Value: name})
+						} else {
+							part.Value = convert(part.Value)
+						}
+					}
+					continue
+				case "nullif":
+					item.Name = ast.NewName(&ast.Name{Value: "nullIf"})
+				case "str":
+					item.Name = ast.NewName(&ast.Name{Value: "text"})
+					continue
+				case "var":
+					switch name := item.Value.(type) {
+					case *ast.Variable:
+						return convert(name)
+					case *ast.StringValue:
+						return convert(variableRef(name.Value))
+					case *ast.EnumValue:
+						return convert(variableRef(name.Value))
+					}
+					return v
 				case "num":
 					item.Name = ast.NewName(&ast.Name{Value: "value"})
 					continue
@@ -1551,12 +1618,10 @@ func (my clientSchema) expression(row string, f *ast.Field) {
 	}
 	arg := f.Arguments[0]
 	switch f.Name.Value {
-	case "sum", "avg", "min", "max":
+	case "sum", "avg", "min", "max", "count":
 		arg.Value = wrapInput(f.Name.Value, convert(arg.Value))
-	case "ratio":
-		arg.Value = convert(arg.Value)
 	default:
-		return
+		arg.Value = convert(arg.Value)
 	}
 	if f.Alias == nil {
 		f.Alias = f.Name
@@ -1580,12 +1645,11 @@ func spatialInput(item *ast.ObjectField, fields []schemaField) {
 	}
 	if object, ok := item.Value.(*ast.ObjectValue); ok && len(object.Fields) == 1 {
 		arg := object.Fields[0]
-		if field := polygonOperator[arg.Name.Value]; field != "" {
-			if _, ok := findField(fields, field); ok {
-				if translated := polygonOperand(arg.Value); translated != nil {
-					item.Name = ast.NewName(&ast.Name{Value: field})
-					item.Value = translated
-				}
+		field := polygonOperator(fields, arg)
+		if _, ok := findField(fields, field); field != "" && ok {
+			if translated := polygonOperand(arg.Value); translated != nil {
+				item.Name = ast.NewName(&ast.Name{Value: field})
+				item.Value = translated
 			}
 			return
 		}

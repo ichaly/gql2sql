@@ -18,7 +18,7 @@ import {
 import { checked, send, discover } from './client.mjs'
 import { createClient } from 'graphql-sse'
 
-const [, , origin, regexFlag, statsFlag, squareSum] = process.argv
+const [, , origin, castType, regexFlag, statsFlag, squareSum] = process.argv
 const schema = await discover('/graphql')
 const read = await discover('/read')
 assert.equal(printSchema(await discover('/graphql', 'B')), printSchema(schema))
@@ -72,7 +72,14 @@ for (const type of Object.values(schema.getTypeMap())) {
 const total = missing.size
 const regex = regexFlag === 'true'
 const stats = statsFlag === 'true'
-assert.equal(total, 228 + (regex ? 2 : 0) + (stats ? 12 : 0))
+const pg = castType === 'PostgresCastType'
+const casts = {
+  SQLiteCastType: ['integer', 'decimal', 'double', 'text'],
+  MySQLCastType: ['integer', 'decimal', 'double', 'real', 'text', 'date', 'timestamp'],
+  PostgresCastType: ['integer', 'smallint', 'bigint', 'decimal', 'double', 'real', 'text', 'date', 'timestamp', 'timestamptz', 'char', 'boolean'],
+}[castType]
+assert.deepEqual(schema.getType(castType).getValues().map((v) => v.name).sort(), [...casts].sort())
+assert.equal(total, 250 + casts.length + (regex ? 6 : 0) + (stats ? 12 : 0) + (pg ? 3 : 0))
 const count = { query: 0, mutation: 0, subscription: 0 }
 function check(query, variables = {}) {
   const doc = checked(schema, query, variables)
@@ -182,7 +189,7 @@ for (const [column, value] of [
   const type = getNamedType(
     schema.getType(numeric ? 'OrderItemsWhere' : 'CategoriesWhere').getFields()[column].type,
   ).name
-  if (column === 'title') assert.equal(type, regex ? 'RegexTextComparison' : 'TextComparison')
+  if (column === 'title') assert.equal(type, pg ? 'SimilarTextComparison' : regex ? 'RegexTextComparison' : 'TextComparison')
   const v = JSON.stringify(value)
   const ops = {
     and: '[{eq:' + v + '}]',
@@ -191,6 +198,7 @@ for (const [column, value] of [
     in: '[' + v + ']',
     notIn: '[' + v + ']',
     isNull: 'false',
+    similar: '"O(ff|gg)ice"',
     regex: '"^Off.ce$"',
     iRegex: '"^off.ce$"',
     contains: '"ffi"',
@@ -205,7 +213,7 @@ for (const [column, value] of [
   for (const op of fields(type)) {
     const arg = ops[op] ?? v
     let match = numeric ? ids('x') : ids('a')
-    if (['gt', 'neq', 'notIn'].includes(op)) match = numeric ? ids('y') : []
+    if (['gt', 'neq', 'notIn', 'distinct'].includes(op)) match = numeric ? ids('y') : []
     if (op === 'lt') match = []
     if (numeric && ['gte', 'isNull'].includes(op)) match = ids('x', 'y')
     probe(`${root}(where:{${column}:{${op}:${arg}}},orderBy:{id:asc}){id}`, match)
@@ -218,7 +226,7 @@ for (const [root, column, type] of [
 ]) {
   for (const op of fields(type)) {
     if (op === 'via') continue
-    const equal = ['eq', 'gte', 'lte'].includes(op)
+    const equal = ['eq', 'gte', 'lte', 'like', 'iLike', 'regex', 'iRegex', 'similar'].includes(op)
     probe(
       `${root}(where:{compare:{${column}:{${op}:${column}}}},orderBy:{id:asc}){id}`,
       equal ? (root === 'categories' ? ids('a') : ids('x', 'y')) : [],
@@ -312,6 +320,7 @@ for (const [fn, n] of [
   ['sub', 10],
   ['mul', 28],
   ['div', 7],
+  ['mod', 2],
 ]) {
   probe('orderItems{aggregate(expr:{sum:{' + fn + ':[{column:unitPrice},{value:2}]}})}', [{ aggregate: n }])
 }
@@ -319,6 +328,14 @@ probe(
   'orderItems{aggregate(expr:{sum:{case:{arms:[{when:{id:{eq:"x"}},then:{value:2}}],else:{value:1}}}})}',
   [{ aggregate: 3 }],
 )
+probe('orderItems{aggregate(expr:{sum:{neg:{column:unitPrice}}})}', [{ aggregate: -14 }])
+probe('orderItems{aggregate(expr:{count:{coalesce:[{nullIf:[{column:unitPrice},{value:5}]},{value:1}]}})}', [{ aggregate: 2 }])
+probe('orderItems{aggregate(expr:{count:{case:{arms:[{when:{unitPrice:{gte:5}},then:{boolean:false}}]}}})}', [{ aggregate: 2 }])
+for (const target of casts) {
+  const literal = target === 'boolean' ? 'true' : ['timestamp', 'timestamptz', 'date'].includes(target) ? '2026-02-01' : '2'
+  const expr = '{cast:{as:' + target + ',expr:{text:"' + literal + '"}}}'
+  probe('orderItems{aggregate(expr:{count:{case:{arms:[{when:{unitPrice:{gt:5}},then:' + expr + '}]}}})}', [{ aggregate: 1 }])
+}
 for (let i = 0; i < probes.length; i += 8) {
   const batch = probes.slice(i, i + 8)
   await expect(
@@ -429,6 +446,20 @@ await expect(
     ],
   },
 )
+await expect(
+  'mutation{orderItems(insert:{id:"r",unitPrice:2,category:{where:{title:{eq:"Office"}}}}){id categoryId}}',
+  { orderItems: [{ id: 'r', categoryId: 'a' }] },
+)
+await expect('mutation{orderItems(id:"r",update:{category:null}){id categoryId}}', {
+  orderItems: [{ id: 'r', categoryId: null }],
+})
+await expect(
+  'mutation{orderItems(id:"r",update:{category:{where:{title:{eq:"Office"}}}}){id categoryId}}',
+  { orderItems: [{ id: 'r', categoryId: 'a' }] },
+)
+await expect('mutation{orderItems(id:"r",delete:true){id categoryId}}', {
+  orderItems: [{ id: 'r', categoryId: 'a' }],
+})
 // A failed relation in the second root must roll back the first update.
 const bad =
   'mutation{first:orderItems(id:"x",update:{unitPrice:99}){id} second:orderItems(id:"q",update:{category:{connect:"b"}}){id}}'

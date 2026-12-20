@@ -4,44 +4,77 @@ import (
 	"errors"
 	"math"
 
+	"gitee.com/ichaly/gql2sql/catalog"
 	gql "github.com/gql-go/graphql"
 	"github.com/peterstace/simplefeatures/geom"
 )
 
 var errInvalidGeometry = errors.New("invalid WGS84 geometry")
 
+type geometryPair uint8
+
+const (
+	regionPoint geometryPair = iota
+	regionRegion
+	pointRegion
+)
+
 type polygonInput struct {
 	op, description string
-	point           bool
+	pair            geometryPair
 }
 
 var polygonInputs = map[string]polygonInput{
-	"containsPoint":     {"Contains", "点位于多边形内部，不含边界。", true},
-	"coversPoint":       {"Covers", "点位于多边形内部或边界。", true},
-	"touchesPoint":      {"Touches", "点位于多边形边界，包括孔的边界。", true},
-	"intersectsPolygon": {"Intersects", "两个多边形有公共点。", false},
-	"overlapsPolygon":   {"Overlaps", "两个多边形部分重叠且互不包含。", false},
-	"coveredByPolygon":  {"CoveredBy", "记录多边形完全位于输入多边形内，包含边界。", false},
+	"containsPoint":         {"Contains", "点位于多边形内部，不含边界。", regionPoint},
+	"coversPoint":           {"Covers", "点位于多边形内部或边界。", regionPoint},
+	"touchesPoint":          {"Touches", "点位于多边形边界，包括孔的边界。", regionPoint},
+	"intersectsPolygon":     {"Intersects", "两个多边形有公共点。", regionRegion},
+	"overlapsPolygon":       {"Overlaps", "两个多边形部分重叠且互不包含。", regionRegion},
+	"coveredByPolygon":      {"CoveredBy", "记录多边形完全位于输入多边形内，包含边界。", regionRegion},
+	"containsPolygon":       {"Contains", "记录多边形包含输入多边形，允许边界重合。", regionRegion},
+	"touchesPolygon":        {"Touches", "两区域边界相接且内部不相交。", regionRegion},
+	"pointWithinPolygon":    {"Within", "记录点在输入区域内部，不含边界。", pointRegion},
+	"pointCoveredByPolygon": {"Intersects", "记录点在输入区域内部或边界。", pointRegion},
+	"pointTouchesPolygon":   {"Touches", "记录点落在外环或孔的边界上。", pointRegion},
+}
+
+func (my *model) topology(name string) (polygonInput, string, catalog.PolygonPredicate) {
+	if my.points != nil || my.polygon != nil {
+		if spec, ok := polygonInputs[name]; ok {
+			if spec.pair != pointRegion {
+				return spec, my.Polygon, my.polygon
+			}
+			if my.points != nil {
+				return spec, my.Point, my.points.Polygon
+			}
+		}
+	}
+	return polygonInput{}, "", nil
 }
 
 func (my *model) spatial(name string) bool {
-	return my.points != nil && pointInputs[name].fields != nil || my.polygon != nil && polygonInputs[name].op != ""
+	_, _, render := my.topology(name)
+	return render != nil || my.points != nil && pointInputs[name].fields != nil
 }
 
-func polygonFields(name string, filter gql.InputObjectConfigFieldMap) error {
+func (my *model) polygonFields(filter gql.InputObjectConfigFieldMap) error {
+	name := my.typeName
 	coord := gql.NewInputObject(gql.InputObjectConfig{Name: name + "Coordinate", Fields: gql.InputObjectConfigFieldMap{
 		"longitude": {Type: required(gql.Float), Description: "经度 -180 至 180。"},
 		"latitude":  {Type: required(gql.Float), Description: "纬度 -90 至 90。"},
 	}})
 	region := gql.NewInputObject(gql.InputObjectConfig{Name: name + "Polygon", Fields: gql.InputObjectConfigFieldMap{
-		"rings": {Type: required(gql.NewList(required(gql.NewList(required(coord))))), Description: "首环为外边界，其余为孔。各环首尾点相同，按经纬度平面计算。"},
+		"rings": {Type: required(listOf(listOf(coord))), Description: "首环为外边界，其余为孔。各环首尾点相同，按经纬度平面计算。"},
 	}})
 	for k, spec := range polygonInputs {
+		if _, _, render := my.topology(k); render == nil {
+			continue
+		}
 		if filter[k] != nil {
 			return errors.New(name + "." + k + " collides with polygon filter")
 		}
 		input := region
-		if spec.point {
+		if spec.pair == regionPoint {
 			input = coord
 		}
 		filter[k] = &gql.InputObjectFieldConfig{Type: input, Description: spec.description}
@@ -49,51 +82,46 @@ func polygonFields(name string, filter gql.InputObjectConfigFieldMap) error {
 	return nil
 }
 
-func (my *tableCompiler) polygonFilter(t *tableSchema, alias string, spec polygonInput, v any) (string, error) {
-
+func (my polygonInput) geometry(v any) (string, error) {
 	xy := func(v any) (float64, float64, bool) {
 		obj, _ := v.(map[string]any)
 		x, xok := obj["longitude"].(float64)
 		y, yok := obj["latitude"].(float64)
 		return x, y, xok && yok && x >= -180 && x <= 180 && y >= -90 && y <= 90
 	}
-	var wkt string
-	if spec.point {
+	if my.pair == regionPoint {
 		x, y, ok := xy(v)
 		if !ok {
 			return "", errInvalidGeometry
 		}
-		wkt = geom.NewPointXY(x, y).AsText()
-	} else {
-		obj, _ := v.(map[string]any)
-		rings, _ := obj["rings"].([]any)
-		if len(rings) == 0 {
+		return geom.NewPointXY(x, y).AsText(), nil
+	}
+	obj, _ := v.(map[string]any)
+	rings, _ := obj["rings"].([]any)
+	if len(rings) == 0 {
+		return "", errInvalidGeometry
+	}
+	lines := make([]geom.LineString, len(rings))
+	for i, ring := range rings {
+		points, _ := ring.([]any)
+		if len(points) < 4 {
 			return "", errInvalidGeometry
 		}
-		lines := make([]geom.LineString, len(rings))
-		for i, ring := range rings {
-			points, _ := ring.([]any)
-			if len(points) < 4 {
+		coords := make([]float64, 0, len(points)*2)
+		for _, pt := range points {
+			x, y, ok := xy(pt)
+			if !ok {
 				return "", errInvalidGeometry
 			}
-			coords := make([]float64, 0, len(points)*2)
-			for _, pt := range points {
-				x, y, ok := xy(pt)
-				if !ok {
-					return "", errInvalidGeometry
-				}
-				coords = append(coords, x, y)
-			}
-			lines[i] = geom.NewLineString(geom.NewSequence(coords, geom.DimXY))
+			coords = append(coords, x, y)
 		}
-		shape := geom.NewPolygon(lines)
-		if shape.Validate() != nil {
-			return "", errInvalidGeometry
-		}
-		wkt = shape.AsText()
+		lines[i] = geom.NewLineString(geom.NewSequence(coords, geom.DimXY))
 	}
-	m := t.model
-	return m.polygon(spec.op, t.value(my.dialect, alias, m.Polygon), my.bind(wkt)), nil
+	shape := geom.NewPolygon(lines)
+	if shape.Validate() != nil {
+		return "", errInvalidGeometry
+	}
+	return shape.AsText(), nil
 }
 
 type pointInput struct {

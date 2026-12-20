@@ -32,7 +32,7 @@ func (my Action) batchArgument() string {
 func (my *tableSchema) queryActionArgs(a *Action) gql.FieldConfigArgument {
 	m, key := my.model, a.batchArgument()
 	arg := a.Args[key]
-	if key != "items" && len(a.Args) != 1 || arg == nil || arg.Type == nil || arg.DefaultValue != nil || my.where == nil || m.key == "" || m.types[m.key] == nil || !m.allows("list") {
+	if key != "items" && len(a.Args) != 1 || arg == nil || arg.Type == nil || arg.DefaultValue != nil || my.where == nil || !m.hasSingleID() || !m.allows("list") {
 		return nil
 	}
 	elem, _ := gql.GetNamed(arg.Type).(gql.Type)
@@ -40,7 +40,7 @@ func (my *tableSchema) queryActionArgs(a *Action) gql.FieldConfigArgument {
 		return nil
 	}
 	args := gql.FieldConfigArgument{
-		key:             inputArg(gql.NewList(required(elem)), arg.Description),
+		key:             inputArg(listOf(elem), arg.Description),
 		"where":         inputArg(my.where, "按条件选择，超过 200 行须指定 expectedCount 或 limit，与显式主键列表互斥。默认按主键升序处理。"),
 		"expectedCount": inputArg(gql.Int, "要求目标页的行数恰好为指定正整数，超过 200 行时分批执行。"),
 	}
@@ -53,7 +53,7 @@ func (my *tableSchema) queryActionArgs(a *Action) gql.FieldConfigArgument {
 		if my.targetOrder == nil {
 			my.targetOrder = gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "TargetOrder", Fields: gql.InputObjectConfigFieldMapThunk(my.targetOrders)})
 		}
-		args["orderBy"] = inputArg(gql.NewList(required(my.targetOrder)), "按列表行排序，自动追加主键保证顺序稳定。")
+		args["orderBy"] = inputArg(listOf(my.targetOrder), "按列表行排序，自动追加主键保证顺序稳定。")
 	}
 	if key == "items" {
 		obj, ok := elem.(*gql.InputObject)
@@ -67,11 +67,11 @@ func (my *tableSchema) queryActionArgs(a *Action) gql.FieldConfigArgument {
 		for _, name := range sortedKeys(a.TargetFields) {
 			column := a.TargetFields[name]
 			field := fields[name]
-			if name == "id" || field == nil || m.types[column] == nil || my.names[column] == "" || m.Loaders[column].Load != nil || m.TextInputs[column].Resolve != nil {
+			if name == "id" || field == nil || m.exposed[column].scalar == nil || my.name(column) == "" || m.Loaders[column].Load != nil || m.TextInputs[column].Resolve != nil {
 				return nil
 			}
 			_, required := field.Type.(*gql.NonNull)
-			typ := m.types[column]
+			typ := m.exposed[column].scalar
 			if typ != gql.ID && typ != gql.String || strings.TrimSuffix(field.Type.String(), "!") != typ.Name() {
 				return nil
 			}
@@ -181,7 +181,7 @@ func (my *tableSchema) selectActionKeys(e *Engine, p gql.ResolveParams, runner R
 			// re-evaluate a selector that the patch itself may invalidate.
 			for batch := range slices.Chunk(selected, actionBatch) {
 				ids := mapSlice(batch, func(item any) any { return item.(map[string]any)["id"] })
-				where := map[string]any{my.names[my.model.key]: map[string]any{"in": ids}}
+				where := map[string]any{my.name(my.model.key): map[string]any{"in": ids}}
 				update := p
 				update.Args = map[string]any{"where": where, "update": patch, "expectedCount": len(ids), "returnRows": false}
 				if _, err := my.writeTable(e, update); err != nil {

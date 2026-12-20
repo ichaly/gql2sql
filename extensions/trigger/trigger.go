@@ -44,22 +44,32 @@ func prepare(ctx context.Context, db *sql.DB, d catalog.Dialect, resources []eng
 		return nil, errors.New("trigger requires a database, supported dialect and resources")
 	}
 	p := &plan{Dialect: d, sources: make(map[string]*source, len(resources)), clock: table}
+	var names, linked []string
 	for _, r := range resources {
 		if !identifier.MatchString(r.Table) || catalog.Internal(r.Table) || r.View != nil || p.sources[r.Table] != nil || r.Tenant != "" && !identifier.MatchString(r.Tenant) {
 			return nil, fmt.Errorf("invalid or duplicate version source %q", r.Table)
 		}
-		columns, err := d.Columns(ctx, db, r.Table)
-		if err != nil {
-			return nil, err
-		}
-		if len(columns) == 0 || columns[0].View || r.Tenant != "" && !slices.ContainsFunc(columns, func(c catalog.Column) bool { return c.Name == r.Tenant }) {
-			return nil, fmt.Errorf("missing table or tenant column for %s", r.Table)
+		names = append(names, r.Table)
+		if len(r.Relations) > 0 {
+			linked = append(linked, r.Table)
 		}
 		s := &source{name: r.Table, table: catalog.TableSQL(d, r.Table), tenant: r.Tenant, key: r.Table}
 		p.sources[r.Table] = s
 		p.order = append(p.order, s)
 	}
+	all, err := d.Columns(ctx, db, names)
+	if err != nil {
+		return nil, err
+	}
+	links, err := catalog.ForeignKeysFor(ctx, db, d, linked)
+	if err != nil {
+		return nil, err
+	}
 	for _, r := range resources {
+		columns := all[r.Table]
+		if len(columns) == 0 || columns[0].View || r.Tenant != "" && !slices.ContainsFunc(columns, func(c catalog.Column) bool { return c.Name == r.Tenant }) {
+			return nil, fmt.Errorf("missing table or tenant column for %s", r.Table)
+		}
 		require := func(target string) error {
 			if p.sources[target] == nil {
 				return fmt.Errorf("untracked dependency %s -> %s", r.Table, target)
@@ -85,23 +95,14 @@ func prepare(ctx context.Context, db *sql.DB, d catalog.Dialect, resources []eng
 				}
 			}
 		}
-		if len(r.Relations) > 0 {
-			reader, ok := d.(catalog.Relations)
-			if !ok {
-				return nil, errors.New("relation metadata required")
+		refs := links[r.Table].Single
+		for _, col := range r.Relations {
+			i := slices.IndexFunc(refs, func(x catalog.Relation) bool { return x.Column == col })
+			if i < 0 {
+				return nil, fmt.Errorf("unknown dependency %s.%s", r.Table, col)
 			}
-			refs, _, err := reader.Relations(ctx, db, r.Table)
-			if err != nil {
+			if err := require(refs[i].Table); err != nil {
 				return nil, err
-			}
-			for _, col := range r.Relations {
-				i := slices.IndexFunc(refs, func(x catalog.Relation) bool { return x.Column == col })
-				if i < 0 {
-					return nil, fmt.Errorf("unknown dependency %s.%s", r.Table, col)
-				}
-				if err := require(refs[i].Table); err != nil {
-					return nil, err
-				}
 			}
 		}
 	}

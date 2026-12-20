@@ -191,11 +191,11 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 	m := my.model
 	ids, patches, inputs, columns := batch.ids, batch.patches, batch.inputs, batch.columns
 	if len(my.selfKeys) > 0 {
-		if _, err := my.dependencies(e, ctx, r, patches); err != nil {
+		if _, err := my.dependencies(e, ctx, r, patches, g.Tenant); err != nil {
 			return err
 		}
 	}
-	if err := my.bindRows(e, ctx, r, patches, 0, patchError); err != nil {
+	if err := my.bindRows(e, ctx, r, patches, 0, g.Tenant, patchError); err != nil {
 		return err
 	}
 	for i, row := range patches {

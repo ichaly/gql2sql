@@ -97,7 +97,7 @@ query LiteralPrefix {
 
 `regex` 区分大小写，`iRegex` 忽略大小写。PostgreSQL 和 MySQL 使用各自的正则语法。用 `where: {name: {not: {iLike: "test%"}}}` 排除匹配项。
 
-文本比较变量的类型取决于当前列的自省。支持正则的普通文本列使用 `RegexTextComparison`，其余普通文本列使用 `TextComparison`。在支持正则的实例上，原先直接声明 `$filter: TextComparison` 的客户端须按自省更新变量类型。整表 `where` 变量及内联条件不受影响。见[跨数据库组合](gateway.md#组合不同数据库)。
+文本比较变量的类型取决于当前列的自省。PostgreSQL 使用 `SimilarTextComparison`，MySQL 和启用正则的 SQLite 使用 `RegexTextComparison`，普通 SQLite 使用 `TextComparison`。在支持正则的实例上，原先直接声明 `$filter: TextComparison` 的客户端须按自省更新变量类型。整表 `where` 变量及内联条件不受影响。见[跨数据库组合](gateway.md#组合不同数据库)。
 
 SQLite 默认不公开正则。需要时导入 `gitee.com/ichaly/gql2sql/dialect/sqlite/extended`，用 `sql.Open(extended.Driver, dsn)` 创建连接池，构建引擎时传入 `extended.Dialect{}`。这一组合使用 go-sqlite3 的连接钩子，要求 CGO。语法同 Go regexp，每个连接缓存最近 8 个模式，编译输入最多 4096 字节，忽略大小写时包含自动添加的 `(?i)`。列值为 NULL 时匹配结果为 NULL。正则逐行计算，大表先用索引条件缩小范围。
 
@@ -355,17 +355,34 @@ Computed: map[string]engine.Computed{
 
 ### 窗口计算字段
 
-需要在保留每行明细的同时计算排名、相邻值或移动统计时，在 `Resource.Computed` 中登记窗口。传感器示例公开 `id`、`sensor`、`reading` 和 `stamp`。把 `reading` 加入资源的 `Sums`，并把 `sensor` 和 `stamp` 加入 `Groups`。
+开启 `Config.Analytics` 后，允许查询且公开了可排序主键的表会增加 `window` 字段。若已有同名字段，请先在资源中改公开名。客户端从自省选择列和方向，每个排序项指定一列。列表顺序决定先后，同一窗口可以同时读排名、相邻行和移动统计。
+
+```graphql
+query Trend {
+  readings(limit: 20, orderBy: {id: asc}) {
+    id
+    window(partitionBy: [sensor], orderBy: [{stamp: asc}, {reading: desc}]) {
+      rank
+      previous { reading }
+      avgReading(rows: 3)
+    }
+  }
+}
+```
+
+`partitionBy` 省略时使用全部可见行。`rows` 为含当前行的正整数，省略时从分区首行累计。窗口先于分页执行，支持查询和订阅。分组、去重和突变回读不接受此明细窗口。策略检查使用的排序列、分区列、来源列、补序主键与统计权限。相邻行缺失时，所选列均返回 null。
+
+固定的业务指标或需要指定帧边界的窗口在 `Resource.Computed` 中登记。传感器示例公开 `id`、`sensor`、`reading` 和 `stamp`。把 `reading` 加入资源的 `Sums`，并把 `sensor` 和 `stamp` 加入 `Groups`。
 
 ```go
 Computed: map[string]engine.Computed{
     "readingRank": {
         Column: "reading", Description: "分组排名",
-        Window: &engine.Window{Function: "rank", PartitionBy: []string{"sensor"}, Descending: true},
+        Window: &engine.Window{Function: "rank", PartitionBy: []string{"sensor"}, OrderBy: []engine.WindowOrder{{Column: "reading", Descending: true}}},
     },
     "movingAvg": {
         Column: "reading", Description: "最近三条均值",
-        Window: &engine.Window{Function: "avg", PartitionBy: []string{"sensor"}, OrderBy: "stamp",
+        Window: &engine.Window{Function: "avg", PartitionBy: []string{"sensor"}, OrderBy: []engine.WindowOrder{{Column: "stamp"}},
             Frame: &engine.WindowFrame{Start: new(-2), End: new(0)}},
     },
 },
@@ -375,7 +392,7 @@ Computed: map[string]engine.Computed{
 query RankReadings { readings(orderBy: {id: asc}, limit: 20) { id reading position: readingRank movingAvg } }
 ```
 
-`PartitionBy` 接受物理列名列表，例如 `[]string{"site", "sensor"}` 表示每个站点下的每台传感器分别计算。留空时所有可见行共用一个窗口。`OrderBy` 默认取源列，空值排在最后。排名和数值范围窗口保留并列，逐行窗口追加主键升序消除同值歧义。外层 `orderBy` 只决定结果显示顺序。
+`PartitionBy` 接受物理列名列表，例如 `[]string{"site", "sensor"}` 表示每个站点下的每台传感器分别计算。留空时所有可见行共用一个窗口。`OrderBy` 按列表顺序比较各列，空值默认排在最后，设置 `NullsFirst` 可提前。未指定时按源列升序。每项使用物理列名，分组后的窗口也可直接指定自身来源指标。排名和数值范围窗口保留并列，逐行窗口追加主键升序消除同值歧义。外层 `orderBy` 只决定结果显示顺序。
 
 | Function | 含义 |
 |---|---|
@@ -405,11 +422,11 @@ query RankReadings { readings(orderBy: {id: asc}, limit: 20) { id reading positi
 ```go
 "periodRank": {
     Column: "sumReading", Description: "各传感器按时段总量排名",
-    Window: &engine.Window{Function: "rank", PartitionBy: []string{"sensor"}, Descending: true},
+    Window: &engine.Window{Function: "rank", PartitionBy: []string{"sensor"}, OrderBy: []engine.WindowOrder{{Column: "sumReading", Descending: true}}},
 },
 "cumulative": {
     Column: "sumReading", Description: "各传感器按时段累计",
-    Window: &engine.Window{Function: "sum", PartitionBy: []string{"sensor"}, OrderBy: "stamp"},
+    Window: &engine.Window{Function: "sum", PartitionBy: []string{"sensor"}, OrderBy: []engine.WindowOrder{{Column: "stamp"}}},
 },
 ```
 
@@ -501,7 +518,7 @@ SQLite 使用 `extended.Driver` 和 `extended.Dialect{}`，将 `Resource.Point` 
 
 ## 多边形筛选
 
-将 `Resource.Polygon` 设为多边形的物理列名。支持 PostGIS 的 `geometry(Polygon,4326)`、MySQL 8 的 `POLYGON SRID 4326` 和 SQLite 扩展的 `GEOJSON_POLYGON`。SQLite 使用 `extended.Driver` 和 `extended.Dialect{}`，按标准二维 GeoJSON Polygon 保存。配置只启用筛选，读取权限按物理列检查。未配置时这六个条件都不出现在自省里。
+将 `Resource.Polygon` 设为多边形的物理列名。支持 PostGIS 的 `geometry(Polygon,4326)`、MySQL 8 的 `POLYGON SRID 4326` 和 SQLite 扩展的 `GEOJSON_POLYGON`。SQLite 使用 `extended.Driver` 和 `extended.Dialect{}`，按标准二维 GeoJSON Polygon 保存。配置只启用筛选，读取权限按物理列检查。未配置时不发布针对区域列的条件。
 
 假设 zones 有一列 boundary。要找到包含某个坐标或与该坐标接壤的区域，可以查询
 
@@ -528,7 +545,11 @@ query Overlap($shape: ZonesPolygon!) {
 ]]}}
 ```
 
-`overlapsPolygon` 要求两个区域有共同面积且互不包含。只要有公共点用 `intersectsPolygon`，要求记录完全落在输入区域内用 `coveredByPolygon`，边界可以重合。首环为外边界，后续环为孔。每环至少四个坐标，首尾相同。空环、未闭合、自相交和坐标越界均在 SQL 前拒绝。
+`overlapsPolygon` 要求两个区域有共同面积且互不包含。只要有公共点用 `intersectsPolygon`，要求记录完全落在输入区域内用 `coveredByPolygon`，边界可以重合。反向包含用 `containsPolygon`。只有边界相接、内部不相交用 `touchesPolygon`。
+
+如果配置的是 `Resource.Point` 点列，传同样的 `rings`，可用 `pointWithinPolygon` 查区域内部的点，用 `pointCoveredByPolygon` 同时包含边界，或用 `pointTouchesPolygon` 只取边界上的点。两种列可同时配置，分别授权。
+
+首环为外边界，后续环为孔。每环至少四个坐标，首尾相同。空环、未闭合、自相交和坐标越界均在 SQL 前拒绝。
 
 三库按经纬度平面判断拓扑。跨日期变更线的区域应事先拆分。PostGIS 使用空间函数，MySQL 先按经纬度顺序转为平面几何。SQLite 逐行解析和校验区域，每条连接最多缓存八个输入形状的计算准备结果。MySQL 和 SQLite 不保证空间索引加速，详见[测试记录](spec/22-compatibility.md#空间操作对照)。
 
@@ -678,6 +699,8 @@ JSONKeys: map[string]map[string]engine.JSONKey{
 布尔成员使用 `gql.Boolean`，仅接受 JSON 的 true 和 false。数字和字符串不会隐式转为布尔值。
 
 小数成员可声明为 `gql.Float`，按双精度数处理整数和小数，数字字符串仍按类型不匹配处理。可开启 `Aggregate` 并使用同一成员筛选、排序和续页。
+
+只读 JSON 列还可登记多层路径，例如 `"event.data.value": {Type: gql.Float, Aggregate: true}`。自省字段为 `eventDataValue`，权限使用完整物理路径。每段须是标识符，公开名不能与现有列或其他路径冲突。需要使用多层路径时从 `Writable` 中排除该列，自动发现下可用显式空切片关闭写入。可写对象的补丁只接受顶层键。
 
 自省公开 `material` 和 `weightGrams` 两个可空字段，支持排序和游标。过滤用 `where: {specs: {has: material, weightGrams: {gte: 100}}}`。缺键、JSON null、类型不匹配及超出 Int 范围的数字返回 null。`has: [material, weightGrams]` 要求全部键存在，`hasAny: [material, weightGrams]` 只要求存在任意一个。显式 JSON null 也算存在。单个键可用 GraphQL 的列表输入转换，变量类型应声明为自省中的枚举列表。空列表和越权键均被拒绝。仅启用聚合的整数键生成求和字段。
 
@@ -938,6 +961,8 @@ mutation Reassign {
 
 连接时可在同一输入中添加 `expected`，例如 `category: {connect: 8, expected: {name: {eq: "粮食"}}}`。条件使用目标表的 Where 输入类型，在目标授权范围内校验。匹配失败与目标不存在均报 `relation target unavailable`，整笔写入回滚。多次连接同一目标时，每项条件都要满足。`expected` 不能与 `insert` 同用，不能是空对象。
 
+不知道主键时，用 `category: {where: {name: {eq: "粮食"}}}` 按条件绑定唯一可见记录。零匹配和多匹配均回滚。条件使用目标表的 Where 类型，受筛选权限、分区和租户约束。每列按至多 200 个条件合并为一次锁定查询。此写法不能同时提供 `connect`、`expected` 或 `insert`。
+
 新增时 `connect` 和 `insert` 互斥。更新和 upsert 只允许绑定已有目标，清空可空关联传 `category: null`。写入前检查目标身份和行范围，同一列的多个目标合并核对。嵌套新增最多八层，同一批主键统一提供或统一省略。自引用父键沿用列名，如 `parentId`。批量新增时按依赖排序，拒绝批内环。现有树的任意换父防环仍需业务约束。多对多成员使用[显式成员动作](many.md)。
 
 ### 多层新增
@@ -988,7 +1013,7 @@ mutation FileEntries {
 }
 ```
 
-自省仅公开可更新的单列反向外键。每条关联提供 1 至 200 个不同的子记录主键。`expected` 可选，填写后所有目标都要满足条件。引擎在同一事务内检查新父行的可见性、子行的读取和更新权限、租户范围和原值，再批量修改外键。目标缺失、原值过期、跨租户或关联之间重复选中同一行时整次回滚。不能与 `onConflict` 一起使用。自关联要求新增记录在该关系上没有上级，不能把自己设为下级。
+自省仅公开可更新的单列反向外键。按主键移入时，每条关联提供 1 至 200 个不同的子记录主键。`expected` 可选，填写后所有目标都要满足条件。引擎在同一事务内检查新父行的可见性、子行的读取和更新权限、租户范围和原值，再批量修改外键。目标缺失、原值过期、跨租户或关联之间重复选中同一行时整次回滚。不能与 `onConflict` 一起使用。自关联要求新增记录在该关系上没有上级，不能把自己设为下级。
 
 ### 更新父记录并调整子记录归属
 
@@ -1006,6 +1031,8 @@ mutation MoveEntries($add: [ID!]!, $remove: [ID!]!) {
 ```
 
 变量为 `{"add":[13],"remove":[10]}`。返回列表中的文件夹包含更新后可见的条目。移出只清空外键，保留条目本身。两组独立接受 `expected`，各限 1 至 200 个不同主键。移入未提供 `expected` 时允许从别的父记录移入。移出始终要求原父键匹配。父记录不可用、子项重复、越权或任一条件不满足时整次回滚。
+
+需要按条件批量调整时，移入和移出均可使用 `where`。例如 `attach: {entries: {where: {folderId: {isNull: true}}, expectedCount: 2}}` 移入两条可写且尚未归档的记录。每个方向要求匹配 1 至 200 行，`expectedCount` 省略时只检查此范围。按条件选择时不能同时提供 `ids` 或 `expected`。移出仍限制在当前父记录下，两个方向不能命中同一行。
 
 更新时这两个参数配合非空 `update` 和 `id` 使用。同一关联不能同时在 `related` 中修改子项。必填外键没有移出入口。自关联移入要求父记录当前为根节点，且本次不能同时修改它自己的上级。修改已有子记录的其他列见[关联更新](transactions.md#更新已关联记录)。
 

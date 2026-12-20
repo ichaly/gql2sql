@@ -13,10 +13,6 @@ import (
 	"github.com/gql-go/graphql/language/ast"
 )
 
-func (my *tableSchema) searchOutput(name string) bool {
-	return my.model.fullText != nil && (name == "searchRank" || slices.Contains(my.headlines, name))
-}
-
 type indexedSearch struct {
 	catalog.SearchSQL
 	joinAlias string
@@ -92,7 +88,7 @@ fields:
 				my.related = true
 			}
 			if cursors != nil {
-				cursors["search:"+name] = grant
+				cursors["search:"+candidate.Action+":"+name] = grant
 			}
 			if len(grant.Match) > 0 && !reflect.DeepEqual(grant.Match, base.Match) && (len(extra) == 0 || !reflect.DeepEqual(grant.Match, extra[0].Match)) {
 				extra = append(extra, grant)

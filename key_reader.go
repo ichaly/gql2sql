@@ -29,7 +29,7 @@ func (my *Schema) KeyReaders(columns map[string]string) (map[string]*KeyReader, 
 		col = cmp.Or(col, t.Key())
 		if col != t.Key() {
 			m := t.schema.model
-			if t.Field(col) == "" || (m.types[col] != gql.String && m.types[col] != gql.ID) || m.TextInputs[col].Load != nil || m.Arrays[col].Type != nil {
+			if t.Field(col) == "" || (m.exposed[col].scalar != gql.String && m.exposed[col].scalar != gql.ID) || m.TextInputs[col].Load != nil || m.Arrays[col].Type != nil {
 				return nil, fmt.Errorf("invalid lookup column %s.%s", name, col)
 			}
 			check = append(check, name)
@@ -87,7 +87,7 @@ func (my *KeyReader) ReadKeys(p gql.ResolveParams, r Runner, ids []any) ([]map[s
 		return nil, errors.New("invalid key batch size")
 	}
 	for _, id := range ids {
-		if id == nil || !my.engine.validInput(t.model.types[my.column], id) {
+		if id == nil || !my.engine.validInput(t.model.exposed[my.column].scalar, id) {
 			return nil, errors.New("invalid key")
 		}
 	}

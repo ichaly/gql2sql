@@ -88,11 +88,27 @@ func checkCompilerPolygons(t *testing.T, db, control *sql.DB, d database, cases 
 			checkListResult(t, db, api, doc, q, nil, want)
 		}
 	}
+	for op, count := range map[string]int{"contains": 1, "covers": 1, "touches": 1, "within": 2} {
+		doc := "{locations(where:{boundary:{st_" + op + ":{polygon:[[-122.5,37.7],[-122.3,37.7],[-122.3,37.9],[-122.5,37.9],[-122.5,37.7]]}}},order_by:{id:asc}){id name}}"
+		q, err := schema.explicit(doc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql := "WITH areas(id,name,g) AS (VALUES " + strings.Join(seed, ",") + ") SELECT id,name FROM areas WHERE ST_" + op + "(g,ST_GeomFromText('" + area + "',4326)) ORDER BY id"
+		checkListResult(t, db, api, doc, q, nil, row{"locations": oracle(sql, count, "id", "name")})
+	}
 }
 
-var polygonOperator = map[string]string{
-	"st_contains": "containsPoint", "st_covers": "coversPoint", "st_touches": "touchesPoint",
-	"st_intersects": "intersectsPolygon", "st_overlaps": "overlapsPolygon", "st_coveredby": "coveredByPolygon",
+// The operand and the published column determine the direction of the predicate.
+func polygonOperator(fields []schemaField, arg *ast.ObjectField) string {
+	op := arg.Name.Value
+	if objectValues(arg.Value, "point") != nil {
+		return map[string]string{"st_contains": "containsPoint", "st_covers": "coversPoint", "st_intersects": "coversPoint", "st_touches": "touchesPoint"}[op]
+	}
+	if _, ok := findField(fields, "pointWithinPolygon"); ok {
+		return map[string]string{"st_within": "pointWithinPolygon", "st_coveredby": "pointCoveredByPolygon", "st_intersects": "pointCoveredByPolygon", "st_touches": "pointTouchesPolygon"}[op]
+	}
+	return map[string]string{"st_contains": "containsPolygon", "st_covers": "containsPolygon", "st_touches": "touchesPolygon", "st_intersects": "intersectsPolygon", "st_overlaps": "overlapsPolygon", "st_coveredby": "coveredByPolygon", "st_within": "coveredByPolygon"}[op]
 }
 
 func polygonOperand(v ast.Value) ast.Value {

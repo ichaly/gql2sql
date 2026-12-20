@@ -24,11 +24,10 @@ func TestWindowFields(t *testing.T) {
 		exec(t, db, "INSERT INTO readings VALUES(1,'A',1,8,1),(2,'A',1,8,1),(3,'B',1,99,2),(4,'A',2,12,1),(5,'A',1,4,3),(6,'A',1,NULL,4),(7,'A',1,20,0)")
 		fields := map[string]engine.Computed{}
 		for _, fn := range []string{"rowNumber", "rank", "denseRank", "previous", "next", "first", "last", "sum", "count", "max", "min", "avg"} {
-			w := &engine.Window{Function: fn, PartitionBy: []string{"sensor"}, OrderBy: "stamp"}
+			w := &engine.Window{Function: fn, PartitionBy: []string{"sensor"}, OrderBy: []engine.WindowOrder{{Column: "stamp"}}}
 			switch fn {
 			case "rank", "denseRank":
-				w.OrderBy = "reading"
-				w.Descending = true
+				w.OrderBy = []engine.WindowOrder{{Column: "reading", Descending: true}}
 			case "avg", "max", "min", "count":
 				w.Frame = &engine.WindowFrame{Start: new(-1), End: new(0)}
 			}
@@ -43,8 +42,12 @@ func TestWindowFields(t *testing.T) {
 			"around": {Function: "sum", Frame: &engine.WindowFrame{Start: new(-1), End: new(1)}},
 		} {
 			w.PartitionBy = []string{"sensor"}
-			w.OrderBy = "stamp"
+			w.OrderBy = []engine.WindowOrder{{Column: "stamp"}}
 			fields[name] = engine.Computed{Column: "reading", Description: name, Window: w}
+		}
+		order := []engine.WindowOrder{{Column: "stamp"}, {Column: "sensor", Descending: true}, {Column: "reading", Descending: true}}
+		for _, fn := range []string{"rank", "rowNumber", "sum", "previous"} {
+			fields[fn+"Ordered"] = engine.Computed{Column: "reading", Description: fn, Window: &engine.Window{Function: fn, OrderBy: order}}
 		}
 		type denied struct{}
 		cfg := engine.Config{Resources: []engine.Resource{{Table: "readings", Tenant: "tenant", Fields: []string{"id", "sensor", "reading", "stamp"}, Sums: []string{"reading"}, Computed: fields}}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
@@ -103,14 +106,40 @@ func TestWindowFields(t *testing.T) {
 		if count.queries.Load() != 1 {
 			t.Fatal(count.queries.Load())
 		}
+		t.Run("multi-column", func(t *testing.T) {
+			exec(t, db, "INSERT INTO readings VALUES(8,'A',1,NULL,1),(9,'A',1,11,1)")
+			saved := order[1]
+			order[1].Column = "tenant"
+			defer func() { order[1] = saved }()
+			const cols = "id rankOrdered rowNumberOrdered sumOrdered previousOrdered"
+			const doc = "{readings(orderBy:{id:asc}){" + cols + "}}"
+			checkSpecClient(t, api, map[string][]string{"multi": {"", "", doc, "{}"}}, "multi")
+			before := count.queries.Load()
+			rows := success(t, api.ExecuteOn(ctx, count, doc, "", nil))["readings"].([]any)
+			if len(rows) != 8 || count.queries.Load() != before+1 {
+				t.Fatal(rows)
+			}
+			checkWindowSQL(t, db, rows, cols, `SELECT id,RANK() OVER peersw,ROW_NUMBER() OVER seqw,SUM(reading) OVER seqw,LAG(reading) OVER seqw
+ FROM readings WHERE tenant='A'
+ WINDOW peersw AS (ORDER BY stamp,sensor IS NULL,sensor DESC,reading IS NULL,reading DESC),
+ seqw AS (ORDER BY stamp,sensor IS NULL,sensor DESC,reading IS NULL,reading DESC,id)
+ ORDER BY id`)
+			if r := api.ExecuteOn(context.WithValue(ctx, denied{}, "sensor"), count, "{readings{rankOrdered}}", "", nil); len(r.Errors) == 0 || count.queries.Load() != before+1 {
+				t.Fatal("unapproved secondary key", r)
+			}
+		})
 		for _, w := range []engine.Window{
+			{Function: "rank", OrderBy: []engine.WindowOrder{{Column: "stamp"}, {Column: "stamp", Descending: true}}},
+			{Function: "rank", OrderBy: []engine.WindowOrder{{Column: "stamp"}, {Column: "tenant"}}},
+			{Function: "rank", OrderBy: []engine.WindowOrder{{Column: "stamp"}, {}}},
+			{Function: "sum", OrderBy: []engine.WindowOrder{{Column: "stamp"}, {Column: "id"}}, Frame: &engine.WindowFrame{Range: true, Start: new(-1)}},
 			{Function: "other"},
 			{Function: "sum", Frame: &engine.WindowFrame{Start: new(-2147483648)}},
 			{Function: "sum", Frame: &engine.WindowFrame{Start: new(2), End: new(1)}},
 			{Function: "sum", Frame: &engine.WindowFrame{Range: true, Start: new(-1)}},
-			{Function: "first", OrderBy: "stamp", Frame: &engine.WindowFrame{Range: true}},
+			{Function: "first", OrderBy: []engine.WindowOrder{{Column: "stamp"}}, Frame: &engine.WindowFrame{Range: true}},
 			{Function: "rank", Frame: &engine.WindowFrame{}},
-			{Function: "previous", OrderBy: "tenant"},
+			{Function: "previous", OrderBy: []engine.WindowOrder{{Column: "tenant"}}},
 			{Function: "sum", PartitionBy: []string{"missing"}},
 		} {
 			fields["invalid"] = engine.Computed{Column: "reading", Description: "invalid", Window: &w}
@@ -149,7 +178,7 @@ func TestWindowFrameBounds(t *testing.T) {
 		} {
 			name := "frame" + strconv.Itoa(i)
 			frame := &engine.WindowFrame{Start: tc.start, End: tc.end, Range: strings.HasPrefix(tc.clause, "RANGE")}
-			fields[name] = engine.Computed{Column: "reading", Description: tc.clause, Window: &engine.Window{Function: "sum", OrderBy: "stamp", Frame: frame}}
+			fields[name] = engine.Computed{Column: "reading", Description: tc.clause, Window: &engine.Window{Function: "sum", OrderBy: []engine.WindowOrder{{Column: "stamp"}}, Frame: frame}}
 			order := "stamp"
 			if !frame.Range {
 				order += ",id"
@@ -211,14 +240,14 @@ func TestWindowFieldsGrouped(t *testing.T) {
  (8,'B',1,1,1,999),(9,'A',1,1,1,500)`)
 		keys := []string{"region", "channel"}
 		fields := map[string]engine.Computed{
-			"unitsRank":     {Column: "sumUnits", Description: "分区排名", Window: &engine.Window{Function: "rank", PartitionBy: keys, Descending: true}},
-			"channelTotal":  {Column: "sumUnits", Description: "渠道累计", Window: &engine.Window{Function: "sum", PartitionBy: []string{"region"}, OrderBy: "channel"}},
-			"channelBand":   {Column: "sumUnits", Description: "本渠道及上一排序值", Window: &engine.Window{Function: "sum", PartitionBy: []string{"region"}, OrderBy: "channel", Descending: true, Frame: &engine.WindowFrame{Range: true, Start: new(-1), End: new(0)}}},
-			"futureUnits":   {Column: "sumUnits", Description: "后续合计", Window: &engine.Window{Function: "sum", PartitionBy: keys, OrderBy: "period", Frame: &engine.WindowFrame{Start: new(1)}}},
-			"runningUnits":  {Column: "sumUnits", Description: "分区累计", Window: &engine.Window{Function: "sum", PartitionBy: keys, OrderBy: "period"}},
-			"position":      {Column: "sumUnits", Description: "全局序号", Window: &engine.Window{Function: "rowNumber", Descending: true}},
-			"previousCount": {Column: "countRows", Description: "上一期数量", Window: &engine.Window{Function: "previous", PartitionBy: keys, OrderBy: "period"}},
-			"itemNumber":    {Column: "units", Description: "分区明细序号", Window: &engine.Window{Function: "rowNumber", PartitionBy: keys, OrderBy: "period"}},
+			"unitsRank":     {Column: "sumUnits", Description: "分区排名", Window: &engine.Window{Function: "rank", PartitionBy: keys, OrderBy: []engine.WindowOrder{{Column: "sumUnits", Descending: true}}}},
+			"channelTotal":  {Column: "sumUnits", Description: "渠道累计", Window: &engine.Window{Function: "sum", PartitionBy: []string{"region"}, OrderBy: []engine.WindowOrder{{Column: "channel"}}}},
+			"channelBand":   {Column: "sumUnits", Description: "本渠道及上一排序值", Window: &engine.Window{Function: "sum", PartitionBy: []string{"region"}, OrderBy: []engine.WindowOrder{{Column: "channel", Descending: true}}, Frame: &engine.WindowFrame{Range: true, Start: new(-1), End: new(0)}}},
+			"futureUnits":   {Column: "sumUnits", Description: "后续合计", Window: &engine.Window{Function: "sum", PartitionBy: keys, OrderBy: []engine.WindowOrder{{Column: "period"}}, Frame: &engine.WindowFrame{Start: new(1)}}},
+			"runningUnits":  {Column: "sumUnits", Description: "分区累计", Window: &engine.Window{Function: "sum", PartitionBy: keys, OrderBy: []engine.WindowOrder{{Column: "period"}}}},
+			"position":      {Column: "sumUnits", Description: "全局序号", Window: &engine.Window{Function: "rowNumber", OrderBy: []engine.WindowOrder{{Column: "sumUnits", Descending: true}}}},
+			"previousCount": {Column: "countRows", Description: "上一期数量", Window: &engine.Window{Function: "previous", PartitionBy: keys, OrderBy: []engine.WindowOrder{{Column: "period"}}}},
+			"itemNumber":    {Column: "units", Description: "分区明细序号", Window: &engine.Window{Function: "rowNumber", PartitionBy: keys, OrderBy: []engine.WindowOrder{{Column: "period"}}}},
 		}
 		type denied struct{}
 		cfg := engine.Config{Refresh: 20 * time.Millisecond, Resources: []engine.Resource{{Table: "shipments", Tenant: "tenant", Fields: []string{"id", "region", "channel", "period", "units"}, Groups: []string{"region", "channel", "period"}, Sums: []string{"units"}, Computed: fields}}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
@@ -341,7 +370,7 @@ func BenchmarkWindowPage(b *testing.B) {
 		}
 		exec(b, db, "INSERT INTO bench_readings VALUES "+strings.Join(rows, ","))
 		exec(b, db, "CREATE INDEX bench_reading_time ON bench_readings(tenant,site,sensor,period,id)")
-		w := &engine.Window{Function: "sum", PartitionBy: []string{"site", "sensor"}, OrderBy: "period"}
+		w := &engine.Window{Function: "sum", PartitionBy: []string{"site", "sensor"}, OrderBy: []engine.WindowOrder{{Column: "period"}}}
 		r := engine.Resource{Table: "bench_readings", Tenant: "tenant", Fields: []string{"id", "site", "sensor", "period", "units"},
 			Groups: []string{"site", "sensor", "period"}, Sums: []string{"units"}, Computed: map[string]engine.Computed{
 				"running":    {Column: "units", Window: w, Description: "累计"},
@@ -397,11 +426,11 @@ func TestWindowPages(t *testing.T) {
  (6,'A',4,NULL,'2026-03-01'),(7,'A',5,12,'2026-03-02'),(8,'A',1,800,'2026-04-01')`)
 		fields := map[string]engine.Computed{}
 		for _, fn := range []string{"previous", "next", "sum", "rowNumber"} {
-			fields[fn+"Value"] = engine.Computed{Column: "units", Description: fn, Window: &engine.Window{Function: fn, OrderBy: "id"}}
+			fields[fn+"Value"] = engine.Computed{Column: "units", Description: fn, Window: &engine.Window{Function: fn, OrderBy: []engine.WindowOrder{{Column: "id"}}}}
 		}
-		fields["stationUnitOrder"] = engine.Computed{Column: "units", Description: "站点明细顺序", Window: &engine.Window{Function: "rowNumber", PartitionBy: []string{"station_id", "units"}, OrderBy: "id"}}
-		fields["unitOrder"] = engine.Computed{Column: "units", Description: "明细顺序", Window: &engine.Window{Function: "rowNumber", PartitionBy: []string{"units"}, OrderBy: "id"}}
-		fields["position"] = engine.Computed{Column: "sumUnits", Description: "排名", Window: &engine.Window{Function: "rank", Descending: true}}
+		fields["stationUnitOrder"] = engine.Computed{Column: "units", Description: "站点明细顺序", Window: &engine.Window{Function: "rowNumber", PartitionBy: []string{"station_id", "units"}, OrderBy: []engine.WindowOrder{{Column: "id"}}}}
+		fields["unitOrder"] = engine.Computed{Column: "units", Description: "明细顺序", Window: &engine.Window{Function: "rowNumber", PartitionBy: []string{"units"}, OrderBy: []engine.WindowOrder{{Column: "id"}}}}
+		fields["position"] = engine.Computed{Column: "sumUnits", Description: "排名", Window: &engine.Window{Function: "rank", OrderBy: []engine.WindowOrder{{Column: "sumUnits", Descending: true}}}}
 		type deny struct{}
 		cfg := engine.Config{Refresh: 20 * time.Millisecond, Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "readings", Computed: fields}}}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if ctx.Value(deny{}) != nil && slices.Contains(a.Measures, "units") {

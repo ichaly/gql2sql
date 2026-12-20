@@ -45,8 +45,15 @@ func TestSQLitePoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	const shape = "{rings:[[{longitude:0,latitude:-1},{longitude:2,latitude:-1},{longitude:2,latitude:1},{longitude:0,latitude:1},{longitude:0,latitude:-1}]]}"
+	const query = "{products(where:{pointWithinPolygon:" + shape + "}){id}}"
+	checkSpecClient(t, e, map[string][]string{"pointPolygon": {"", "", query, "{}"}}, "pointPolygon")
 	// The WGS84 equatorial distance for one degree is pi * 6378137 / 180.
 	for where, want := range map[string]string{
+		"pointWithinPolygon:" + shape:                     "[map[id:1]]",
+		"not:{pointWithinPolygon:" + shape + "}":          "[map[id:2]]",
+		"pointTouchesPolygon:" + shape:                    "[map[id:2]]",
+		"pointCoveredByPolygon:" + shape:                  "[map[id:1] map[id:2]]",
 		"inside:{west:0,south:-1,east:2,north:1}":         "[map[id:1]]",
 		"not:{inside:{west:0,south:-1,east:2,north:1}}":   "[map[id:2]]",
 		"near:{longitude:1,latitude:0,meters:0}":          "[map[id:1]]",
@@ -62,6 +69,9 @@ func TestSQLitePoint(t *testing.T) {
 	for q, user := range map[string]context.Context{
 		"{products(where:{inside:{west:0,south:-1,east:2,north:1}}){id}}": context.WithValue(ctx, deny{}, true),
 		"{products(where:{near:{longitude:1,latitude:0,meters:0}}){id}}":  context.WithValue(ctx, deny{}, true),
+		query: context.WithValue(ctx, deny{}, true),
+		"{products(where:{pointCoveredByPolygon:{rings:[]}}){id}}": ctx,
+		"{products(where:{containsPolygon:" + shape + "}){id}}":    ctx,
 		"{products{pos}}": ctx,
 		"{products(where:{near:{longitude:0,latitude:0,meters:-1}}){id}}": ctx,
 	} {

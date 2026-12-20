@@ -49,7 +49,7 @@ func (my *Table) ManualOrder(ctx context.Context) (field string, movable bool) {
 		_, err := my.engine.writeOrder(ctx, m)
 		movable = err == nil
 	}
-	return my.schema.names[m.SortField], movable
+	return my.schema.name(m.SortField), movable
 }
 
 func (my *Engine) readOrder(ctx context.Context, m *model) (Grant, error) {
@@ -83,7 +83,7 @@ func (my *tableSchema) moveTo(e *Engine, p gql.ResolveParams, r Runner) ([]map[s
 	s.restrict(write.Match)
 	q := e.dialect.Quote
 	key := q(m.key)
-	query := my.lockQuery(&s, key+","+q(m.SortField), 0)
+	query := m.lockQuery(&s, key+","+q(m.SortField), 0)
 	buffer := rankBuffers.Get().(*rankBuffer)
 	defer buffer.release()
 	var item rankedRow

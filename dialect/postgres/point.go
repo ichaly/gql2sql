@@ -15,7 +15,7 @@ func (my Dialect) PointFilters(ctx context.Context, db *sql.DB, table, column st
 	if err != nil {
 		return nil, err
 	}
-	return &catalog.PointFilters{Inside: func(col string, bounds []string) string {
+	return &catalog.PointFilters{Polygon: polygonPredicate(prefix), Inside: func(col string, bounds []string) string {
 		return prefix + "ST_Contains(" + prefix + "ST_MakeEnvelope(" + strings.Join(bounds, ",") + ",4326)," + col + ")"
 	}, Near: func(col string, args []string) string {
 		geography := "::" + prefix + "geography"
@@ -45,7 +45,11 @@ func (my Dialect) PolygonFilter(ctx context.Context, db *sql.DB, table, column s
 	if err != nil {
 		return nil, err
 	}
+	return polygonPredicate(prefix), nil
+}
+
+func polygonPredicate(prefix string) catalog.PolygonPredicate {
 	return func(op, col, param string) string {
 		return prefix + "ST_" + op + "(" + col + "," + prefix + "ST_GeomFromText(" + param + ",4326))"
-	}, nil
+	}
 }

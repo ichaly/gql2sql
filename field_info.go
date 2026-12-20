@@ -11,10 +11,13 @@ import (
 )
 
 // FieldInfo describes an exposed leaf in the compiled schema, before policy checks.
+// Output is the GraphQL result type including nullability. Type identifies
+// the logical field. Nullable describes storage, even for conditional reads.
 type FieldInfo struct {
-	Column, Name, Type, StorageType, Binding, JSONColumn, MergeField, SearchHeadline string
-	Operators, Metrics                                                               []string
-	Required, Nullable, Writable, Creatable, Sortable, Groupable, Zoned, Computed    bool
+	Column, Name, Type, Output, StorageType                                       string
+	Binding, JSONColumn, MergeField, SearchHeadline                               string
+	Operators, Metrics                                                            []string
+	Required, Nullable, Writable, Creatable, Sortable, Groupable, Zoned, Computed bool
 }
 
 type LinkInfo struct {
@@ -82,7 +85,7 @@ func (my *Table) CanFilter(ctx context.Context, name string) bool {
 		return err == nil
 	}
 	if col := t.physical[name]; col != "" {
-		return len(t.comparisons[col]) > 0 && allowed(t.model, []string{col})
+		return len(t.model.exposed[col].ops) > 0 && allowed(t.model, []string{col})
 	}
 	field, branch, poly := strings.Cut(name, ".")
 	rel := t.relations[field]
@@ -135,7 +138,7 @@ func (my *Table) Readable(ctx context.Context, column string) bool {
 			return false
 		}
 		reads = slices.Clone(calc.reads)
-	} else if t.names[column] == "" {
+	} else if t.name(column) == "" {
 		return false
 	}
 	a := Access{Action: "list", Fields: reads, Reads: reads}
@@ -159,7 +162,7 @@ func (my *Table) GroupRanks(ctx context.Context) iter.Seq2[string, string] {
 		for _, name := range sortedKeys(my.schema.computed) {
 			calc := my.schema.computed[name]
 			w := calc.Window
-			if !calc.grouped || w.Function != "rank" || !w.Descending || w.OrderBy != calc.Column || len(w.PartitionBy) != 0 {
+			if !calc.grouped || w.Function != "rank" || len(w.OrderBy) != 1 || !w.OrderBy[0].Descending || w.OrderBy[0].Column != calc.Column || len(w.PartitionBy) != 0 {
 				continue
 			}
 			a := Access{Action: "stats", Reads: []string{name}}
@@ -190,17 +193,7 @@ func (my *Table) Fields() []FieldInfo {
 			metrics[measure.column] = append(metrics[measure.column], name)
 		}
 	}
-	fields := slices.Clip(m.Fields)
-	if len(m.jsonPaths) > 0 {
-		fields = make([]string, 0, len(t.names))
-		for _, column := range m.Fields {
-			if paths := m.jsonPaths[column]; len(paths) > 0 {
-				fields = append(fields, paths...)
-			} else {
-				fields = append(fields, column)
-			}
-		}
-	}
+	fields := slices.Clip(t.leaves)
 	for _, name := range sortedKeys(t.computed) {
 		if calc := t.computed[name]; len(calc.Args) == 0 && !calc.grouped {
 			fields = append(fields, name)
@@ -208,44 +201,51 @@ func (my *Table) Fields() []FieldInfo {
 	}
 	out := make([]FieldInfo, 0, len(fields))
 	for _, f := range fields {
-		if m.listColumn(f) {
+		field := m.exposed[f]
+		if field.list {
 			continue
 		}
 		c := m.columns[f]
 		source, _, member := strings.Cut(f, ".")
-		writable := slices.Contains(m.Writable, source)
+		parent := m.exposed[source]
 		binding, merge := t.bindings[f], t.objects[source].merge
 		if my.ReadOnly() {
 			binding, merge = "", ""
 		}
-		name := t.names[source]
 		var sourceName string
 		if member {
-			sourceName = name
+			sourceName = parent.name
 		}
-		input, add := insert[cmp.Or(binding, name)]
+		input, add := insert[cmp.Or(binding, parent.name)]
 		mandatory := false
 		if add && !member {
 			_, mandatory = input.Type.(*gql.NonNull)
 		}
-		ops := mapSlice(t.comparisons[f], func(op comparison) string { return op.name })
-		public, typ := t.names[f], m.types[f]
-		if calc, ok := t.computed[f]; ok {
-			public, typ = f, calc.Type
+		ops := mapSlice(field.ops, func(op comparison) string { return op.name })
+		calc := t.computed[f]
+		if calc != nil {
+			field.name, field.scalar = f, calc.Type
 		}
-		fieldType := typ.Name()
-		if a := m.Arrays[f]; a.Type != nil {
-			fieldType = "[" + a.Type.Name() + "!]"
+		typ := field.scalar.Name()
+		output := typ
+		if calc == nil {
+			output = t.output[field.name].Type.String()
+			if m.Arrays[f].Type != nil {
+				typ = strings.TrimSuffix(output, "!")
+			}
 		}
-
 		var headline string
 		if len(t.headlines) > 0 {
 			if i := slices.Index(m.Search.Columns, f); i >= 0 {
 				headline = t.headlines[i]
 			}
 		}
-		out = append(out, FieldInfo{Column: f, Name: public, SearchHeadline: headline, Type: fieldType, StorageType: c.Type, Binding: binding, JSONColumn: sourceName, MergeField: merge,
-			Required: mandatory, Nullable: !(c.Required || c.Primary), Writable: writable && actions["update"] != nil, Creatable: add, Operators: ops, Sortable: t.relatedOrder != nil && t.relatedOrder.Fields()[public] != nil, Zoned: t.args["timeZone"] != nil && clockColumn(c.Type), Groupable: m.allows("stats") && slices.Contains(m.Groups, f), Metrics: metrics[f], Computed: t.computed[f] != nil})
+		out = append(out, FieldInfo{
+			Column: f, Name: field.name, Type: typ, Output: output, StorageType: c.Type, SearchHeadline: headline,
+			Binding: binding, JSONColumn: sourceName, MergeField: merge, Required: mandatory, Nullable: !(c.Required || c.Primary),
+			Writable: parent.writable && actions["update"] != nil, Creatable: add, Operators: ops, Sortable: field.sortable,
+			Zoned: t.args["timeZone"] != nil && clockColumn(c.Type), Groupable: m.allows("stats") && field.groupable, Metrics: metrics[f], Computed: calc != nil,
+		})
 	}
 	return out
 }

@@ -35,7 +35,7 @@ func (my *statement) restrictGrants(grants ...Grant) {
 func (my *Table) itemVisibility(ctx context.Context, extra ...string) (Grant, Grant, bool) {
 	t, e := my.schema, my.engine
 	m := t.model
-	if m.key == "" || m.types[m.key] == nil || !m.allows("list") {
+	if !m.hasSingleID() || !m.allows("list") {
 		return Grant{}, Grant{}, false
 	}
 	keys := []string{m.key}
@@ -86,7 +86,7 @@ func (my *Table) VisibleKeys(ctx context.Context, r Runner, ids []any, viewers [
 		return nil, errors.New("too many visibility targets")
 	}
 	for _, col := range columns {
-		if my.schema.names[col] == "" || my.schema.model.types[col] == nil {
+		if my.schema.name(col) == "" || my.schema.model.exposed[col].scalar == nil {
 			return nil, errors.New("invalid visibility column")
 		}
 	}
@@ -162,16 +162,19 @@ func (my *Table) ItemAccess(ctx context.Context, r Runner, id any, selection Ite
 	}
 	var updates []field
 	if selection.Update && my.Supports("update") {
-		for _, f := range my.Fields() {
-			if !f.Writable || !my.Readable(ctx, f.Column) {
+		// Use the same leaves as Fields without building descriptions or metrics.
+		for _, col := range t.leaves {
+			source, _, member := strings.Cut(col, ".")
+			parent := m.exposed[source]
+			if parent.list || !parent.writable || !my.Readable(ctx, col) {
 				continue
 			}
-			inputs := []string{f.Column}
-			if source, _, member := strings.Cut(f.Column, "."); member {
-				inputs = []string{source, f.Column}
+			inputs := []string{source}
+			if member {
+				inputs = append(inputs, col)
 			}
 			if i := check("update", inputs...); i != 0 {
-				updates = append(updates, field{f.Name, i})
+				updates = append(updates, field{t.name(col), i})
 			}
 		}
 	}
@@ -215,7 +218,7 @@ func (my *Table) ItemAccess(ctx context.Context, r Runner, id any, selection Ite
 		state := scope(Grant{Match: map[string]any{column: guard.from}})
 		steps = append(steps, step{name, [4]int{list, get, scope(g), state}})
 	}
-	s.match(m.key, "=", id)
+	s.match(m.key, id)
 	s.restrictGrants(visible, lookup)
 	query := "SELECT " + strings.Join(projections, ",") + " FROM " + catalog.TableSQL(e.dialect, m.Table) + s.where()
 	flags, dest := scanDestinations[bool](len(projections))

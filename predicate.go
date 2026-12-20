@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -30,7 +29,10 @@ var inequalityOps = []comparison{
 	{"lt", "<", "小于给定值。"},
 	{"lte", "<=", "小于或等于给定值。"},
 }
-var orderedOps = slices.Concat(equalityOps, inequalityOps)
+var comparableOps = slices.Concat(equalityOps, []comparison{
+	{"distinct", "IS DISTINCT FROM", "将空值也视为一个值，仅两边不同时匹配。"},
+})
+var orderedOps = slices.Concat(comparableOps, inequalityOps)
 var listOps = []comparison{
 	{"in", "IN", "匹配集合中的任意值。空集合不匹配任何行。"},
 	{"notIn", "NOT IN", "排除集合中的值。空集合不排除任何行。"},
@@ -39,24 +41,44 @@ var nullOps = []comparison{
 	{"isNull", "IS NULL", "true 匹配空值，false 匹配非空值。"},
 }
 var externalOps = slices.Concat(equalityOps, nullOps)
-var booleanOps = slices.Concat(equalityOps, listOps, nullOps)
+var booleanOps = slices.Concat(comparableOps, listOps, nullOps)
 var scalarOps = slices.Concat(orderedOps, listOps, nullOps)
-var patternOps = []comparison{
+var literalOps = []comparison{
 	{"contains", "LIKE", "匹配文字子串，百分号和下划线也按字面值处理。"},
 	{"startsWith", "LIKE", "匹配字面前缀，百分号和下划线没有通配含义。"},
 	{"endsWith", "LIKE", "匹配字面后缀，百分号和下划线没有通配含义。"},
 	{"iContains", "LIKE", "两端转小写后匹配字面子串。"},
 	{"iStartsWith", "LIKE", "两端转小写后匹配字面前缀。"},
 	{"iEndsWith", "LIKE", "两端转小写后匹配字面后缀。"},
+}
+var wildcards = []comparison{
 	{"iLike", "LIKE", "转为小写后按 LIKE 模式匹配，大小写转换遵循数据库规则。"},
 	{"like", "LIKE", "使用 SQL LIKE 模式匹配，% 表示任意长度，_ 表示一个字符。"},
 }
-var textOps = slices.Concat(scalarOps, patternOps)
-
-var regexOps = slices.Concat(textOps, []comparison{
+var patternOps = slices.Concat(literalOps, wildcards)
+var regex = []comparison{
 	{"regex", "REGEXP", "使用数据库正则表达式匹配，区分大小写。"},
 	{"iRegex", "REGEXP", "使用数据库正则表达式匹配，忽略大小写。"},
-})
+}
+var similar = []comparison{
+	{"similar", "SIMILAR TO", "按 SQL 正则表达式匹配整个字符串。"},
+}
+
+type textComparison struct {
+	name            string
+	values, columns []comparison
+}
+
+func textOperators(name string, extra ...[]comparison) textComparison {
+	patterns := slices.Concat(wildcards, slices.Concat(extra...))
+	return textComparison{name, slices.Concat(scalarOps, literalOps, patterns), slices.Concat(orderedOps, patterns)}
+}
+
+var (
+	plainText   = textOperators("TextComparison")
+	regexText   = textOperators("RegexTextComparison", regex)
+	similarText = textOperators("SimilarTextComparison", regex, similar)
+)
 var arrayOps = slices.Concat(nullOps, []comparison{
 	{"overlaps", "OVERLAPS", "匹配至少一个相同元素，空列表无匹配。"},
 	{"containsAll", "CONTAINS", "列包含输入的全部元素，忽略顺序和重复。"},
@@ -71,7 +93,7 @@ func comparisonInput(name string, t *gql.Scalar, ops []comparison, fields gql.In
 		var input gql.Input = t
 		switch op.sql {
 		case "IN", "NOT IN", "OVERLAPS", "CONTAINS":
-			input = gql.NewList(required(t))
+			input = listOf(t)
 		case "IS NULL":
 			input = gql.Boolean
 		}
@@ -79,8 +101,9 @@ func comparisonInput(name string, t *gql.Scalar, ops []comparison, fields gql.In
 	}
 	var result *gql.InputObject
 	result = gql.NewInputObject(gql.InputObjectConfig{Name: name, Description: "同一列上的比较条件通过 AND 组合。", Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
-		fields["and"] = &gql.InputObjectFieldConfig{Type: gql.NewList(required(result)), Description: "满足列表中的全部比较条件。"}
-		fields["or"] = &gql.InputObjectFieldConfig{Type: gql.NewList(required(result)), Description: "至少满足列表中的一个比较条件。"}
+		children := listOf(result)
+		fields["and"] = &gql.InputObjectFieldConfig{Type: children, Description: "满足列表中的全部比较条件。"}
+		fields["or"] = &gql.InputObjectFieldConfig{Type: children, Description: "至少满足列表中的一个比较条件。"}
 		fields["not"] = &gql.InputObjectFieldConfig{Type: result, Description: "对该列的比较条件取反。"}
 		return fields
 	})})
@@ -131,9 +154,13 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 				return my.predicate(ctx, t, alias, child, used, depth+1, grants)
 			})
 		}
-		if t.model.polygon != nil && polygonInputs[field].op != "" {
-			used[t.model.Polygon] = true
-			return my.polygonFilter(t, alias, polygonInputs[field], value)
+		if spec, col, render := t.model.topology(field); render != nil {
+			wkt, err := spec.geometry(value)
+			if err != nil {
+				return "", err
+			}
+			used[col] = true
+			return render(spec.op, t.value(my.dialect, alias, col), my.bind(wkt)), nil
 		}
 		if t.model.points != nil && pointInputs[field].fields != nil {
 			used[t.model.Point] = true
@@ -197,29 +224,7 @@ func (my *tableCompiler) predicate(ctx context.Context, t *tableSchema, alias st
 			}
 			return "EXISTS (" + query + ")", nil
 		}
-		field = t.column(field)
-		ops, ok := t.comparisons[field]
-		filters, typed := value.(map[string]any)
-		if ok && value == nil {
-			filters, typed = map[string]any{"isNull": true}, true
-		}
-		if !ok || !typed || len(filters) == 0 {
-			return "", fmt.Errorf("invalid filter on %s", field)
-		}
-		if key := t.model.TextInputs[field].Key; key != nil {
-			filters = maps.Clone(filters)
-			for op, v := range filters {
-				if s, ok := v.(string); ok {
-					filters[op] = key(s)
-				}
-			}
-		}
-		used[field] = true
-		column := t.value(my.dialect, alias, field)
-		if t.model.Arrays[field].Type != nil {
-			column = alias + "." + my.dialect.Quote(field)
-		}
-		return my.columnPredicate(column, ops, filters, depth, my.memberPredicate(t, alias, field, used))
+		return my.columnPredicate(t, alias, t.column(field), value, used, depth)
 	})
 }
 
@@ -245,7 +250,7 @@ func (my *tableCompiler) keySet(t *tableSchema, alias string, value any, used ma
 		return ""
 	}
 	first, _ := rows[0].(map[string]any)
-	key := t.names[t.model.key]
+	key := t.name(t.model.key)
 	if first[key] == nil {
 		return ""
 	}
@@ -275,7 +280,7 @@ func (my *tableCompiler) keySet(t *tableSchema, alias string, value any, used ma
 			}
 			continue
 		}
-		if col == "" || t.model.TextInputs[col].Key != nil || t.model.Arrays[col].Type != nil || !slices.ContainsFunc(t.comparisons[col], func(op comparison) bool { return op.name == "eq" && op.sql == "=" }) {
+		if col == "" || t.model.TextInputs[col].Key != nil || t.model.Arrays[col].Type != nil || !slices.ContainsFunc(t.model.exposed[col].ops, func(op comparison) bool { return op.name == "eq" && op.sql == "=" }) {
 			return ""
 		}
 		columns = append(columns, t.value(my.dialect, alias, col))
@@ -411,41 +416,71 @@ func (my *statement) textMatch(column, op, value string) string {
 		}
 	}
 	arg := my.bind(value)
-	if strings.HasPrefix(op, "i") {
-		return "LOWER(" + column + ") LIKE LOWER(" + arg + ")" + escape
-	}
-	return column + " LIKE " + arg + escape
+	return like(column, arg, strings.HasPrefix(op, "i")) + escape
 }
 
-func (my *tableCompiler) columnPredicate(column string, ops []comparison, filters map[string]any, depth int, member func(string, any, int) (string, error)) (string, error) {
-	if depth > 24 || len(filters) == 0 {
+func like(left, right string, fold bool) string {
+	if fold {
+		return "LOWER(" + left + ") LIKE LOWER(" + right + ")"
+	}
+	return left + " LIKE " + right
+}
+
+// The right operand can be a bound value, a local column or an authorized subquery.
+func (my *statement) compare(left string, op comparison, right string) string {
+	switch op.name {
+	case "distinct":
+		return my.dialect.Distinct(left, right)
+	case "regex", "iRegex":
+		return my.dialect.(catalog.Regexp).Regexp(left, right, op.name == "iRegex")
+	case "similar":
+		return my.dialect.(catalog.Similar).Similar(left, right)
+	case "iLike":
+		return like(left, right, true)
+	}
+	return left + " " + op.sql + " " + right
+}
+
+func (my *tableCompiler) columnPredicate(t *tableSchema, alias, field string, input any, used map[string]bool, depth int) (string, error) {
+	if depth > 24 {
 		return "", errors.New("empty or excessively nested column filter")
+	}
+	ops := t.model.exposed[field].ops
+	filters, _ := input.(map[string]any)
+	if ops == nil || input != nil && len(filters) == 0 {
+		return "", fmt.Errorf("invalid filter on %s", field)
+	}
+	used[field] = true
+	column := t.value(my.dialect, alias, field)
+	if t.model.Arrays[field].Type != nil {
+		column = alias + "." + my.dialect.Quote(field)
+	}
+	if input == nil {
+		return "(" + nullTest(column, true) + ")", nil
 	}
 	return conjunction(filters, func(key string, value any) (string, error) {
 		switch key {
 		case "and", "or", "not":
 			return booleanPredicate(key, value, func(child map[string]any) (string, error) {
-				return my.columnPredicate(column, ops, child, depth+1, member)
+				return my.columnPredicate(t, alias, field, child, used, depth+1)
 			})
 		}
 		i := slices.IndexFunc(ops, func(op comparison) bool { return op.name == key })
-		if i < 0 && member != nil {
-			return member(key, value, depth+1)
+		if i < 0 && t.objects[field].keys != nil {
+			return my.memberPredicate(t, alias, field, key, value, used, depth+1)
 		}
 		if i < 0 || value == nil {
-			if i >= 0 && (ops[i].sql == "=" || ops[i].sql == "<>") {
+			if i >= 0 && (ops[i].sql == "=" || ops[i].sql == "<>" || key == "distinct") {
 				return nullTest(column, ops[i].sql == "="), nil
 			}
 			return "", fmt.Errorf("invalid comparison %s.%s", column, key)
 		}
 		op := ops[i].sql
 		switch key {
-		case "regex", "iRegex":
-			return my.dialect.(catalog.Regexp).Regexp(column, my.bind(value), key == "iRegex"), nil
 		case "containsAll", "containedIn":
-			return my.dialect.(catalog.Arrays).ArrayContains(column, my.bindArray(value), key == "containedIn"), nil
+			return my.dialect.(catalog.Arrays).ArrayContains(column, my.bind(my.arrayArg(value)), key == "containedIn"), nil
 		case "overlaps":
-			return my.dialect.(catalog.Arrays).ArrayOverlap(column, my.bindArray(value)), nil
+			return my.dialect.(catalog.Arrays).ArrayOverlap(column, my.bind(my.arrayArg(value))), nil
 		case "isNull":
 			return nullTest(column, value == true), nil
 		case "in", "notIn":
@@ -463,7 +498,10 @@ func (my *tableCompiler) columnPredicate(column string, ops []comparison, filter
 		if op == "LIKE" {
 			return my.textMatch(column, key, value.(string)), nil
 		}
-		return column + " " + op + " " + my.bind(value), nil
+		if encode := t.model.TextInputs[field].Key; encode != nil {
+			value = encode(value.(string))
+		}
+		return my.compare(column, ops[i], my.bind(value)), nil
 	})
 }
 

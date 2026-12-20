@@ -12,6 +12,7 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/tests/client"
 )
 
@@ -51,7 +52,7 @@ func TestManagementClient(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if cols, err := d.Columns(t.Context(), db, "__gql2sql_config"); err != nil || len(cols) != 0 {
+			if cols, err := catalog.TableColumns(t.Context(), db, d, "__gql2sql_config"); err != nil || len(cols) != 0 {
 				t.Fatal("requires an empty workspace", err)
 			}
 			exec("CREATE TABLE __gql2sql_revisions(resource VARCHAR(63) PRIMARY KEY)")

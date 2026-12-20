@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 )
@@ -40,14 +41,32 @@ func BindRows(d Dialect, rows, width, offset int) string {
 	return sql.String()
 }
 
+// ColumnSets preserves physical column order within each requested table.
+type ColumnSets map[string][]Column
+
 type ColumnReader interface {
-	Columns(context.Context, *sql.DB, string) ([]Column, error)
+	Columns(context.Context, *sql.DB, []string) (ColumnSets, error)
+}
+
+// TableColumns reads one table using the same batch operation as discovery.
+func TableColumns(ctx context.Context, db *sql.DB, reader ColumnReader, table string) ([]Column, error) {
+	cols, err := reader.Columns(ctx, db, []string{table})
+	return cols[table], err
 }
 
 type Dialect interface {
 	ColumnReader
 	Quote(string) string
 	Bind(int) string
+	// Distinct compares two expressions as values, including SQL NULL.
+	Distinct(left, right string) string
+}
+
+// BatchBindings marks generated numbered parameters during compilation.
+// The returned function renders a fragment after the given argument offset.
+// Dialects with positional question marks need no implementation.
+type BatchBindings interface {
+	BatchBindings() (Dialect, func(string, int) string)
 }
 
 type CalendarUnit uint8
@@ -119,63 +138,91 @@ func collect[T any](ctx context.Context, db *sql.DB, query string, args []any, r
 	return *result, rows.Err()
 }
 
-func Read(ctx context.Context, db *sql.DB, query, table string) ([]Column, error) {
-	var columns []Column
+// The three catalog projections share one bound name list, independent of table count.
+func collectTables[T any](ctx context.Context, db *sql.DB, query string, tables []string, result *T, add func(), dest ...any) (T, error) {
+	if len(tables) == 0 {
+		return *result, nil
+	}
+	names, err := json.Marshal(tables)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return collect(ctx, db, query, []any{string(names)}, result, add, dest...)
+}
+
+func ReadColumns(ctx context.Context, db *sql.DB, query string, tables []string) (ColumnSets, error) {
+	columns := make(ColumnSets, len(tables))
+	var table string
 	var c Column
-	return collect(ctx, db, query, []any{table}, &columns, func() {
+	return collectTables(ctx, db, query, tables, &columns, func() {
 		c.Type = strings.ToLower(c.Type)
-		columns = append(columns, c)
-	}, &c.Name, &c.Type, &c.Required, &c.Default, &c.Primary, &c.Generated, &c.View)
+		columns[table] = append(columns[table], c)
+	}, &table, &c.Name, &c.Type, &c.Required, &c.Default, &c.Primary, &c.Generated, &c.View)
 }
 
 // Relation identifies a local column and its referenced table and column.
 type Relation struct{ Column, Table, Target string }
 
+type ForeignKeys struct {
+	Single    []Relation
+	Composite [][]Relation
+}
+type RelationSets map[string]ForeignKeys
+
 type Relations interface {
-	// Relations returns single-column keys and ordered composite keys separately.
-	Relations(context.Context, *sql.DB, string) ([]Relation, [][]Relation, error)
+	Relations(context.Context, *sql.DB, []string) (RelationSets, error)
 }
 
-// ReadRelations scans one catalog query ordered by constraint and key position.
-func ReadRelations(ctx context.Context, db *sql.DB, schemas map[string]string, query string, args ...any) ([]Relation, [][]Relation, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, nil, err
+// ForeignKeysFor requires relation support only when the selected resources need it.
+func ForeignKeysFor(ctx context.Context, db *sql.DB, reader ColumnReader, names []string) (RelationSets, error) {
+	if len(names) == 0 {
+		return nil, nil
 	}
-	defer rows.Close()
-	var single []Relation
-	var groups [][]Relation
-	var last string
-	var first Relation
+	refs, ok := reader.(Relations)
+	if !ok {
+		return nil, errors.New("dialect cannot read relations")
+	}
+	return refs.Relations(ctx, db, names)
+}
+
+// Rows must be ordered by source table, constraint and key position.
+// Defer allocating a group until a second column belongs to the same key.
+func ReadRelations(ctx context.Context, db *sql.DB, schemas map[string]string, query string, tables []string) (RelationSets, error) {
+	keys := RelationSets{}
+	var table, id, ns, previous, last string
+	var ref, first Relation
 	var group []Relation
 	flush := func() {
-		if group != nil {
-			groups = append(groups, group)
-		} else if first.Table != "" {
-			single = append(single, first)
+		if previous == "" {
+			return
 		}
-	}
-	for rows.Next() {
-		var id, ns string
-		var r Relation
-		if err := rows.Scan(&id, &r.Column, &r.Table, &r.Target, &ns); err != nil {
-			return nil, nil, err
-		}
-		if schemas != nil && schemas[r.Table] != ns {
-			continue
-		}
-		if first.Table == "" || id != last {
-			flush()
-			last, first, group = id, r, nil
+		k := keys[previous]
+		if group == nil {
+			k.Single = append(k.Single, first)
 		} else {
-			if group == nil {
-				group = []Relation{first}
-			}
-			group = append(group, r)
+			k.Composite = append(k.Composite, group)
 		}
+		keys[previous] = k
+	}
+	_, err := collectTables(ctx, db, query, tables, &keys, func() {
+		if schemas != nil && schemas[ref.Table] != ns {
+			return
+		}
+		if table != previous || id != last {
+			flush()
+			previous, last, first, group = table, id, ref, nil
+		} else if group == nil {
+			group = []Relation{first, ref}
+		} else {
+			group = append(group, ref)
+		}
+	}, &table, &id, &ref.Column, &ref.Table, &ref.Target, &ns)
+	if err != nil {
+		return nil, err
 	}
 	flush()
-	return single, groups, rows.Err()
+	return keys, nil
 }
 
 // Tables lists ordinary tables in the connection's current schema.
@@ -217,18 +264,11 @@ type UniqueKeys interface {
 // ReadKeys binds the requested tables as one JSON parameter. Rows must be
 // ordered by table, index and column position, including expression slots.
 func ReadKeys(ctx context.Context, db *sql.DB, query string, tables []string) (KeySets, error) {
-	if len(tables) == 0 {
-		return nil, nil
-	}
-	names, err := json.Marshal(tables)
-	if err != nil {
-		return nil, err
-	}
 	keys := make(KeySets, len(tables))
 	var previousTable, previousIndex string
 	var key *UniqueKey
 	var table, index, column string
-	return collect(ctx, db, query, []any{string(names)}, &keys, func() {
+	return collectTables(ctx, db, query, tables, &keys, func() {
 		if table != previousTable || index != previousIndex {
 			group := append(keys[table], UniqueKey{Name: index})
 			keys[table] = group
@@ -313,8 +353,8 @@ type JSONDates interface {
 	DecodeDate(kind string, value any, probe any) any
 }
 
-// JSONObjects renders top-level members. Keys are validated schema identifiers,
-// never request strings. Patch values are bound, JSON-encoded scalar values.
+// JSONObjects reads validated, dot-separated schema paths. Patches use only
+// top-level keys and bound, JSON-encoded scalar values.
 type JSONObjects interface {
 	JSONMember(column, key, kind string) string
 	JSONHas(column, key string) string
@@ -351,6 +391,11 @@ type NullOrdering interface {
 // Regexp is implemented only for dialects with native regular expressions.
 type Regexp interface {
 	Regexp(column, param string, fold bool) string
+}
+
+// Similar supports SQL regular expressions with whole-string matching.
+type Similar interface {
+	Similar(value, pattern string) string
 }
 
 // TextSearch describes the same matching semantics exposed by introspection.
@@ -395,6 +440,7 @@ type FullText interface {
 
 type PointFilters struct {
 	Inside, Near func(string, []string) string
+	Polygon      PolygonPredicate
 }
 
 // PointSource validates an optional database capability during schema construction.
@@ -457,6 +503,14 @@ func CaseAssignment(d Dialect, key, column string, n int, bind func(int) (string
 	}
 	b.WriteString(" ELSE " + col + " END")
 	return b.String()
+}
+
+// ScalarCasts gives a distinct enum name to each set of SQL cast targets.
+// Omit conversions that the dialect cannot distinguish.
+type ScalarCasts interface {
+	ScalarCasts() (enumName string, types map[string]string)
+	// TextParameter types a bound string when the database requires it.
+	TextParameter(placeholder string) string
 }
 
 // Statistics covers STDDEV_POP, STDDEV_SAMP, VAR_POP and VAR_SAMP as a group.

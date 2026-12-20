@@ -73,7 +73,7 @@ func membershipIDs(raw []any) map[string]bool {
 }
 
 func membershipInput() *gql.InputObject {
-	ids := gql.NewList(required(gql.ID))
+	ids := listOf(gql.ID)
 	return gql.NewInputObject(gql.InputObjectConfig{Name: "MembershipChangeInput", Fields: gql.InputObjectConfigFieldMap{
 		"id":          {Type: required(gql.ID), Description: "来源记录主键。"},
 		"ids":         {Type: required(ids), Description: "目标主键列表，最多 200 项。空列表清空成员。"},
@@ -83,7 +83,7 @@ func membershipInput() *gql.InputObject {
 
 func (my *Engine) setField(src *model, field string, c collection, input *gql.InputObject) *gql.Field {
 	return &gql.Field{Description: "逐条替换可见的关联成员，返回保存后的成员总数。", Type: required(gql.Int), Args: gql.FieldConfigArgument{
-		"changes": inputArg(required(gql.NewList(required(input))), "同一事务内替换 1 至 200 条来源记录的成员。来源主键不能重复。"),
+		"changes": inputArg(required(listOf(input)), "同一事务内替换 1 至 200 条来源记录的成员。来源主键不能重复。"),
 	}, Resolve: func(p gql.ResolveParams) (any, error) {
 		changes := p.Args["changes"].([]any)
 		if len(changes) == 0 || len(changes) > 200 {
@@ -206,7 +206,7 @@ func (my *Engine) lockMembers(ctx context.Context, db Runner, m *model, scope ma
 	s.restrict(scope)
 	matchIDs(&s, m.key, ids)
 	col := my.dialect.Quote(m.key)
-	query := "SELECT " + col + " FROM " + catalog.TableSQL(my.dialect, m.Table) + s.where() + " ORDER BY " + col + my.dialect.(lockingDialect).LockRows()
+	query := m.lockQuery(&s, col, 0)
 	raw, err := my.queryKeys(ctx, db, query, s.args, nil)
 	if err != nil {
 		return err
@@ -281,7 +281,7 @@ func (my *Engine) membershipGrants(ctx context.Context, src *model, field string
 	if err != nil {
 		return Grant{}, Grant{}, nil, err
 	}
-	target, err := my.targetGrant(ctx, c.target, c.target.key, nil)
+	target, err := my.targetGrant(ctx, c.target, c.target.key, parent.Tenant, nil)
 	if err != nil {
 		return Grant{}, Grant{}, nil, err
 	}

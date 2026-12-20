@@ -37,15 +37,18 @@ func (my Dialect) AggregateCursor(value string) any {
 	}
 	return value
 }
-func (my Dialect) Bind(int) string { return "?" }
-func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
-	return catalog.Read(ctx, db, `SELECT name,CASE WHEN lower(type) IN ('integer','int') THEN 'bigint' ELSE type END,"notnull" OR pk>0,dflt_value IS NOT NULL OR (pk>0 AND lower(type)='integer' AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?1,'main') WHERE origin='pk')),pk>0,hidden<>0,(SELECT type='view' FROM main.sqlite_schema WHERE name=?1 AND type IN ('table','view')) FROM pragma_table_xinfo(?1, 'main') ORDER BY cid`, table)
+func (my Dialect) Distinct(left, right string) string { return left + " IS NOT " + right }
+func (my Dialect) Bind(int) string                    { return "?" }
+func (my Dialect) Columns(ctx context.Context, db *sql.DB, tables []string) (catalog.ColumnSets, error) {
+	return catalog.ReadColumns(ctx, db, `SELECT t.value, c.name, CASE WHEN lower(c.type) IN ('integer','int') THEN 'bigint' ELSE c.type END,
+ c."notnull" OR c.pk>0,c.dflt_value IS NOT NULL OR (c.pk>0 AND lower(c.type)='integer' AND NOT EXISTS (SELECT 1 FROM pragma_index_list(t.value,'main') WHERE origin='pk')),
+ c.pk>0,c.hidden<>0,(SELECT type='view' FROM main.sqlite_schema WHERE name=t.value AND type IN ('table','view'))
+ FROM json_each(?) t CROSS JOIN pragma_table_xinfo(t.value, 'main') c ORDER BY t.key,c.cid`, tables)
 }
 
-func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, [][]catalog.Relation, error) {
-	return catalog.ReadRelations(ctx, db, nil, `SELECT f.id,f."from",f."table",coalesce(f."to",(SELECT name FROM pragma_table_info(f."table",'main') WHERE pk=f.seq+1),''),''
- FROM pragma_foreign_key_list(?, 'main') f
- ORDER BY f.id,f.seq`, table)
+func (my Dialect) Relations(ctx context.Context, db *sql.DB, tables []string) (catalog.RelationSets, error) {
+	return catalog.ReadRelations(ctx, db, nil, `SELECT t.value,f.id,f."from",f."table",coalesce(f."to",(SELECT name FROM pragma_table_info(f."table",'main') WHERE pk=f.seq+1),''),''
+ FROM json_each(?) t CROSS JOIN pragma_foreign_key_list(t.value, 'main') f ORDER BY t.key,f.id,f.seq`, tables)
 }
 
 func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
@@ -136,6 +139,12 @@ func (my Dialect) ReturningKey(key string) string { return " RETURNING " + my.Qu
 
 func (my Dialect) ConflictGet(_ string, key catalog.UniqueKey) (string, func(error) bool) {
 	return catalog.IgnoreConflict(my, key.Columns), nil
+}
+
+func (my Dialect) TextParameter(placeholder string) string { return placeholder }
+
+func (my Dialect) ScalarCasts() (string, map[string]string) {
+	return "SQLiteCastType", map[string]string{"integer": "INTEGER", "decimal": "NUMERIC", "double": "REAL", "text": "TEXT"}
 }
 
 func (my Dialect) JSONHas(column, key string) string {

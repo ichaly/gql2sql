@@ -14,12 +14,17 @@ const maxWalkDepth = 16
 var walkDirection = gql.NewEnum(gql.EnumConfig{Name: "Walk", Values: gql.EnumValueConfigMap{"parents": {Value: "parents"}, "children": {Value: "children"}}})
 
 func walkArguments(t *tableSchema) gql.FieldConfigArgument {
-	return gql.FieldConfigArgument{
-		"limit": t.args["limit"], "offset": t.args["offset"], "after": t.args["after"], "before": t.args["before"], "orderBy": t.args["orderBy"],
+	args := gql.FieldConfigArgument{
 		"where":     inputArg(t.where, "筛选已遍历到的可见结果，不截断中间路径。"),
 		"direction": inputArg(required(walkDirection), "沿单一自关联查找祖先或后代，不包含起点。"),
 		"depth":     inputArg(required(gql.Int), "遍历深度，范围 1 至 16。每一层应用当前行权限。"),
 	}
+	for _, name := range []string{"limit", "offset", "after", "before", "orderBy"} {
+		if arg := t.args[name]; arg != nil {
+			args[name] = arg
+		}
+	}
+	return args
 }
 
 func walkFilter(t *tableSchema, args gql.FieldConfigArgument) *gql.InputObject {

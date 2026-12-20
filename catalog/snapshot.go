@@ -73,33 +73,30 @@ func (my Version) Capture(ctx context.Context, db *sql.DB, d Dialect, views ...s
 			return nil, err
 		}
 	}
+	names = slices.DeleteFunc(names, Internal)
 	all := slices.Concat(names, views)
 	unique, err := driver.UniqueKeys(ctx, db, all)
 	if err != nil {
 		return nil, err
 	}
+	columns, err := driver.Columns(ctx, db, all)
+	if err != nil {
+		return nil, err
+	}
+	relations, err := driver.Relations(ctx, db, all)
+	if err != nil {
+		return nil, err
+	}
 	for i, name := range all {
 		view := i >= len(names)
-		if !view && Internal(name) {
-			continue
-		}
 		if _, dup := data.Records[name]; dup || name == "" || Internal(name) {
 			return nil, fmt.Errorf("invalid catalog entry %q", name)
 		}
-		var r record
-		r.Fields, err = d.Columns(ctx, db, name)
-		if err != nil {
-			return nil, err
-		}
-		if len(r.Fields) == 0 || r.Fields[0].View != view {
+		cols, keys := columns[name], relations[name]
+		if len(cols) == 0 || cols[0].View != view {
 			return nil, fmt.Errorf("unexpected catalog shape for %q", name)
 		}
-		r.Foreign, r.Composite, err = driver.Relations(ctx, db, name)
-		if err != nil {
-			return nil, err
-		}
-		r.Unique = unique[name]
-		data.Records[name] = r
+		data.Records[name] = record{cols, keys.Single, keys.Composite, unique[name]}
 		if !view {
 			data.Names = append(data.Names, name)
 		}
@@ -162,17 +159,20 @@ func (my *directory) Tables(context.Context, *sql.DB) ([]string, error) {
 	return slices.Clone(my.Names), nil
 }
 
-func (my *directory) lookup(name string) (record, error) {
-	r, ok := my.Records[name]
-	if !ok {
-		return record{}, fmt.Errorf("table %q absent from catalog", name)
+func project[T any](d *directory, names []string, value func(record) T) (map[string]T, error) {
+	out := make(map[string]T, len(names))
+	for _, name := range names {
+		r, ok := d.Records[name]
+		if !ok {
+			return nil, fmt.Errorf("table %q absent from catalog", name)
+		}
+		out[name] = value(r)
 	}
-	return r, nil
+	return out, nil
 }
 
-func (my *directory) Columns(_ context.Context, _ *sql.DB, name string) ([]Column, error) {
-	r, err := my.lookup(name)
-	return slices.Clone(r.Fields), err
+func (my *directory) Columns(_ context.Context, _ *sql.DB, names []string) (ColumnSets, error) {
+	return project(my, names, func(r record) []Column { return slices.Clone(r.Fields) })
 }
 
 func cloneGroups[T any](groups [][]T) [][]T {
@@ -183,24 +183,18 @@ func cloneGroups[T any](groups [][]T) [][]T {
 	return out
 }
 
-func (my *directory) Relations(_ context.Context, _ *sql.DB, name string) ([]Relation, [][]Relation, error) {
-	r, err := my.lookup(name)
-	return slices.Clone(r.Foreign), cloneGroups(r.Composite), err
+func (my *directory) Relations(_ context.Context, _ *sql.DB, names []string) (RelationSets, error) {
+	return project(my, names, func(r record) ForeignKeys { return ForeignKeys{slices.Clone(r.Foreign), cloneGroups(r.Composite)} })
 }
 
 func (my *directory) UniqueKeys(_ context.Context, _ *sql.DB, names []string) (KeySets, error) {
-	keys := make(KeySets, len(names))
-	for _, name := range names {
-		r, err := my.lookup(name)
-		if err != nil {
-			return nil, err
+	return project(my, names, func(r record) []UniqueKey {
+		keys := slices.Clone(r.Unique)
+		for i, key := range keys {
+			keys[i].Columns = slices.Clone(key.Columns)
 		}
-		keys[name] = slices.Clone(r.Unique)
-		for i, key := range r.Unique {
-			keys[name][i].Columns = slices.Clone(key.Columns)
-		}
-	}
-	return keys, nil
+		return keys
+	})
 }
 
 func (my *directory) Comments(context.Context, *sql.DB) (Comments, error) {

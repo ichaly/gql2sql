@@ -40,7 +40,7 @@ type IDSet []int64
 
 // PublicField resolves a physical column or a registered JSON path using the
 // compiled schema. It returns an empty string for unexposed names.
-func (my Access) PublicField(column string) string { return my.publicFields[column] }
+func (my Access) PublicField(column string) string { return my.publicFields[column].name }
 
 // PublicFields yields the public names in one access list, including an empty
 // string for each unmapped dependency. A typed JSON member accounts for its
@@ -121,7 +121,7 @@ func (my *Engine) authorize(ctx context.Context, m *model, a Access) (Grant, err
 }
 
 func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) {
-	a.Resource, a.PublicName, a.publicFields = m.Name, m.PublicName, m.publicFields
+	a.Resource, a.PublicName, a.publicFields = m.Name, m.PublicName, m.exposed
 	if len(m.jsonPaths) != 0 {
 		a.jsonPaths = m.jsonPaths
 		// Reading a complete object reveals every configured member.
@@ -176,6 +176,12 @@ func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) 
 	}
 	if m.Tenant != "" {
 		ensureMap(&g.Match)[m.Tenant] = g.Tenant
+	}
+	// External session settings can affect visibility beyond SQL and arguments.
+	if g.Partition != "" {
+		if scope := executionFrom(ctx); scope != nil && scope.position != nil && scope.batch.rebind != nil {
+			scope.batch.compiler.unsafeCache = true
+		}
 	}
 	if my.results != nil {
 		if plan, ok := ctx.Value(resultKey{}).(*resultPlan); ok {

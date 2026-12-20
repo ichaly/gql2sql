@@ -82,12 +82,13 @@ func TestMultiDBDashboard(t *testing.T) {
 		}
 	})
 	// Different operator sets must compose without downgrading either service.
-	const mixed = `query Mixed($pattern:RegexTextComparison!,$literal:TextComparison!){
- users(where:{fullName:$pattern}){id}
+	const mixed = `query Mixed($pg:SimilarTextComparison!,$pattern:RegexTextComparison!,$literal:TextComparison!){
+ users(where:{fullName:$pg}){id}
  auditLogs(where:{action:$literal}){id}
  events(where:{type:$pattern}){id}
  }`
-	got := request(t, h, "staff", mixed, map[string]any{"pattern": map[string]any{"regex": "^(User 1|page_view)$"}, "literal": map[string]any{"eq": "CREATE"}})
+	pattern := map[string]any{"regex": "^(User 1|page_view)$"}
+	got := request(t, h, "staff", mixed, map[string]any{"pg": pattern, "pattern": pattern, "literal": map[string]any{"eq": "CREATE"}})
 	var result struct {
 		Data   map[string][]map[string]string
 		Errors []struct{ Message string }

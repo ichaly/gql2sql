@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
@@ -17,26 +18,26 @@ import (
 // Each writable relation replaces its raw foreign key in mutation inputs.
 // Resolve the insert type lazily so schema construction is order independent.
 func (my *tableSchema) writeInput(column string, create bool) (string, gql.Input) {
-	if _, ok := my.model.JSONRows[column]; ok {
-		name := my.names[column]
+	if my.model.jsonRowInputs[column] != nil {
+		name := my.name(column)
 		return name, my.relations[name].target.embedded.input
 	}
 	if typ := my.model.TextInputs[column].Type; typ != nil {
-		return my.names[column], typ
+		return my.name(column), typ
 	}
 	if obj, ok := my.objects[column]; ok {
 		if create {
-			return my.names[column], obj.input
+			return my.name(column), obj.input
 		}
 		return obj.merge, obj.update
 	}
 	name := my.bindings[column]
 	if a := my.model.Arrays[column]; a.Type != nil {
-		name = cmp.Or(name, my.names[column])
-		return name, gql.NewList(required(a.Type))
+		name = cmp.Or(name, my.name(column))
+		return name, listOf(a.Type)
 	}
 	if name == "" {
-		return my.names[column], my.model.types[column]
+		return my.name(column), my.model.exposed[column].scalar
 	}
 	target := my.relations[name].target
 	slot, suffix := &target.connect, "Connect"
@@ -47,11 +48,10 @@ func (my *tableSchema) writeInput(column string, create bool) (string, gql.Input
 		*slot = gql.NewInputObject(gql.InputObjectConfig{Name: target.model.typeName + suffix, Fields: gql.InputObjectConfigFieldMapThunk(func() gql.InputObjectConfigFieldMap {
 			fields := gql.InputObjectConfigFieldMap{
 				"connect":  {Type: gql.ID, Description: "绑定已存在且可见的目标主键。"},
+				"where":    {Type: target.where, Description: "按条件绑定唯一可见目标，不能同时传入其他操作。"},
 				"expected": {Type: target.where, Description: "仅用于 connect。目标行必须同时满足此条件和服务端授权。"},
 			}
-			if !create {
-				fields["connect"].Type = required(gql.ID)
-			} else if target.insert != nil {
+			if create && target.insert != nil {
 				fields["insert"] = &gql.InputObjectFieldConfig{Type: target.insert, Description: "在同一事务中新增目标记录并绑定，与 connect 和 expected 互斥。"}
 			}
 			return fields
@@ -75,7 +75,7 @@ func (my *tableSchema) addChildren() {
 		target := rel.target
 		fk := rel.keys[0].child
 		back := target.bindings[fk]
-		if target.write.Args["changes"] != nil && my.model.allows("list") && my.model.types[my.model.key] != nil && (back != "" || target == my && slices.Contains(my.selfKeys, fk)) {
+		if target.write.Args["changes"] != nil && my.model.allows("list") && my.model.hasSingleID() && (back != "" || target == my && slices.Contains(my.selfKeys, fk)) {
 			ensureMap(&attach)[name] = &gql.InputObjectFieldConfig{Type: target.attachment(), Description: "将已有记录绑定至父记录，任一不可用时回滚。"}
 			if target == my {
 				parent["returning"] = inputArg(my.where, "自关联 attach 或 detach 后，从本次写入的父行及移入、移出的子行中筛选回读结果。省略时只返回父行。")
@@ -88,7 +88,7 @@ func (my *tableSchema) addChildren() {
 			continue
 		}
 		typ := gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Nested" + strcase.ToPascal(name) + "Row", Fields: target.withChildren(back)})
-		ensureMap(&my.children)[name] = &gql.InputObjectFieldConfig{Type: gql.NewList(required(typ)), Description: "同一事务批量新增子记录，自动绑定父键。每个关联最多 200 条，可逐行省略可选字段。"}
+		ensureMap(&my.children)[name] = &gql.InputObjectFieldConfig{Type: listOf(typ), Description: "同一事务批量新增子记录，自动绑定父键。每个关联最多 200 条，可逐行省略可选字段。"}
 	}
 	if len(attach) > 0 {
 		parent["attach"] = inputArg(gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Attachments", Fields: attach}), "配合单条 insert 或按 id 更新，移入已有子记录。不能与 onConflict 同用，自关联要求父记录保持为根节点。")
@@ -101,8 +101,10 @@ func (my *tableSchema) addChildren() {
 func (my *tableSchema) attachment() *gql.InputObject {
 	if my.attachInput == nil {
 		my.attachInput = gql.NewInputObject(gql.InputObjectConfig{Name: my.model.typeName + "Attach", Fields: gql.InputObjectConfigFieldMap{
-			"ids":      {Type: required(gql.NewList(required(gql.ID))), Description: "已有记录的主键，1 至 200 个，不可重复。"},
-			"expected": {Type: my.where, Description: "每条记录在换绑前都必须满足的条件。"},
+			"ids":           {Type: listOf(gql.ID), Description: "已有记录的主键，1 至 200 个，不可重复。"},
+			"where":         {Type: my.where, Description: "按条件选取 1 至 200 条可写记录，与 ids、expected 互斥。"},
+			"expectedCount": {Type: gql.Int, Description: "要求 where 匹配的数量与此值相同，否则整次回滚。"},
+			"expected":      {Type: my.where, Description: "每条记录在换绑前都必须满足的条件。"},
 		}})
 	}
 	return my.attachInput
@@ -199,8 +201,9 @@ func (my *tableSchema) insertChildren(e *Engine, ctx context.Context, r Runner, 
 // Only local input failures have a row. Shared authorization and target
 // checks must never single out an item in a batch.
 type rowLocator struct {
-	table *tableSchema
-	at    func(int, error) error
+	table  *tableSchema
+	tenant string
+	at     func(int, error) error
 }
 
 func (my rowLocator) field(i int, column string, err error) error {
@@ -216,8 +219,8 @@ func (my rowLocator) field(i int, column string, err error) error {
 }
 
 // Resolve all rows for one relation in a batch on the caller's transaction.
-func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows []map[string]any, depth int, at func(int, error) error) error {
-	locate := rowLocator{my, at}
+func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows []map[string]any, depth int, tenant string, at func(int, error) error) error {
+	locate := rowLocator{my, tenant, at}
 	if depth > 8 {
 		return errors.New("nested insert depth exceeds 8")
 	}
@@ -267,6 +270,7 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 		ids := map[string]bool{}
 		guards := tableCompiler{engine: e, dialect: e.dialect}
 		var filters map[string]bool
+		var indexes []int
 		var inserts []any
 		var parents []int
 		for i, row := range rows {
@@ -290,6 +294,8 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 				return locate.field(i, column, errors.New("choose exactly one relation operation"))
 			}
 			switch {
+			case input["where"] != nil:
+				indexes = append(indexes, i)
 			case input["connect"] != nil:
 				if expected, ok := input["expected"].(map[string]any); ok {
 					if filters == nil {
@@ -313,10 +319,15 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 				return locate.field(i, column, errors.New("relation value required"))
 			}
 		}
+		for batch := range slices.Chunk(indexes, 200) {
+			if err := target.matchRows(ctx, e, r, locate, column, rows, batch); err != nil {
+				return err
+			}
+		}
 		if len(ids) == 0 && len(inserts) == 0 {
 			continue
 		}
-		g, err := e.targetGrant(ctx, target.model, key, filters)
+		g, err := e.targetGrant(ctx, target.model, key, tenant, filters)
 		if err != nil {
 			return err
 		}
@@ -341,11 +352,87 @@ func (my *tableSchema) bindRows(e *Engine, ctx context.Context, r Runner, rows [
 	return nil
 }
 
+func (my *tableSchema) matchRows(ctx context.Context, e *Engine, r Runner, locate rowLocator, column string, rows []map[string]any, indexes []int) error {
+	m := my.model
+	c := tableCompiler{engine: e, dialect: e.dialect}
+	filters := map[string]bool{m.key: true}
+	input := func(i int) map[string]any { return rows[i][column].(map[string]any)["where"].(map[string]any) }
+	for _, i := range indexes {
+		term, err := c.predicate(ctx, my, e.dialect.Quote(m.Table), input(i), filters, 0, nil)
+		if err != nil {
+			return locate.field(i, column, err)
+		}
+		c.conditions = append(c.conditions, "("+term+")")
+	}
+	g, err := e.targetGrant(ctx, m, m.key, locate.tenant, filters)
+	if err != nil {
+		return err
+	}
+	if m.PartitionKey != "" {
+		for _, i := range indexes {
+			if err := my.requirePartition(g, input(i), false); err != nil {
+				return locate.field(i, column, err)
+			}
+		}
+	}
+	matches, err := my.lockMatches(ctx, e, r, &c.statement, len(indexes), g)
+	if err != nil {
+		return err
+	}
+	for j, i := range indexes {
+		if len(matches[j]) != 1 {
+			return errors.New("relation target unavailable")
+		}
+		rows[i][column] = matches[j][0]
+	}
+	return nil
+}
+
+// Lock the union in primary-key order. A row can satisfy several inputs,
+// so preserve each match instead of assigning it to the first branch.
+func (my *tableSchema) lockMatches(ctx context.Context, e *Engine, r Runner, s *statement, limit int, grants ...Grant) ([][]any, error) {
+	terms := s.conditions
+	s.conditions = []string{"(" + strings.Join(terms, " OR ") + ")"}
+	key := e.dialect.Quote(my.model.key)
+	var id any
+	var flags []bool
+	var dest []any
+	if len(terms) > 1 {
+		key += ",CASE WHEN " + strings.Join(terms, " THEN 1 ELSE 0 END,CASE WHEN ") + " THEN 1 ELSE 0 END"
+		// Positional placeholders consume the arguments again in WHERE.
+		if s.positional() {
+			s.args = append(s.args, s.args...)
+		}
+		flags, dest = scanDestinations[bool](len(terms), &id)
+	}
+	for _, g := range grants {
+		s.restrict(g.Match)
+	}
+	query := my.model.lockQuery(s, key, limit+1)
+	if len(terms) == 1 {
+		ids, err := e.queryKeys(ctx, r, query, s.args, nil)
+		return [][]any{ids}, err
+	}
+	matches := make([][]any, len(terms))
+	for err := range scanRows(ctx, r, query, s.args, dest...) {
+		if err != nil {
+			return nil, e.failed(ctx, err)
+		}
+		v := databaseValue(id)
+		for j, hit := range flags {
+			if hit {
+				matches[j] = append(matches[j], v)
+			}
+		}
+	}
+	return matches, nil
+}
+
 func (my *tableSchema) checkTargets(e *Engine, ctx context.Context, r Runner, g Grant, key string, ids map[string]bool, s statement) error {
 	s.dialect = e.dialect
 	s.restrict(g.Match)
 	matchIDs(&s, key, sortedKeys(ids))
-	found, err := e.queryKeys(ctx, r, my.lockQuery(&s, e.dialect.Quote(key), 0), s.args, nil)
+	found, err := e.queryKeys(ctx, r, my.model.lockQuery(&s, e.dialect.Quote(key), 0), s.args, nil)
 	if err != nil {
 		return err
 	}
@@ -360,7 +447,7 @@ func (my *tableSchema) checkTargets(e *Engine, ctx context.Context, r Runner, g 
 
 // A self-referencing batch is a dependency graph. Emit parents before
 // children, preserving the original key order for callers of nested writes.
-func (my *tableSchema) dependencies(e *Engine, ctx context.Context, r Runner, rows []map[string]any) ([]int, error) {
+func (my *tableSchema) dependencies(e *Engine, ctx context.Context, r Runner, rows []map[string]any, tenant string) ([]int, error) {
 	m := my.model
 	indices := map[string]int{}
 	for i, row := range rows {
@@ -401,7 +488,7 @@ func (my *tableSchema) dependencies(e *Engine, ctx context.Context, r Runner, ro
 		return nil, errors.New("cyclic insert dependencies")
 	}
 	if len(external) > 0 {
-		grant, err := e.targetGrant(ctx, m, m.key, nil)
+		grant, err := e.targetGrant(ctx, m, m.key, tenant, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -410,11 +497,15 @@ func (my *tableSchema) dependencies(e *Engine, ctx context.Context, r Runner, ro
 	return order, nil
 }
 
-func (my *Engine) targetGrant(ctx context.Context, m *model, column string, used map[string]bool) (Grant, error) {
+func (my *Engine) targetGrant(ctx context.Context, m *model, column, tenant string, used map[string]bool) (Grant, error) {
 	key := []string{column}
 	filters := key
 	if used != nil {
 		filters = sortedKeys(used)
 	}
-	return my.authorize(ctx, m, Access{Action: "list", Fields: filters, Reads: key, Filters: filters})
+	g, err := my.authorize(ctx, m, Access{Action: "list", Fields: filters, Reads: key, Filters: filters})
+	if err == nil && tenant != "" && m.Tenant != "" && g.Tenant != tenant {
+		return Grant{}, errors.New("relation target unavailable")
+	}
+	return g, err
 }

@@ -24,7 +24,7 @@ func (my *tableSchema) operandKind(f string) string {
 		return "Money"
 	case numeric(c):
 		return "Numeric"
-	case m.types[f] == gql.Boolean:
+	case m.exposed[f].scalar == gql.Boolean:
 		return "Boolean"
 	case temporalColumn(c.Type):
 		return "Date"
@@ -39,13 +39,14 @@ func (my *tableSchema) operandKind(f string) string {
 }
 
 type operandGroup struct {
-	names gql.EnumValueConfigMap
-	ops   gql.InputObjectConfigFieldMap
-	peer  *gql.InputObject
+	operators []comparison
+	names     gql.EnumValueConfigMap
+	ops       gql.InputObjectConfigFieldMap
+	peer      *gql.InputObject
 }
 
 // Each enum is shared by all local and incoming comparisons of its kind.
-func (my *tableSchema) initOperands() {
+func (my *tableSchema) initOperands(textOps []comparison) {
 	my.operands = map[string]*operandGroup{}
 	for name, f := range my.physical {
 		kind := my.operandKind(f)
@@ -53,7 +54,14 @@ func (my *tableSchema) initOperands() {
 			continue
 		}
 		if my.operands[kind] == nil {
-			my.operands[kind] = &operandGroup{names: gql.EnumValueConfigMap{}}
+			ops := orderedOps
+			switch kind {
+			case "Boolean":
+				ops = comparableOps
+			case "Text":
+				ops = textOps
+			}
+			my.operands[kind] = &operandGroup{names: gql.EnumValueConfigMap{}, operators: ops}
 		}
 		my.operands[kind].names[name] = &gql.EnumValueConfig{Value: name, Description: "右列 " + name + "。"}
 	}
@@ -61,19 +69,12 @@ func (my *tableSchema) initOperands() {
 		base := my.model.typeName + kind
 		enum := gql.NewEnum(gql.EnumConfig{Name: base + "Operand", Values: group.names})
 		ops := gql.InputObjectConfigFieldMap{}
-		for _, op := range peerOps(kind) {
+		for _, op := range group.operators {
 			ops[op.name] = &gql.InputObjectFieldConfig{Type: enum, Description: "左列 " + op.sql + " 右列。"}
 		}
 		group.ops = ops
 		group.peer = gql.NewInputObject(gql.InputObjectConfig{Name: base + "Peer", Fields: ops})
 	}
-}
-
-func peerOps(kind string) []comparison {
-	if kind == "Boolean" {
-		return equalityOps
-	}
-	return orderedOps
 }
 
 // Build after relations are linked. A target exposes only its own columns.
@@ -133,16 +134,16 @@ func (my *tableCompiler) compareColumns(ctx context.Context, t *tableSchema, ali
 	}
 	rightName, _ := x.(string)
 	right := target.physical[rightName]
-	ops := peerOps(kind)
+	ops := t.operands[kind].operators
 	i := slices.IndexFunc(ops, func(c comparison) bool { return c.name == op })
 	if i < 0 || target.operandKind(right) != kind {
 		return "", invalid
 	}
 	used[left] = true
-	expr := t.value(my.dialect, alias, left) + ops[i].sql
+	expr := t.value(my.dialect, alias, left)
 	if via == "" {
 		used[right] = true
-		return expr + t.value(my.dialect, alias, right), nil
+		return my.compare(expr, ops[i], t.value(my.dialect, alias, right)), nil
 	}
 	reads := map[string]bool{right: true}
 	rel.filterKeys(via, used, reads)
@@ -157,5 +158,6 @@ func (my *tableCompiler) compareColumns(ctx context.Context, t *tableSchema, ali
 	}
 	terms := my.appendScope([]string{link}, child+".", g.Match)
 	// An absent or invisible target is SQL NULL, including under NOT.
-	return expr + "(SELECT " + target.value(my.dialect, child, right) + " FROM " + target.source(my.dialect, alias) + " " + child + " WHERE " + strings.Join(terms, " AND ") + ")", nil
+	rhs := "(SELECT " + target.value(my.dialect, child, right) + " FROM " + target.source(my.dialect, alias) + " " + child + " WHERE " + strings.Join(terms, " AND ") + ")"
+	return my.compare(expr, ops[i], rhs), nil
 }

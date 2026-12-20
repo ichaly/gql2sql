@@ -103,7 +103,7 @@ func (my *tableSchema) requirePartition(g Grant, where map[string]any, constrain
 	if constrained || g.coversPartition(key) {
 		return nil
 	}
-	name := my.names[key]
+	name := my.name(key)
 	if partitionBounds(name, where, my.model.analytics) != bounded {
 		if my.model.analytics {
 			return fmt.Errorf("%s requires a partition filter on %s (%s)", my.model.PublicName, name, key)

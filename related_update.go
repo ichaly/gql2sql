@@ -52,7 +52,7 @@ type relatedKey struct {
 }
 
 type relationWrite struct {
-	attach        bool
+	action        string
 	expected      int
 	changes       []any
 	ids           []any
@@ -94,19 +94,19 @@ func relationWrites(op string, args map[string]any, depth int) (map[string][]rel
 			if len(input) == 0 {
 				return nil, errors.New(action + " requires a nonempty relation input")
 			}
-			w := relationWrite{attach: action == "attach"}
+			w := relationWrite{action: action}
+			if value, exists := input["expectedCount"]; exists {
+				n, _ := value.(int)
+				if n < 1 || n > 200 {
+					return nil, errors.New("related expectedCount requires 1 to 200 rows")
+				}
+				w.expected = n
+			}
+			w.filter, _ = input["where"].(map[string]any)
 			if action == "related" {
 				if len(writes[name]) != 0 {
 					return nil, errors.New("cannot update and rebind the same relation")
 				}
-				if value, exists := input["expectedCount"]; exists {
-					n, _ := value.(int)
-					if n < 1 || n > 200 {
-						return nil, errors.New("related expectedCount requires 1 to 200 rows")
-					}
-					w.expected = n
-				}
-				w.filter, _ = input["where"].(map[string]any)
 				w.patch, _ = input["update"].(map[string]any)
 				if raw, exists := input["changes"]; exists {
 					w.changes, _ = raw.([]any)
@@ -124,11 +124,18 @@ func relationWrites(op string, args map[string]any, depth int) (map[string][]rel
 						return nil, err
 					}
 				}
+			} else if _, ok := input["where"]; ok {
+				_, hasIDs := input["ids"]
+				_, guarded := input["expected"]
+				if len(w.filter) == 0 || hasIDs || guarded {
+					return nil, errors.New("attachment where requires a nonempty filter without ids or expected")
+				}
 			} else {
 				w.ids, _ = input["ids"].([]any)
-				if len(w.ids) == 0 || len(w.ids) > 200 {
+				if len(w.ids) == 0 || len(w.ids) > 200 || w.expected != 0 {
 					return nil, errors.New(action + " requires 1 to 200 keys")
 				}
+				w.expected = len(w.ids)
 				w.filter, _ = input["expected"].(map[string]any)
 			}
 			writes[name] = append(writes[name], w)
@@ -163,14 +170,14 @@ func (my *tableSchema) updateRelated(ctx context.Context, e *Engine, r Runner, s
 		// Check persisted parent keys, including defaults and presets. Attaching
 		// a subtree to one of its own descendants would create a cycle.
 		first := writes[name][0]
-		rebind = rebind || first.ids != nil
-		if first.attach && rel.target == my {
+		rebind = rebind || first.action != "related"
+		if first.action == "attach" && rel.target == my {
 			fk := rel.keys[0].child
 			if _, changed := patch[fk]; changed {
 				return nil, errors.New("cannot move the attachment parent")
 			}
 			fields = append(fields, fk)
-			s.match(fk, "=", nil)
+			s.match(fk, nil)
 		}
 	}
 	fields, err := my.linkFields(fields, names, patch)
@@ -235,7 +242,7 @@ func relatedFailure(name string, err error) error {
 func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, source *model, parents []any, writes []relationWrite, tenant string, seen map[relatedKey]bool) error {
 	t := my.target
 	m := t.model
-	rebind := writes[0].ids != nil
+	rebind := writes[0].action != "related"
 	var patch map[string]any
 	var batch *changeSet
 	if items := writes[0].changes; items != nil {
@@ -248,14 +255,14 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 		for _, col := range batch.inputs {
 			patch[col] = nil
 		}
-		filter, err := batch.targets(t.names[m.key], items)
+		filter, err := batch.targets(t.name(m.key), items)
 		if err != nil {
 			return err
 		}
 		writes[0].filter, writes[0].expected = filter, len(items)
 	} else if rebind {
 		patch = map[string]any{my.keys[0].child: parents[0]}
-		if !writes[0].attach {
+		if writes[0].action == "detach" {
 			patch[my.keys[0].child] = nil
 		}
 	} else {
@@ -285,14 +292,15 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 	var branches [2]string
 	for i, w := range writes {
 		if rebind {
-			matchIDs(&c.statement, m.key, w.ids)
-			limit += len(w.ids)
+			if len(w.ids) > 0 {
+				matchIDs(&c.statement, m.key, w.ids)
+			}
+			limit += cmp.Or(w.expected, 200)
 		} else if my.list {
 			if len(w.filter) == 0 {
 				return errors.New("related list update requires where")
 			}
-			limit = w.expected
-			limit = cmp.Or(limit, 200)
+			limit = cmp.Or(w.expected, 200)
 		} else {
 			limit = len(parents)
 		}
@@ -306,16 +314,13 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 			}
 			c.conditions = append(c.conditions, "("+cond+")")
 		}
-		if !w.attach {
+		if w.action != "attach" {
 			my.matchParent(&c.statement, source, parents)
 		}
-		if len(writes) == 2 {
+		if rebind {
 			branches[i] = strings.Join(c.conditions, " AND ")
 			c.conditions = c.conditions[:0]
 		}
-	}
-	if len(writes) == 2 {
-		c.conditions = append(c.conditions, "("+branches[0]+" OR "+branches[1]+")")
 	}
 	next := writes[0].next
 	var names []string
@@ -336,7 +341,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 		return err
 	}
 	for _, w := range writes {
-		bound := (rebind || batch != nil) && m.key == m.PartitionKey || !w.attach && partitionBound
+		bound := (len(w.ids) > 0 || batch != nil) && m.key == m.PartitionKey || w.action != "attach" && partitionBound
 		if err = t.requirePartition(read, w.filter, bound); err != nil {
 			return err
 		}
@@ -345,7 +350,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 	if err != nil {
 		return err
 	}
-	if tenant != "" && m.Tenant != "" && tenant != g.Tenant {
+	if tenant != "" && m.Tenant != "" && (tenant != g.Tenant || tenant != read.Tenant) {
 		return errors.New("relation target unavailable")
 	}
 	if batch != nil {
@@ -353,36 +358,53 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 			return err
 		}
 	}
-	c.restrict(read.Match)
-	c.restrict(g.Match)
-	ids, err := t.lockMatchingKeys(ctx, e, r, &c.statement, "", limit+1)
-	if err != nil {
-		return err
-	}
-	if batch != nil && len(ids) != limit {
-		return batch.conflict(ids)
-	}
-	if writes[0].expected != 0 && len(ids) != limit {
-		return &inputError{error: errors.New("change target unavailable"), arg: "related", row: -1}
-	}
-	if rebind && len(ids) != limit {
-		return errors.New("attachment target unavailable")
-	}
-	if len(ids) == 0 || len(ids) > limit {
-		return errors.New("related update requires one matching record or 1 to 200 for lists")
+	if rebind {
+		c.conditions = branches[:len(writes)]
+		matches, err := t.lockMatches(ctx, e, r, &c.statement, limit, read, g)
+		if err != nil {
+			return err
+		}
+		for i, ids := range matches {
+			if len(ids) == 0 || len(ids) > 200 || writes[i].expected != 0 && len(ids) != writes[i].expected {
+				return errors.New("attachment target unavailable")
+			}
+			writes[i].ids = ids
+		}
+		if len(writes) == 2 && seen == nil {
+			seen = map[relatedKey]bool{}
+		}
+	} else {
+		c.restrict(read.Match)
+		c.restrict(g.Match)
+		ids, err := t.lockMatchingKeys(ctx, e, r, &c.statement, "", limit+1)
+		if err != nil {
+			return err
+		}
+		if batch != nil && len(ids) != limit {
+			return batch.conflict(ids)
+		}
+		if writes[0].expected != 0 && len(ids) != limit {
+			return &inputError{error: errors.New("change target unavailable"), arg: "related", row: -1}
+		}
+		if len(ids) == 0 || len(ids) > limit {
+			return errors.New("related update requires one matching record or 1 to 200 for lists")
+		}
+		writes[0].ids = ids
 	}
 	if seen != nil {
-		for _, target := range ids {
-			row := relatedKey{m, target}
-			if seen[row] {
-				return errors.New("related update selected the same record twice")
+		for _, w := range writes {
+			for _, target := range w.ids {
+				row := relatedKey{m, target}
+				if seen[row] {
+					return errors.New("related update selected the same record twice")
+				}
+				seen[row] = true
 			}
-			seen[row] = true
 		}
 	}
 	if rebind {
-		for i, w := range writes {
-			if i > 0 {
+		for _, w := range writes {
+			if w.action == "detach" {
 				patch = map[string]any{my.keys[0].child: nil}
 			}
 			if err = t.changeRows(ctx, e, r, "update", patch, w.ids, g); err != nil {
@@ -391,9 +413,10 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 		}
 		return nil
 	}
+	ids := writes[0].ids
 	rows := []map[string]any{patch}
 	if batch == nil && len(t.selfKeys) > 0 {
-		if _, err = t.dependencies(e, ctx, r, rows); err != nil {
+		if _, err = t.dependencies(e, ctx, r, rows, g.Tenant); err != nil {
 			return err
 		}
 	}
@@ -411,7 +434,7 @@ func (my tableRelation) updateLinked(ctx context.Context, e *Engine, r Runner, s
 		}
 		return t.applyChanges(ctx, e, r, batch, g, writes[0].changes)
 	}
-	if err = t.bindRows(e, ctx, r, rows, 0, nil); err != nil {
+	if err = t.bindRows(e, ctx, r, rows, 0, g.Tenant, nil); err != nil {
 		return err
 	}
 	return t.changeRows(ctx, e, r, "update", patch, ids, g)

@@ -121,33 +121,89 @@ func (my Dialect) PartitionSeek(columns, params []string, descending bool) strin
 }
 
 // NullsHigh reports PostgreSQL's default null order for keyset pagination.
-func (my Dialect) NullsHigh() bool   { return true }
-func (my Dialect) Bind(n int) string { return "$" + strconv.Itoa(n) }
-func (my Dialect) Columns(ctx context.Context, db *sql.DB, table string) ([]catalog.Column, error) {
-	if my.schemas != nil && my.schemas[table] == "" {
-		return nil, fmt.Errorf("table %s is outside configured schemas", table)
+func (my Dialect) NullsHigh() bool { return true }
+
+type batchDialect struct{ Dialect }
+
+// NUL cannot occur in PostgreSQL text. Mark only placeholders we generated,
+// leaving dollar signs in quoted literals, identifiers and comments intact.
+func (my batchDialect) Bind(n int) string { return "\x00" + strconv.Itoa(n) + "\x00" }
+func (my Dialect) BatchBindings() (catalog.Dialect, func(string, int) string) {
+	return batchDialect{my}, func(expr string, offset int) string {
+		if !strings.Contains(expr, "\x00") {
+			return expr
+		}
+		var b strings.Builder
+		b.Grow(len(expr))
+		for {
+			prefix, tail, found := strings.Cut(expr, "\x00")
+			b.WriteString(prefix)
+			if !found {
+				return b.String()
+			}
+			key, rest, _ := strings.Cut(tail, "\x00")
+			n, _ := strconv.Atoi(key)
+			b.WriteString(my.Bind(n + offset))
+			expr = rest
+		}
 	}
-	oid, name := my.lookup(table)
-	return catalog.Read(ctx, db, `WITH RECURSIVE base AS (
- SELECT t.oid, t.typname, t.typnotnull,t.typdefault IS NOT NULL AS hasdefault FROM pg_type t WHERE t.typbasetype=0
- UNION ALL SELECT t.oid,b.typname,t.typnotnull OR b.typnotnull,t.typdefault IS NOT NULL OR b.hasdefault FROM pg_type t JOIN base b ON t.typbasetype=b.oid
- ) SELECT a.attname,t.typname,a.attnotnull OR t.typnotnull,
- a.atthasdef OR t.hasdefault OR a.attidentity <> '', EXISTS(SELECT FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary AND a.attnum=ANY((i.indkey::smallint[])[0:i.indnkeyatts-1])),
- a.attgenerated <> '' OR a.attidentity <> '', c.relkind IN ('v','m')
- FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN base t ON t.oid=a.atttypid
- WHERE c.oid=`+oid+` AND c.relkind IN ('r','p','v','m') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`, name)
 }
 
-func (my Dialect) Relations(ctx context.Context, db *sql.DB, table string) ([]catalog.Relation, [][]catalog.Relation, error) {
-	oid, name := my.lookup(table)
-	return catalog.ReadRelations(ctx, db, my.schemas, `SELECT f.oid, a.attname, dst.relname, b.attname, ns.nspname
- FROM pg_constraint f JOIN pg_class src ON src.oid=f.conrelid JOIN pg_class dst ON dst.oid=f.confrelid
+func (my Dialect) Distinct(left, right string) string { return left + " IS DISTINCT FROM " + right }
+func (my Dialect) Bind(n int) string                  { return "$" + strconv.Itoa(n) }
+
+// Resolve exactly the same schema-qualified table set for all catalog projections.
+func (my Dialect) requested(tables []string) (string, []string, error) {
+	if my.schemas == nil {
+		return "to_regclass(format('%I.%I',current_schema(),src.name))", tables, nil
+	}
+	names := make([]string, len(tables))
+	for i, table := range tables {
+		if my.schemas[table] == "" {
+			return "", nil, fmt.Errorf("table %s is outside configured schemas", table)
+		}
+		names[i] = my.QuoteTable(table)
+	}
+	return "to_regclass(src.name)", names, nil
+}
+
+func (my Dialect) Columns(ctx context.Context, db *sql.DB, tables []string) (catalog.ColumnSets, error) {
+	oid, names, err := my.requested(tables)
+	if err != nil {
+		return nil, err
+	}
+	// Follow domains from the requested columns only, inheriting defaults and NOT NULL.
+	return catalog.ReadColumns(ctx, db, `WITH RECURSIVE fields AS (
+ SELECT c.relname,a.attname,a.attnum,t.typname,t.typbasetype,a.attnotnull OR t.typnotnull AS required,
+ a.atthasdef OR t.typdefault IS NOT NULL OR a.attidentity <> '' AS hasdefault, i.indrelid IS NOT NULL AS pk,
+ a.attgenerated <> '' OR a.attidentity <> '' AS generated, c.relkind IN ('v','m') AS isview
+ FROM json_array_elements_text($1::json) src(name) JOIN pg_class c ON c.oid=`+oid+`
+ JOIN pg_attribute a ON a.attrelid=c.oid JOIN pg_type t ON t.oid=a.atttypid
+ LEFT JOIN pg_index i ON i.indrelid=c.oid AND i.indisprimary AND a.attnum=ANY((i.indkey::smallint[])[0:i.indnkeyatts-1])
+ WHERE c.relkind IN ('r','p','v','m') AND a.attnum>0 AND NOT a.attisdropped
+ UNION ALL
+ SELECT f.relname,f.attname,f.attnum,t.typname,t.typbasetype,f.required OR t.typnotnull,f.hasdefault OR t.typdefault IS NOT NULL,f.pk,f.generated,f.isview
+ FROM fields f JOIN pg_type t ON t.oid=f.typbasetype WHERE f.typbasetype<>0
+ ) SELECT relname,attname,typname,required,hasdefault,pk,generated,isview FROM fields WHERE typbasetype=0 ORDER BY relname,attnum`, names)
+}
+
+func (my Dialect) Relations(ctx context.Context, db *sql.DB, tables []string) (catalog.RelationSets, error) {
+	oid, names, err := my.requested(tables)
+	if err != nil {
+		return nil, err
+	}
+	scope := " AND c.relnamespace=dst.relnamespace"
+	if my.schemas != nil {
+		scope = ""
+	}
+	return catalog.ReadRelations(ctx, db, my.schemas, `SELECT c.relname,f.oid,a.attname,dst.relname,b.attname,ns.nspname
+ FROM json_array_elements_text($1::json) src(name) JOIN pg_class c ON c.oid=`+oid+`
+ JOIN pg_constraint f ON c.oid=f.conrelid JOIN pg_class dst ON dst.oid=f.confrelid
  JOIN pg_namespace ns ON ns.oid=dst.relnamespace
  CROSS JOIN LATERAL unnest(f.conkey,f.confkey) WITH ORDINALITY k(local,remote,pos)
- JOIN pg_attribute a ON a.attrelid=src.oid AND a.attnum=k.local
+ JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.local
  JOIN pg_attribute b ON b.attrelid=dst.oid AND b.attnum=k.remote
- WHERE f.contype='f' AND src.oid=`+oid+`
- AND ($2 OR src.relnamespace=dst.relnamespace) ORDER BY f.oid,k.pos`, name, my.schemas != nil)
+ WHERE f.contype='f'`+scope+` ORDER BY c.relname,f.oid,k.pos`, names)
 }
 
 func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
@@ -158,13 +214,9 @@ func (my Dialect) Tables(ctx context.Context, db *sql.DB) ([]string, error) {
 }
 
 func (my Dialect) UniqueKeys(ctx context.Context, db *sql.DB, tables []string) (catalog.KeySets, error) {
-	oid := "to_regclass(format('%I.%I',current_schema(),src.name))"
-	if my.schemas != nil {
-		tables = slices.Clone(tables)
-		for i, table := range tables {
-			tables[i] = my.QuoteTable(table)
-		}
-		oid = "to_regclass(src.name)"
+	oid, tables, err := my.requested(tables)
+	if err != nil {
+		return nil, err
 	}
 	return catalog.ReadKeys(ctx, db, `SELECT t.relname,i.indexrelid::text,a.attname FROM json_array_elements_text($1::json) src(name)
  JOIN pg_class t ON t.oid=`+oid+` JOIN pg_index i ON i.indrelid=t.oid
@@ -241,11 +293,24 @@ func (my Dialect) ConflictGet(_ string, key catalog.UniqueKey) (string, func(err
 	return catalog.IgnoreConflict(my, key.Columns), nil
 }
 
+func (my Dialect) TextParameter(placeholder string) string { return placeholder + "::text" }
+
+func (my Dialect) ScalarCasts() (string, map[string]string) {
+	return "PostgresCastType", map[string]string{"integer": "INTEGER", "smallint": "SMALLINT", "bigint": "BIGINT", "decimal": "NUMERIC", "real": "REAL", "double": "DOUBLE PRECISION", "text": "TEXT", "char": "CHAR", "boolean": "BOOLEAN", "date": "DATE", "timestamp": "TIMESTAMP", "timestamptz": "TIMESTAMPTZ"}
+}
+
+func jsonMember(column, key, suffix string) string {
+	if strings.Contains(key, ".") {
+		return column + "#>" + suffix + "'{" + strings.ReplaceAll(key, ".", ",") + "}'"
+	}
+	return column + "->" + suffix + "'" + key + "'"
+}
+
 func (my Dialect) JSONHas(column, key string) string {
-	return "(" + column + "->'" + key + "') IS NOT NULL"
+	return "(" + jsonMember(column, key, "") + ") IS NOT NULL"
 }
 func (my Dialect) JSONMember(column, key, kind string) string {
-	member := "(" + column + "->'" + key + "')::jsonb"
+	member := "(" + jsonMember(column, key, "") + ")::jsonb"
 	if kind == "boolean" {
 		return "CASE WHEN jsonb_typeof(" + member + ")='boolean' THEN (" + member + ")::boolean END"
 	}
@@ -253,7 +318,7 @@ func (my Dialect) JSONMember(column, key, kind string) string {
 		return "CASE WHEN jsonb_typeof(" + member + ")='number' THEN (" + member + ")::double precision END"
 	}
 	if kind == "text" {
-		return "CASE WHEN jsonb_typeof(" + member + ")='string' THEN " + column + "->>'" + key + "' END"
+		return "CASE WHEN jsonb_typeof(" + member + ")='string' THEN " + jsonMember(column, key, ">") + " END"
 	}
 	n := "(" + member + ")::numeric"
 	return "CASE WHEN jsonb_typeof(" + member + ")='number' THEN CASE WHEN " + n + " BETWEEN -2147483648 AND 2147483647 AND trunc(" + n + ")=" + n + " THEN " + n + "::integer END END"
@@ -286,6 +351,7 @@ func (my Dialect) ArrayContains(column, param string, inverse bool) string {
 	}
 	return column + " @> " + param
 }
+func (my Dialect) Similar(value, pattern string) string { return value + " SIMILAR TO " + pattern }
 func (my Dialect) Regexp(column, param string, fold bool) string {
 	if fold {
 		return column + " ~* " + param

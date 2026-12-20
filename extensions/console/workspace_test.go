@@ -360,7 +360,7 @@ func TestWorkspaceVersions(t *testing.T) {
 			if tc.name == "file" {
 				opts.File = filepath.Join(tmp, "settings.json")
 			} else {
-				cols, err := tc.d.Columns(ctx, db, configTable)
+				cols, err := catalog.TableColumns(ctx, db, tc.d, configTable)
 				if err != nil || len(cols) != 0 {
 					t.Fatal("requires empty test history", err)
 				}
@@ -805,7 +805,7 @@ func TestWorkspaceVersions(t *testing.T) {
 					t.Fatal("accepted unrelated table")
 				}
 			} else {
-				if cols, _ := tc.d.Columns(ctx, db, configTable); len(cols) != 0 {
+				if cols, _ := catalog.TableColumns(ctx, db, tc.d, configTable); len(cols) != 0 {
 					t.Fatal("file storage created internal table")
 				}
 			}

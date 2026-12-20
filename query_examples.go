@@ -24,8 +24,8 @@ func (my *tableSchema) describeQueries(root *gql.Field) {
 				fields = append(fields, name)
 			}
 		}
-		add(my.names[m.key])
-		add(my.names[my.display])
+		add(my.name(m.key))
+		add(my.name(my.display))
 		// Multiple paths to a target and recursive links require an explicit choice.
 		paths := make(map[*tableSchema]int, len(my.relations))
 		for _, rel := range my.relations {
@@ -37,11 +37,11 @@ func (my *tableSchema) describeQueries(root *gql.Field) {
 			if target == my || paths[target] != 1 || len(rel.keys) != 1 || rel.walk != nil || target.model.PartitionKey != "" || !target.model.allows("list") {
 				continue
 			}
-			label := target.names[target.display]
-			source := my.names[m.key]
+			label := target.name(target.display)
+			source := my.name(m.key)
 			if rel.list {
-				source = cmp.Or(my.names[my.display], source)
-				label = cmp.Or(label, target.names[target.model.key])
+				source = cmp.Or(my.name(my.display), source)
+				label = cmp.Or(label, target.name(target.model.key))
 				if label != "" {
 					label = fmt.Sprintf("(limit: %d) { %s }", min(5, target.maxLimit), label)
 				}
@@ -62,7 +62,7 @@ func (my *tableSchema) describeQueries(root *gql.Field) {
 		}
 		for _, col := range m.Fields {
 			if joins[col] == "" && (len(fields) < 3 || len(joins) == 0) {
-				add(my.names[col])
+				add(my.name(col))
 			}
 		}
 		for _, col := range m.Fields {
@@ -74,12 +74,12 @@ func (my *tableSchema) describeQueries(root *gql.Field) {
 	}
 	count, sum := "", ""
 	for name, metric := range my.measures {
-		switch metric.function {
-		case "COUNT":
+		switch metric.name {
+		case "count":
 			if metric.column == m.key || metric.column == "*" && count == "" {
 				count = name
 			}
-		case "SUM":
+		case "sum":
 			if (sum == "" || name < sum) && !slices.Contains(m.keys, metric.column) && !m.isReferenceColumn(metric.column) {
 				sum = name
 			}

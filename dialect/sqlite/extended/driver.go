@@ -53,12 +53,15 @@ func register(conn *sqlite3.SQLiteConn) error {
 	if err := registerPolygon(conn); err != nil {
 		return err
 	}
-	return conn.RegisterFunc("gql_regexp", func(pattern string, value any) (any, error) {
-		text, ok := value.(string)
-		if !ok {
-			// go-sqlite3 passes SQL NULL as a nil byte slice.
-			if v, ok := value.([]byte); ok && v == nil {
-				return nil, nil
+	return conn.RegisterFunc("gql_regexp", func(expr, value any) (any, error) {
+		pattern, exprOK := expr.(string)
+		text, valueOK := value.(string)
+		if !exprOK || !valueOK {
+			// Either column can be NULL. go-sqlite3 passes a nil byte slice.
+			for _, arg := range [...]any{expr, value} {
+				if v, ok := arg.([]byte); ok && v == nil {
+					return nil, nil
+				}
 			}
 			return nil, errors.New("expected text")
 		}

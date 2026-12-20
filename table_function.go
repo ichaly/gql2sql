@@ -2,7 +2,6 @@ package gql2sql
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -40,13 +39,13 @@ type functionSource struct {
 	call    func([]string) string
 }
 
-func (my *tableSchema) functionRoot(ctx context.Context, db *sql.DB, d catalog.Dialect, name string, f TableFunction, build func(*model, map[string]string) (*tableSchema, error)) (*tableSchema, error) {
-	dialect, ok := d.(catalog.TableFunctions)
+func (my *tableSchema) functionRoot(ctx context.Context, schema *Schema, name string, f TableFunction) (*tableSchema, error) {
+	dialect, ok := schema.engine.dialect.(catalog.TableFunctions)
 	if !ok || !my.model.allows("list") || !publicField(name) || !identifier.MatchString(f.Name) || f.Description == "" || f.Filters == nil {
 		return nil, fmt.Errorf("invalid or unsupported table function %q", name)
 	}
 	for _, col := range f.Filters {
-		if my.model.types[col] == nil {
+		if my.model.exposed[col].scalar == nil {
 			return nil, fmt.Errorf("%s: unknown filter column %q", name, col)
 		}
 	}
@@ -62,7 +61,7 @@ func (my *tableSchema) functionRoot(ctx context.Context, db *sql.DB, d catalog.D
 			types[i] = "Object"
 		}
 	}
-	source, err := dialect.TableFunction(ctx, db, my.model.Table, f.Name, types)
+	source, err := dialect.TableFunction(ctx, schema.engine.db, my.model.Table, f.Name, types)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -72,7 +71,7 @@ func (my *tableSchema) functionRoot(ctx context.Context, db *sql.DB, d catalog.D
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		t, err := build(projected, nil)
+		t, err := schema.readTable(projected, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -103,7 +102,7 @@ func (my *tableSchema) functionResult(name string, f TableFunction, cols []catal
 		}
 	}
 	for _, field := range f.Fields {
-		if base.columns[field].Name != "" && (base.types[field] == nil || base.TextInputs[field].Key != nil) {
+		if base.columns[field].Name != "" && (base.exposed[field].scalar == nil || base.TextInputs[field].Key != nil) {
 			return nil, fmt.Errorf("unavailable source column %s", field)
 		}
 	}

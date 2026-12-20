@@ -11,6 +11,7 @@ import (
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	gql "github.com/gql-go/graphql"
 )
@@ -82,7 +83,7 @@ func TestConsoleAccess(t *testing.T) {
 	if _, err = Open(t.Context(), db, sqlite.Dialect{}, opts); err == nil {
 		t.Fatal("enabled without administrator verification")
 	}
-	if cols, err := (sqlite.Dialect{}).Columns(t.Context(), db, configTable); err != nil || len(cols) != 0 {
+	if cols, err := catalog.TableColumns(t.Context(), db, sqlite.Dialect{}, configTable); err != nil || len(cols) != 0 {
 		t.Fatal("unexpected configuration table", err)
 	}
 	actor := ""

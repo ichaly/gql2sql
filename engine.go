@@ -124,7 +124,8 @@ type Resource struct {
 
 // Loader resolves a typed field for every distinct key in one page.
 // Key may be a private physical column. Both the loader and the key are
-// authorized on every read. A missing key produces null.
+// authorized on every read. Load receives stored keys before external text
+// is decoded. A missing key produces null.
 type Loader struct {
 	// Project applies field arguments per alias to a shared, read-only loaded value.
 	Args        gql.FieldConfigArgument
@@ -137,12 +138,12 @@ type Loader struct {
 
 func (my Loader) valid(m *model, name string) bool {
 	return publicField(name) && m.columns[name].Name == "" && my.Load != nil && (len(my.Args) == 0 || my.Project != nil) &&
-		(m.types[my.Key] != nil || identifier.MatchString(my.Key) && m.columns[my.Key].Name != "" && my.Key != m.Tenant)
+		(m.exposed[my.Key].scalar != nil || identifier.MatchString(my.Key) && m.columns[my.Key].Name != "" && my.Key != m.Tenant)
 }
 
 type Access struct {
 	conditional  bool
-	publicFields map[string]string
+	publicFields map[string]rowField
 	jsonPaths    map[string][]string
 	wholeJSON    []string
 	// PublicName is the exposed GraphQL root name. Resource remains the stable policy identifier.
@@ -256,6 +257,7 @@ type Engine struct {
 	rules                    MutationRules
 	readOnly                 bool
 	streams                  chan struct{}
+	polls                    *pollQueue
 	refresh                  time.Duration
 	db                       *sql.DB
 	dialect                  catalog.Dialect
@@ -271,13 +273,22 @@ type Engine struct {
 	documents                map[string]bool
 	named                    map[string]string
 }
+
+// rowField is the compiled public column shared by validation, policies and SQL.
+// Physical columns, including private keys, stay in the database catalog.
+type rowField struct {
+	name                                          string
+	scalar                                        *gql.Scalar
+	ops                                           []comparison
+	writable, groupable, summable, sortable, list bool
+}
+
 type model struct {
 	transitions    map[string]transition
 	insertDefaults func(context.Context) map[string]any
 	validateInput  func(context.Context, WriteInput) error
 	validateRows   func(context.Context, Runner, []any) error
 	afterInsert    func(context.Context, Runner, []any) error
-	publicFields   map[string]string
 	Resource
 	analytics, implicitPartition bool
 	polygon                      catalog.PolygonPredicate
@@ -290,7 +301,7 @@ type model struct {
 	keys                         []string
 	conflictKeys                 []catalog.UniqueKey
 	columns                      map[string]catalog.Column
-	types                        map[string]*gql.Scalar
+	exposed                      map[string]rowField
 	links                        map[string]link
 	parents                      []parentLinks
 	many                         map[string]collection
@@ -472,6 +483,9 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 		}
 	}
 	e.lifetime, e.retire = context.WithCancel(context.Background())
+	if e.refresh > 0 {
+		e.polls = &pollQueue{epoch: time.Now()}
+	}
 	return e.bindDocuments(c.Documents)
 }
 
@@ -581,12 +595,12 @@ func (my *Engine) bindSources(ctx context.Context, m *model, hidden map[string]b
 		for i, name := range search.Columns {
 			col := m.columns[name]
 			source := name
-			valid := col.Type == "tsvector" || m.types[name] == gql.String
+			valid := col.Type == "tsvector" || m.exposed[name].scalar == gql.String
 			if search.CrossField {
-				valid = m.types[name] != nil && m.Arrays[name].Type == nil && m.TextInputs[name].Key == nil
+				valid = m.exposed[name].scalar != nil && m.Arrays[name].Type == nil && m.TextInputs[name].Key == nil
 				if column, key, member := strings.Cut(name, "."); member {
 					source = column
-					valid = m.types[column] == jsonColumn && m.JSONKeys[column][key].kind() != ""
+					valid = m.exposed[column].scalar == jsonColumn && m.JSONKeys[column][key].kind() != ""
 				}
 			}
 			if !valid || !identifier.MatchString(source) || slices.Contains(search.Columns[:i], name) || hidden[source] {
@@ -628,6 +642,17 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 	if err != nil {
 		return nil, nil, err
 	}
+	names := mapSlice(resources, func(r Resource) string { return r.Table })
+	for _, j := range c.Many {
+		if !slices.Contains(names, j.Table) && !hidden[j.Table][""] && !catalog.Internal(j.Table) {
+			names = append(names, j.Table)
+		}
+	}
+	columns, err := metadata.Columns(ctx, db, names)
+	if err != nil {
+		return nil, nil, err
+	}
+	var linked []string
 	for _, r := range resources {
 		if r.CacheTTL < 0 {
 			return nil, nil, fmt.Errorf("%s: negative cache TTL", r.Table)
@@ -650,10 +675,7 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 		if r.Name == "" {
 			r.Name = resourceName(r.Table)
 		}
-		cols, err := metadata.Columns(ctx, db, r.Table)
-		if err != nil {
-			return nil, nil, err
-		}
+		cols := columns[r.Table]
 		if err := r.checkView(cols); err != nil {
 			return nil, nil, err
 		}
@@ -664,6 +686,7 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 			if r.View == nil && !discoverable(r.Table, cols, composite) {
 				if identifier.MatchString(r.Table) {
 					pivots[r.Table] = pivotModel(r, cols)
+					linked = append(linked, r.Table)
 				}
 				continue
 			}
@@ -697,6 +720,9 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 		m.directRead = c.CacheTables != nil
 		models[r.Name] = m
 		tables[r.Table] = m
+		if m.discovered || len(m.Relations) > 0 {
+			linked = append(linked, r.Table)
+		}
 	}
 	for _, table := range c.CacheTables {
 		if tables[table] == nil {
@@ -707,22 +733,28 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 	if auto && len(models) == 0 && c.Management == nil {
 		return nil, nil, errors.New("no supported resources discovered")
 	}
+	refs, err := catalog.ForeignKeysFor(ctx, db, metadata, linked)
+	if err != nil {
+		return nil, nil, err
+	}
+	for name, p := range pivots {
+		p.foreign = refs[name].Single
+	}
 	for _, m := range models {
-		if err := m.link(ctx, db, metadata, tables, c.Discovery); err != nil {
+		if err := m.link(tables, c.Discovery, refs[m.Table]); err != nil {
 			return nil, nil, err
 		}
 		m.parents = m.parentLinks(dialect)
-
 	}
 	unique, err := loadKeys(ctx, db, dialect, metadata, c, tables, pivots)
 	if err != nil {
 		return nil, nil, err
 	}
-	return models, unique, connectMany(ctx, db, dialect, metadata, c, tables, pivots, hidden, unique)
+	return models, unique, connectMany(dialect, c, tables, pivots, hidden, unique, columns)
 }
 
 func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader, models map[string]*model, unique catalog.KeySets, numericScalars bool) error {
-	db, dialect := my.engine.db, my.engine.dialect
+	db := my.engine.db
 	my.tables = make(map[string]*tableSchema, len(models))
 	var err error
 	var comments catalog.Comments
@@ -732,23 +764,27 @@ func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader
 			return err
 		}
 	}
-	numberOutput := gql.String
+	my.numberOutput = gql.String
 	if numericScalars {
-		numberOutput = databaseNumber()
+		my.numberOutput = databaseNumber()
 	}
-	sortType := sortDirections()
+	my.sortDirection = sortDirections()
 	units := gql.EnumValueConfigMap{
 		"year": {Value: catalog.Year, Description: "年 YYYY"}, "month": {Value: catalog.Month, Description: "月 YYYY-MM"}, "day": {Value: catalog.Day, Description: "日 YYYY-MM-DD"},
 		"quarter": {Value: catalog.Quarter, Description: "季度 YYYY-Q1 至 YYYY-Q4"},
 		"week":    {Value: catalog.Week, Description: "当周周一 YYYY-MM-DD"},
 	}
-	dates := gql.NewEnum(gql.EnumConfig{Name: "DateUnit", Values: maps.Clone(units)})
+	my.dates = gql.NewEnum(gql.EnumConfig{Name: "DateUnit", Values: maps.Clone(units)})
 	units["hour"] = &gql.EnumValueConfig{Value: catalog.Hour, Description: "小时 YYYY-MM-DDTHH:00"}
 	units["minute"] = &gql.EnumValueConfig{Value: catalog.Minute, Description: "分钟 YYYY-MM-DDTHH:mm"}
-	unit := gql.NewEnum(gql.EnumConfig{Name: "CalendarUnit", Values: units})
-	comparisonTypes := map[string]*gql.InputObject{}
-	buildRead := func(m *model, comments map[string]string) (*tableSchema, error) {
-		return newTableSchema(dialect, m, comments, sortType, dates, unit, comparisonTypes, numberOutput, my.defaultLimit, my.maxLimit)
+	my.unit = gql.NewEnum(gql.EnumConfig{Name: "CalendarUnit", Values: units})
+	my.comparisons = map[string]*gql.InputObject{}
+	my.text = plainText
+	if _, ok := my.engine.dialect.(catalog.Regexp); ok {
+		my.text = regexText
+		if _, ok := my.engine.dialect.(catalog.Similar); ok {
+			my.text = similarText
+		}
 	}
 	for _, m := range models {
 		for _, op := range m.Operations {
@@ -756,17 +792,17 @@ func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader
 				return fmt.Errorf("unknown operation %s.%s", m.Name, op)
 			}
 		}
-		t, err := buildRead(m, comments[m.Table])
+		t, err := my.readTable(m, comments[m.Table])
 		if err != nil {
 			return err
 		}
 		my.tables[m.Table] = t
 	}
-	if err := linkTableSchemas(my.tables, dialect, unique, buildRead); err != nil {
+	if err := my.linkTables(unique); err != nil {
 		return err
 	}
 	addRead := func(name string, t *tableSchema, args gql.FieldConfigArgument, description string) {
-		root := &gql.Field{Type: required(gql.NewList(required(t.row))), Args: args, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
+		root := &gql.Field{Type: t.resultList, Args: args, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
 			return executionFrom(p.Context).batch.resolve(t, p)
 		}}
 		my.queries[name] = root
@@ -795,11 +831,11 @@ func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader
 		t.write = t.mutation(my.engine)
 		m.Acyclic = slices.Clone(m.Acyclic)
 		for i, col := range m.Acyclic {
-			if !slices.Contains(t.selfKeys, col) || m.listColumn(col) || slices.Contains(m.Acyclic[:i], col) {
+			if !slices.Contains(t.selfKeys, col) || m.exposed[col].list || slices.Contains(m.Acyclic[:i], col) {
 				return fmt.Errorf("invalid acyclic relation %s.%s", m.Table, col)
 			}
 			if t.write.Args != nil {
-				t.write.Description += " " + t.names[col] + " 的上级链不能成环。"
+				t.write.Description += " " + t.name(col) + " 的上级链不能成环。"
 			}
 		}
 		if t.write.Args != nil {
@@ -813,7 +849,7 @@ func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader
 			if my.queries[name] != nil {
 				return fmt.Errorf("duplicate query %q", name)
 			}
-			root, err := t.functionRoot(ctx, db, dialect, name, fn, buildRead)
+			root, err := t.functionRoot(ctx, my, name, fn)
 			if err != nil {
 				return err
 			}
@@ -852,7 +888,7 @@ func (my *Schema) registerActions(c Config, models map[string]*model) error {
 			}
 			if action.Rows != nil {
 				_, reserved := action.Args["returnRows"]
-				if group.read || reserved || action.Type != nil || action.Run != nil || m.key == "" || m.types[m.key] == nil || !m.allows("list") {
+				if group.read || reserved || action.Type != nil || action.Run != nil || !m.hasSingleID() || !m.allows("list") {
 					return fmt.Errorf("invalid row action %q", name)
 				}
 			} else if action.Run == nil || action.Type == nil {
@@ -863,11 +899,11 @@ func (my *Schema) registerActions(c Config, models map[string]*model) error {
 				return fmt.Errorf("missing key selection for %q", name)
 			}
 			if action.ReadKeys != nil {
-				if group.read || action.ByQuery || action.Args["keys"] != nil || m.key == "" || m.types[m.key] == nil || m.View != nil || !m.allows("list") {
+				if group.read || action.ByQuery || action.Args["keys"] != nil || !m.hasSingleID() || m.View != nil || !m.allows("list") {
 					return fmt.Errorf("invalid key selection for %q", name)
 				}
 				for _, column := range action.ReadKeys {
-					if m.types[column] == nil || t.names[column] == "" {
+					if m.exposed[column].scalar == nil || t.name(column) == "" {
 						return fmt.Errorf("invalid key selection column %q", column)
 					}
 				}
@@ -949,17 +985,16 @@ func loadKeys(ctx context.Context, db *sql.DB, dialect catalog.Dialect, metadata
 
 func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*model, error) {
 	r.Arrays = maps.Clone(r.Arrays)
-	r.Joins = maps.Clone(r.Joins)
 	r.Fields = slices.Clone(r.Fields)
 	r.Writable = slices.Clone(r.Writable)
 	r.Presets = slices.Clone(r.Presets)
 	r.Operations = slices.Clone(r.Operations)
+	r.Conditional = slices.Clone(r.Conditional)
 	r.Derived = maps.Clone(r.Derived)
 	r.TextInputs = maps.Clone(r.TextInputs)
 	r.Loaders = maps.Clone(r.Loaders)
-	r.Relations = maps.Clone(r.Relations)
 	r.References = maps.Clone(r.References)
-	m := &model{Resource: r, columns: map[string]catalog.Column{}, types: map[string]*gql.Scalar{}}
+	m := &model{Resource: r, columns: make(map[string]catalog.Column, len(cols)), exposed: make(map[string]rowField, len(r.Fields))}
 	for _, c := range cols {
 		m.columns[c.Name] = c
 		if c.Primary {
@@ -977,19 +1012,8 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 	if r.Tenant != "" && (!identifier.MatchString(r.Tenant) || m.columns[r.Tenant].Name == "") {
 		return nil, fmt.Errorf("%s: invalid tenant column", r.Name)
 	}
-	for _, f := range r.Fields {
-		c, ok := m.columns[f]
-		if !identifier.MatchString(f) || !ok || m.types[f] != nil || f == r.Tenant {
-			return nil, fmt.Errorf("%s: invalid field %q", r.Name, f)
-		}
-		typ := scalar(r.fieldKind(c))
-		if f == m.key {
-			typ = gql.ID
-		}
-		if typ == nil {
-			return nil, fmt.Errorf("%s.%s: unsupported type %s", r.Name, f, c.Type)
-		}
-		m.types[f] = typ
+	if err := m.compileFields(); err != nil {
+		return nil, err
 	}
 	m.analytics = analytics
 	switch {
@@ -1004,14 +1028,14 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 			return nil, fmt.Errorf("%s: no exposed temporal partition column", r.Name)
 		}
 	}
-	if key := m.PartitionKey; key != "" && (m.types[key] == nil || m.types[key] == jsonColumn) {
+	if key := m.PartitionKey; key != "" && (m.exposed[key].scalar == nil || m.exposed[key].scalar == jsonColumn) {
 		return nil, fmt.Errorf("%s: invalid partition key %q", r.Name, key)
 	}
-	if f := m.SortField; f != "" && (m.types[f] != gql.Int || m.types[m.key] == nil || m.View != nil || m.PartitionKey != "" || !slices.Contains(m.Writable, f) || !m.allows("list") || !m.allows("update")) {
+	if f := m.SortField; f != "" && (m.exposed[f].scalar != gql.Int || !m.hasSingleID() || m.View != nil || m.PartitionKey != "" || !m.exposed[f].writable || !m.allows("list") || !m.allows("update")) {
 		return nil, fmt.Errorf("%s: invalid manual sort field %q", r.Name, f)
 	}
 	for f, input := range r.TextInputs {
-		if input.Key != nil && (slices.Contains(r.Search.Columns, f) || slices.Contains(r.Groups, f) || r.Arrays[f].Type != nil) {
+		if input.Key != nil && (slices.Contains(r.Search.Columns, f) || m.exposed[f].groupable || r.Arrays[f].Type != nil) {
 			return nil, fmt.Errorf("%s: incompatible external text column %q", r.Name, f)
 		}
 		switch typ := input.Type.(type) {
@@ -1031,20 +1055,20 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 		default:
 			return nil, fmt.Errorf("%s: invalid text input type for %q", r.Name, f)
 		}
-		if m.types[f] != gql.String || !slices.Contains(r.Writable, f) || input.Key != nil && input.Resolve == nil || (input.Key == nil) != (input.Load == nil) || input.Description == "" {
+		if m.exposed[f].scalar != gql.String || !m.exposed[f].writable || input.Key != nil && input.Resolve == nil || (input.Key == nil) != (input.Load == nil) || input.Description == "" {
 			return nil, fmt.Errorf("%s: invalid text input %q", r.Name, f)
 		}
 	}
 	outputs := map[string]bool{}
 	for source, d := range r.Derived {
-		if !slices.Contains(r.Writable, source) || len(d.Columns) == 0 || d.Compute == nil {
+		if !m.exposed[source].writable || len(d.Columns) == 0 || d.Compute == nil {
 			return nil, fmt.Errorf("%s: invalid derivation from %q", r.Name, source)
 		}
 		d.Columns = slices.Clone(d.Columns)
 		m.Derived[source] = d
 		for _, f := range d.Columns {
 			col, ok := m.columns[f]
-			if !ok || !identifier.MatchString(f) || outputs[f] || col.Generated || col.Primary || f == m.Tenant || slices.Contains(r.Writable, f) || slices.Contains(r.Presets, f) {
+			if !ok || !identifier.MatchString(f) || outputs[f] || col.Generated || col.Primary || f == m.Tenant || m.exposed[f].writable || slices.Contains(r.Presets, f) {
 				return nil, fmt.Errorf("%s: invalid derived column %q", r.Name, f)
 			}
 			outputs[f] = true
@@ -1052,13 +1076,8 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 	}
 	for _, f := range r.Presets {
 		c, ok := m.columns[f]
-		if !ok || !identifier.MatchString(f) || c.Primary || c.Generated || r.Tenant == f || slices.Contains(r.Writable, f) {
+		if !ok || !identifier.MatchString(f) || c.Primary || c.Generated || r.Tenant == f || m.exposed[f].writable {
 			return nil, fmt.Errorf("%s: invalid insert preset %q", r.Name, f)
-		}
-	}
-	for _, f := range r.Writable {
-		if m.types[f] == nil || f == m.key || m.columns[f].Generated {
-			return nil, fmt.Errorf("%s: invalid writable field %q", r.Name, f)
 		}
 	}
 	for name, l := range r.Loaders {
@@ -1077,21 +1096,55 @@ func describe(cols []catalog.Column, r Resource, analytics, composite bool) (*mo
 			return nil, fmt.Errorf("%s: invalid reference %q", r.Name, name)
 		}
 	}
-	m.Conditional = slices.Clone(r.Conditional)
-	m.Groups = slices.Clone(r.Groups)
-	m.Sums = slices.Clone(r.Sums)
-	for _, f := range m.Groups {
-		if m.types[f] == nil || m.types[f] == jsonColumn || r.Arrays[f].Table != "" {
-			return nil, fmt.Errorf("invalid group %q", f)
-		}
-	}
-	for _, f := range m.Sums {
-		if m.types[f] == nil || !numeric(m.columns[f]) {
-			return nil, fmt.Errorf("invalid measure %q", f)
-		}
-	}
 	return m, nil
 }
+
+// Composite keys and private single keys cannot be used as scalar GraphQL IDs.
+func (my *model) hasSingleID() bool { return my.exposed[my.key].scalar != nil }
+
+func (my *model) compileFields() error {
+	for _, f := range my.Fields {
+		c, ok := my.columns[f]
+		if !identifier.MatchString(f) || !ok || my.exposed[f].scalar != nil || f == my.Tenant {
+			return fmt.Errorf("%s: invalid field %q", my.Name, f)
+		}
+		typ := scalar(my.fieldKind(c))
+		if f == my.key {
+			typ = gql.ID
+		}
+		if typ == nil {
+			return fmt.Errorf("%s.%s: unsupported type %s", my.Name, f, c.Type)
+		}
+		_, rows := my.JSONRows[f]
+		my.exposed[f] = rowField{scalar: typ, list: rows || my.Arrays[f].Table != ""}
+	}
+	for _, f := range my.Writable {
+		field := my.exposed[f]
+		if field.scalar == nil || f == my.key || my.columns[f].Generated {
+			return fmt.Errorf("%s: invalid writable field %q", my.Name, f)
+		}
+		field.writable = true
+		my.exposed[f] = field
+	}
+	for _, f := range my.Groups {
+		field := my.exposed[f]
+		if field.scalar == nil || field.scalar == jsonColumn || field.list {
+			return fmt.Errorf("invalid group %q", f)
+		}
+		field.groupable = true
+		my.exposed[f] = field
+	}
+	for _, f := range my.Sums {
+		field := my.exposed[f]
+		if field.scalar == nil || !numeric(my.columns[f]) {
+			return fmt.Errorf("invalid measure %q", f)
+		}
+		field.summable = true
+		my.exposed[f] = field
+	}
+	return nil
+}
+
 func scalar(name string) *gql.Scalar {
 	name, _, _ = strings.Cut(name, "(")
 	switch strings.TrimSpace(name) {
@@ -1255,6 +1308,8 @@ func (my *Engine) execute(ctx context.Context, scope *execution, doc *ast.Docume
 	}
 	if my.results != nil && scope.pooled && !scope.mutation && (my.revision != nil || scope.position == nil) {
 		batch.cache = &resultPlan{}
+	} else if scope.position != nil && scope.position.poll && len(my.streams) > 1 {
+		batch.preparePoll()
 	}
 	scope.batch = batch
 	ctx = context.WithValue(ctx, executionKey{}, scope)

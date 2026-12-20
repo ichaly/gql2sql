@@ -6,7 +6,7 @@ import { documents, guide } from './guide.mjs'
 
 const schema = await discover('/graphql')
 const stats = process.argv[3] === 'true'
-const [group, prices, nested, spread, stock] = documents('stats', 5)
+const [group, prices, nested, spread, stock, quantities] = documents('stats', 6)
 const run = (doc, tenant) => execute(schema, doc.loc.source.body, {}, tenant)
 const { products } = await run(group)
 assert.equal(products.length, 1)
@@ -27,6 +27,9 @@ if (stats) {
 }
 assert.deepEqual(await run(stock), { products: [{ countRows: '2', amount: 40 }] })
 assert.deepEqual(await run(stock, 'B'), { products: [{ countRows: '1', amount: 792 }] })
+assert.deepEqual(await execute(schema, quantities.loc.source.body, { fallback: 1 }), {
+  products: [{ amount: 30, known: 2, opposite: -6, odd: 0, converted: 6, named: 2 }],
+})
 const [labels] = guide(schema, 'extensions', 1, (name) => name === 'products')
 assert.deepEqual(await run(labels), {
   products: [

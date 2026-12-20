@@ -58,7 +58,7 @@ const mixed = `query Dashboard($status:${schema.getType('OrdersWhere').getFields
 const regex = process.argv[3] === 'true'
 assert.equal(
   String(schema.getType('OrdersWhere').getFields().status.type),
-  regex ? 'RegexTextComparison' : 'TextComparison',
+  process.argv[4] === 'true' ? 'SimilarTextComparison' : regex ? 'RegexTextComparison' : 'TextComparison',
 )
 const filter = { status: regex ? { regex: '^new$' } : { eq: 'new' }, name: { eq: 'Alice' } }
 assert.deepEqual(await run(mixed, filter), {

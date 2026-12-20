@@ -17,10 +17,10 @@ import (
 
 const wsProtocol = "graphql-transport-ws"
 
-type wsMessage struct {
-	ID      string          `json:"id,omitempty"`
-	Type    string          `json:"type"`
-	Payload json.RawMessage `json:"payload,omitempty"`
+type wsMessage[T any] struct {
+	ID      string `json:"id,omitempty"`
+	Type    string `json:"type"`
+	Payload T      `json:"payload,omitempty"`
 }
 
 func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
@@ -37,17 +37,9 @@ func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 	ctx, stop := context.WithCancel(r.Context())
 	defer stop()
 	write := func(id, kind string, payload any) bool {
-		var data json.RawMessage
-		if payload != nil {
-			encoded, err := json.Marshal(payload)
-			if err != nil {
-				return false
-			}
-			data = encoded
-		}
 		send, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if wsjson.Write(send, conn, wsMessage{id, kind, data}) != nil {
+		if wsjson.Write(send, conn, wsMessage[any]{id, kind, payload}) != nil {
 			stop()
 			return false
 		}
@@ -60,7 +52,7 @@ func (my *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 	timer := time.AfterFunc(5*time.Second, func() { conn.Close(4408, "Connection initialisation timeout") })
 	defer timer.Stop()
 	for ctx.Err() == nil {
-		var msg wsMessage
+		var msg wsMessage[json.RawMessage]
 		if err := wsjson.Read(ctx, conn, &msg); err != nil {
 			return
 		}

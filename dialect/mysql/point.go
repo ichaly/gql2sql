@@ -13,7 +13,7 @@ func (my Dialect) PointFilters(ctx context.Context, db *sql.DB, table, column st
 	if err := my.geometry(ctx, db, table, column, "point"); err != nil {
 		return nil, err
 	}
-	return &catalog.PointFilters{Inside: func(col string, b []string) string {
+	return &catalog.PointFilters{Polygon: polygonPredicate, Inside: func(col string, b []string) string {
 		// Compare coordinates, not geodesic edges between polygon vertices.
 		x, y := "ST_Longitude("+col+")", "ST_Latitude("+col+")"
 		return "(" + x + ">" + b[0] + " AND " + y + ">" + b[1] + " AND " + x + "<" + b[2] + " AND " + y + "<" + b[3] + ")"
@@ -38,15 +38,17 @@ func (my Dialect) PolygonFilter(ctx context.Context, db *sql.DB, table, column s
 	if err := my.geometry(ctx, db, table, column, "polygon"); err != nil {
 		return nil, err
 	}
-	return func(op, col, param string) string {
-		// For a point, coverage is intersection. For two valid non-empty
-		// polygons, containment implies an interior intersection.
-		switch op {
-		case "Covers":
-			op = "Intersects"
-		case "CoveredBy":
-			op = "Within"
-		}
-		return "ST_" + op + "(ST_GeomFromWKB(ST_AsWKB(" + col + ",'axis-order=long-lat')),ST_GeomFromText(" + param + "))"
-	}, nil
+	return polygonPredicate, nil
+}
+
+func polygonPredicate(op, col, param string) string {
+	// For a point, coverage is intersection. For two valid non-empty
+	// polygons, containment implies an interior intersection.
+	switch op {
+	case "Covers":
+		op = "Intersects"
+	case "CoveredBy":
+		op = "Within"
+	}
+	return "ST_" + op + "(ST_GeomFromWKB(ST_AsWKB(" + col + ",'axis-order=long-lat')),ST_GeomFromText(" + param + "))"
 }

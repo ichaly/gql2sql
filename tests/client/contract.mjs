@@ -87,7 +87,7 @@ test('从真实自省构造商品示例的比较和排序，并核对完整返�
               : ['and', 'or', 'not'].includes(op)
                 ? '{isNull:false}'
                 : JSON.stringify(row[key])
-          const matches = !['lt', 'gt', 'neq', 'notIn', 'not'].includes(op)
+          const matches = !['lt', 'gt', 'neq', 'distinct', 'notIn', 'not'].includes(op)
           cases.push([`${name}(where:{${key}:{${op}:${operand}}}){id}`, matches ? [{ id: row.id }] : []])
         }
       }
@@ -105,9 +105,10 @@ test('从真实自省构造商品示例的比较和排序，并核对完整返�
           continue
         }
         assert.equal(String(field.type), 'SortDirection')
-        const selection = key === 'aggregate' ? 'aggregate(expr:{sum:{column:price}})' : key
+        const formula = name === 'products' ? 'sum:{column:price}' : 'count:{attribute:name}'
+        const selection = key === 'aggregate' ? 'aggregate(expr:{' + formula + '})' : key
         let value = row[key]
-        if (key === 'aggregate') value = row.price
+        if (key === 'aggregate') value = name === 'products' ? row.price : 1
         else if (key.startsWith('count')) value = '1'
         else if (value === undefined) {
           const column = key
@@ -120,7 +121,7 @@ test('从真实自省构造商品示例的比较和排序，并核对完整返�
           cases.push([`${name}(orderBy:{${key}:${dir}}){${selection}}`, [{ [key]: value }]])
       }
     }
-    assert.equal(cases.length, 447)
+    assert.equal(cases.length, 468)
     for (let i = 0; i < cases.length; i += 10) {
       const batch = cases.slice(i, i + 10)
       const doc = '{' + batch.map(([q], j) => `q${j}:${q}`).join(' ') + '}'

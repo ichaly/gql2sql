@@ -1,9 +1,6 @@
 package gql2sql
 
 import (
-	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,7 +20,7 @@ type link struct {
 	target *model
 }
 
-func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, tables map[string]*model, discovery *Discovery) error {
+func (my *model) link(tables map[string]*model, discovery *Discovery, keys catalog.ForeignKeys) error {
 	if !my.discovered && len(my.Relations) == 0 && len(my.Joins) == 0 {
 		return nil
 	}
@@ -34,7 +31,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, t
 			if target == nil || target.columns[key.child].Name == "" || my.columns[key.parent].Name == "" {
 				return fmt.Errorf("%s.%s: unknown join column or target table", my.Name, field)
 			}
-			if my.discovered && (my.types[key.parent] == nil || target.types[key.child] == nil) {
+			if my.discovered && (my.exposed[key.parent].scalar == nil || target.exposed[key.child].scalar == nil) {
 				return fmt.Errorf("%s.%s: join key is excluded", my.Name, field)
 			}
 		}
@@ -45,8 +42,11 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, t
 			return fmt.Errorf("%s.%s: invalid or conflicting relation name", my.Name, field)
 		}
 		// A scalar foreign key to an ID uses the same input type, even inside a composite primary key.
-		if len(keys) == 1 && keys[0].child == target.key && my.types[keys[0].parent] != nil {
-			my.types[keys[0].parent] = gql.ID
+		if len(keys) == 1 && keys[0].child == target.key && my.exposed[keys[0].parent].scalar != nil {
+			col := keys[0].parent
+			field := my.exposed[col]
+			field.scalar = gql.ID
+			my.exposed[col] = field
 		}
 		my.links[field] = link{keys, target}
 		return nil
@@ -63,14 +63,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, t
 	if !my.discovered && len(my.Relations) == 0 {
 		return nil
 	}
-	reader, ok := d.(catalog.Relations)
-	if !ok {
-		return errors.New("dialect cannot read relations")
-	}
-	refs, groups, err := reader.Relations(ctx, db, my.Table)
-	if err != nil {
-		return err
-	}
+	refs, groups := keys.Single, keys.Composite
 	my.foreign = refs
 	counts := map[string]int{}
 	for _, ref := range refs {
@@ -93,7 +86,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, t
 			handled[field] = true
 			named = true
 		}
-		if !my.discovered || named || my.types[ref.Column] == nil || target.types[target.key] == nil {
+		if !my.discovered || named || my.exposed[ref.Column].scalar == nil || !target.hasSingleID() {
 			continue
 		}
 		field, ok := strings.CutSuffix(ref.Column, "_id")
@@ -126,7 +119,7 @@ func (my *model) link(ctx context.Context, db *sql.DB, d catalog.ColumnReader, t
 			}
 			keys := make([]joinKey, 0, len(refs))
 			for _, ref := range refs {
-				if my.types[ref.Column] == nil || target.types[ref.Target] == nil {
+				if my.exposed[ref.Column].scalar == nil || target.exposed[ref.Target].scalar == nil {
 					break
 				}
 				keys = append(keys, joinKey{ref.Column, ref.Target})

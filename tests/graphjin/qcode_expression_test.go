@@ -64,6 +64,44 @@ func checkExpressions(t *testing.T, db *sql.DB, d database, docs map[int]string)
 			t.Fatal(line, msg)
 		}
 	}
+	// The original numeric-only allowlist above stays unchanged. Publish the
+	// text group explicitly to verify the cast and string-literal translation.
+	attr := cfg
+	attr.Resources = append([]engine.Resource(nil), cfg.Resources...)
+	attr.Resources[0].Groups = []string{"id", "user_id", "description"}
+	textAPI, err := engine.New(ctx, db, d.dialect, attr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textSchema, err := discover(ctx, textAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sample = `{products{n:count(expr:{nullif:[{cast:{as:"text",expr:{col:"description"}}},{str:"b"}]})}}`
+	translated, err := textSchema.explicit(sample, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkListResult(t, db, textAPI, sample, translated, nil, row{"products": control("SELECT COUNT(NULLIF(description,'b')) FROM expr_products", 1, "n")})
+	const variables = `query Scalars($scale:Float!,$skip:String!,$flag:Boolean!){products{
+		total:sum(expr:{mul:[price,$scale]})
+		present:count(expr:{nullif:[description,{var:"skip"}]})
+		selected:count(expr:{case:{arms:[{when:{price:{gt:10}},then:{nullif:[{var:$flag},false]}}]}})
+		adjusted:formula(expr:{add:[{sum:price},{var:scale}]})
+	}}`
+	args := row{"scale": 2.0, "skip": "b", "flag": true}
+	q, err := textSchema.explicit(variables, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []bool{true, false} {
+		args["flag"] = flag
+		selected := "NULL"
+		if flag {
+			selected = "CASE WHEN price>10 THEN 1 END"
+		}
+		checkListResult(t, db, textAPI, variables, q, args, row{"products": control("SELECT SUM(price*2),COUNT(NULLIF(description,'b')),COUNT("+selected+"),SUM(price)+2 FROM expr_products", 1, "total", "present", "selected", "adjusted")})
+	}
 	// The upstream loop starts with the column leaf captured by the inventory.
 	value := docs[521]
 	for depth := 1; depth <= 30; depth++ {
@@ -86,7 +124,7 @@ func checkExpressions(t *testing.T, db *sql.DB, d database, docs map[int]string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := translate(docs[583])
+	q = translate(docs[583])
 	verify := func(expected []row) {
 		t.Helper()
 		r := cached.Execute(ctx, q, "", nil)

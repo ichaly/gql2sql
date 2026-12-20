@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
-	"github.com/ettle/strcase"
 	gql "github.com/gql-go/graphql"
 	"github.com/gql-go/graphql/language/ast"
 )
@@ -110,11 +109,11 @@ type NameHint struct {
 // and returns its public field name. A missing label is never inferred.
 func (my *Schema) Display(table, column string) (string, error) {
 	t := my.tables[table]
-	if t == nil || t.names[column] == "" || t.display != "" {
+	if t == nil || t.name(column) == "" || t.display != "" {
 		return "", fmt.Errorf("invalid or repeated display column on %s", table)
 	}
 	t.display = column
-	return t.names[column], nil
+	return t.name(column), nil
 }
 
 func (my *tableProjection) selectedKey() string {
@@ -156,7 +155,7 @@ func (my *tableProjection) reportNames(ctx context.Context, c *tableCompiler, pa
 	}
 	if my.display != "" && my.selected[my.display] == nil && !my.page.label.lookup {
 		if key := my.selectedKey(); key != "" && allowed(my.display) {
-			c.observer.MissingName(NameHint{Path: path, Table: my.model.PublicName, Key: my.names[key], Name: my.names[my.display]})
+			c.observer.MissingName(NameHint{Path: path, Table: my.model.PublicName, Key: my.name(key), Name: my.name(my.display)})
 		}
 	}
 	for _, name := range my.displayLinks {
@@ -177,7 +176,7 @@ func (my *tableProjection) reportNames(ctx context.Context, c *tableCompiler, pa
 				break
 			}
 			if _, err := rel.joinGrant(ctx, c.engine, Access{Reads: []string{t.display}}); err == nil {
-				c.observer.MissingName(NameHint{Path: path, Table: t.model.PublicName, Key: my.names[key.parent], Name: t.names[t.display], Relationship: name})
+				c.observer.MissingName(NameHint{Path: path, Table: t.model.PublicName, Key: my.name(key.parent), Name: t.name(t.display), Relationship: name})
 			}
 			break
 		}
@@ -231,7 +230,7 @@ func (my *tableProjection) resultColumns(out []ResultColumn, path string) []Resu
 func (my *tableProjection) resultColumn(name string) ResultColumn {
 	m := my.model
 	if metric, ok := my.measures[name]; ok {
-		return ResultColumn{Role: "measure", Aggregate: strcase.ToCamel(metric.function), Type: m.columns[metric.column].Type}
+		return ResultColumn{Role: "measure", Aggregate: metric.name, Type: m.columns[metric.column].Type}
 	}
 	if name == "aggregate" && my.expr != nil {
 		return ResultColumn{Role: "measure", Aggregate: "expression"}

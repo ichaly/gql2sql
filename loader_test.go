@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
@@ -26,11 +27,11 @@ func TestPrivateLoaderKey(t *testing.T) {
 			}
 			return map[string]any{"abc": ctx.Value(access{})}, nil
 		}}
-		loaders := map[string]engine.Loader{"summary": loader}
+		loaders := map[string]engine.Loader{"summary": loader, "preview": loader}
 		cfg := engine.Config{Discovery: &engine.Discovery{Exclude: []string{"documents.private_data"}, Overrides: []engine.Resource{{Table: "documents", Loaders: loaders}}},
 			Revision: func(context.Context, engine.Runner, ...engine.Dependency) (string, error) { return "same", nil },
 			Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
-				if slices.Contains(a.Reads, "summary") {
+				if slices.Contains(a.Reads, "summary") || slices.Contains(a.Reads, "preview") {
 					if !slices.Contains(a.Reads, "private_data") || a.PublicField("private_data") != "" || !slices.Contains(slices.Collect(a.PublicFields(a.Reads)), "") {
 						t.Fatal(a.Reads)
 					}
@@ -71,6 +72,11 @@ func TestPrivateLoaderKey(t *testing.T) {
 		success(t, api.Execute(t.Context(), `{documents{id}}`, "", nil))
 		if calls != 3 {
 			t.Fatal("unselected loader executed")
+		}
+		record := &recordQuery{Runner: counter}
+		got, _ = json.Marshal(success(t, api.ExecuteOn(ctx, record, `{documents(orderBy:{id:asc}){preview summary}}`, "", nil)))
+		if string(got) != `{"documents":[{"preview":"public","summary":"public"},{"preview":"public","summary":"public"},{"preview":null,"summary":null}]}` || calls != 5 || counter.queries.Load() != 2 || strings.Count(record.query, d.Quote("private_data")) != 1 {
+			t.Fatal(string(got), calls, counter.queries.Load(), record.query)
 		}
 		for _, key := range []string{"tenant_id", "missing", "private_data.id"} {
 			loader.Key = key

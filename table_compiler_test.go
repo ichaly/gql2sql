@@ -186,6 +186,9 @@ func TestTableCompiler(t *testing.T) {
 			textComparison := "TextComparison"
 			if _, ok := tc.dialect.(catalog.Regexp); ok {
 				textComparison = "RegexTextComparison"
+				if _, ok := tc.dialect.(catalog.Similar); ok {
+					textComparison = "SimilarTextComparison"
+				}
 			}
 			for parent, expected := range map[string][]string{
 				"Products":               {"countryCode", "countId", "countDistinctCountryCode", "sumDistinctPrice", "avgDistinctPrice", "avgPrice", "country", "aggregate"},
@@ -300,8 +303,8 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 	exec(t, db, "CREATE SCHEMA orders_test")
 	t.Cleanup(func() { exec(t, db, "DROP SCHEMA orders_test CASCADE") })
 	for _, q := range []string{
-		"CREATE DOMAIN stock_test.item_name AS varchar(30)",
-		"CREATE DOMAIN stock_test.display_name AS stock_test.item_name",
+		"CREATE DOMAIN stock_test.item_name AS varchar(30) DEFAULT 'missing'",
+		"CREATE DOMAIN stock_test.display_name AS stock_test.item_name NOT NULL",
 		"CREATE TABLE stock_test.offers(offer int, item int, label stock_test.display_name, price money, PRIMARY KEY(offer,item) INCLUDE (label))",
 		"CREATE TABLE orders_test.lines(id int PRIMARY KEY, ref_offer int, ref_item int, shipping money, FOREIGN KEY(ref_offer,ref_item) REFERENCES stock_test.offers(offer,item))",
 		"CREATE VIEW stock_test.offer_prices AS SELECT offer,label,price FROM stock_test.offers WHERE item=20",
@@ -317,6 +320,13 @@ func TestPostgresScopedCompositeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := []string{"lines", "offers", "snapshot"}
+	cols, err := d.Columns(ctx, db, names)
+	if err != nil || len(cols) != 3 || len(cols["offers"]) != 4 {
+		t.Fatal("scoped columns", cols, err)
+	}
+	if label := cols["offers"][2]; label.Name != "label" || label.Type != "varchar" || !label.Required || !label.Default || label.Primary || label.View {
+		t.Fatal("domain constraints or INCLUDE column", label)
+	}
 	keys, err := d.UniqueKeys(ctx, db, names)
 	if err != nil || len(keys) != 2 || !reflect.DeepEqual(keys.Columns("lines"), [][]string{{"id"}}) || !reflect.DeepEqual(keys.Columns("offers"), [][]string{{"offer", "item"}}) || names[0] != "lines" {
 		t.Fatal("scoped indexes or INCLUDE columns", keys, err)

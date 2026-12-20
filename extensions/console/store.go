@@ -46,13 +46,13 @@ func (my versionStore) migrate(ctx context.Context) error {
 	if !ok {
 		return errors.New("unsupported configuration database")
 	}
-	cols, err := my.d.Columns(ctx, my.db, configTable)
+	cols, err := catalog.TableColumns(ctx, my.db, my.d, configTable)
 	if err != nil {
 		return err
 	}
 	if len(cols) == 0 {
 		_, createErr := my.db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+configTable+" (module VARCHAR(63) NOT NULL, revision BIGINT NOT NULL, kind VARCHAR(8) NOT NULL, format_version SMALLINT NOT NULL, document "+d.ConfigText()+" NOT NULL, source_revision BIGINT, actor VARCHAR(255) NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(module, revision))")
-		cols, err = my.d.Columns(ctx, my.db, configTable)
+		cols, err = catalog.TableColumns(ctx, my.db, my.d, configTable)
 		if err != nil || len(cols) == 0 {
 			return errors.Join(createErr, err, errors.New("configuration table unavailable"))
 		}

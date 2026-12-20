@@ -15,10 +15,16 @@ func (my Dialect) PolygonFilter(ctx context.Context, db *sql.DB, table, column s
 	var valid int
 	if err := db.QueryRowContext(ctx, `SELECT 1 FROM pragma_table_xinfo(?,'main')
  WHERE name=? AND upper(type)='GEOJSON_POLYGON' AND EXISTS
- (SELECT 1 FROM pragma_function_list WHERE name='gql_polygon' AND narg=3)`, table, column).Scan(&valid); err != nil {
+ (SELECT 1 FROM pragma_function_list WHERE name='gql_polygon' AND narg=4)`, table, column).Scan(&valid); err != nil {
 		return nil, fmt.Errorf("%s.%s requires GEOJSON_POLYGON and the extended SQLite driver: %w", table, column, err)
 	}
-	return func(op, col, param string) string { return "gql_polygon('" + op + "'," + col + "," + param + ")" }, nil
+	return polygonPredicate("Polygon"), nil
+}
+
+func polygonPredicate(kind string) catalog.PolygonPredicate {
+	return func(op, col, param string) string {
+		return "gql_polygon('" + kind + "','" + op + "'," + col + "," + param + ")"
+	}
 }
 
 type polygonTest func(geom.Geometry) (bool, error)
@@ -45,6 +51,8 @@ func preparePolygon(op, param string) (polygonTest, error) {
 		return p.Within, nil
 	case "Covers":
 		return p.CoveredBy, nil
+	case "Within":
+		return p.Contains, nil
 	case "CoveredBy":
 		return p.Covers, nil
 	case "Touches":
@@ -59,7 +67,7 @@ func registerPolygon(conn *sqlite3.SQLiteConn) error {
 	if err != nil {
 		return err
 	}
-	return conn.RegisterFunc("gql_polygon", func(op string, v any, param string) (any, error) {
+	return conn.RegisterFunc("gql_polygon", func(kind, op string, v any, param string) (any, error) {
 		var raw []byte
 		switch x := v.(type) {
 		case []byte:
@@ -72,11 +80,11 @@ func registerPolygon(conn *sqlite3.SQLiteConn) error {
 		if len(raw) == 0 {
 			return nil, nil
 		}
-		poly, err := geom.UnmarshalGeoJSON(raw)
-		if err != nil || !poly.IsPolygon() || poly.IsEmpty() || poly.CoordinatesType() != geom.DimXY {
+		shape, err := geom.UnmarshalGeoJSON(raw)
+		if err != nil || shape.Type().String() != kind || shape.IsEmpty() || shape.CoordinatesType() != geom.DimXY {
 			return nil, nil
 		}
-		min, max, valid := poly.Envelope().MinMaxXYs()
+		min, max, valid := shape.Envelope().MinMaxXYs()
 		if !valid || min.X < -180 || max.X > 180 || min.Y < -90 || max.Y > 90 {
 			return nil, nil
 		}
@@ -91,6 +99,6 @@ func registerPolygon(conn *sqlite3.SQLiteConn) error {
 				cache.Add(k, test)
 			}
 		}
-		return test(poly)
+		return test(shape)
 	}, true)
 }

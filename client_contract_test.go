@@ -13,22 +13,12 @@ import (
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	"gitee.com/ichaly/gql2sql/dialect/sqlite/extended"
 	"gitee.com/ichaly/gql2sql/tests/client"
 )
 
 // Use an independent client over HTTP, including the actual subscription transport.
 func TestGraphQLClient(t *testing.T) {
-	clientDatabases(t, checkGraphQLClient)
-}
-
-func clientDatabases(t *testing.T, check func(*testing.T, *sql.DB, catalog.Dialect)) {
-	testDatabases(t, check)
-	t.Run("extended", func(t *testing.T) {
-		db := database(t, extended.Driver, ":memory:")
-		db.SetMaxOpenConns(1)
-		check(t, db, extended.Dialect{})
-	})
+	allDatabases(t, checkGraphQLClient)
 }
 
 func checkGraphQLClient(t *testing.T, db *sql.DB, d catalog.Dialect) {
@@ -71,7 +61,8 @@ func checkGraphQLClient(t *testing.T, db *sql.DB, d catalog.Dialect) {
  WHERE tenant='A'`).Scan(&squares); err != nil || squares != 8 {
 		t.Fatal(err, squares)
 	}
-	runClient(t, endpoints, "engine", strconv.FormatBool(regex), strconv.FormatBool(stats), strconv.FormatFloat(squares, 'g', -1, 64))
+	enum, _ := d.(catalog.ScalarCasts).ScalarCasts()
+	runClient(t, endpoints, "engine", enum, strconv.FormatBool(regex), strconv.FormatBool(stats), strconv.FormatFloat(squares, 'g', -1, 64))
 	// The failed second root must roll back the first, and neither tenant nor
 	// the private column may change during the authorized writes.
 	var total, matched int
@@ -131,7 +122,7 @@ func checkSpecClient(t *testing.T, e *engine.Engine, docs map[string][]string, i
 }
 
 func TestGuideClient(t *testing.T) {
-	clientDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+	allDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
 		for _, table := range []struct{ name, fields, rows string }{
 			{"users", "name VARCHAR(8)", "(7,'A','Ada'),(8,'B','Bob')"},
 			{"customers", "user_id INTEGER,FOREIGN KEY(user_id) REFERENCES users(id)", "(11,'A',7),(12,'B',8)"},

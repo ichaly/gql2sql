@@ -158,8 +158,21 @@ func (my *directory) tables(ctx context.Context, metadata catalog.ColumnReader, 
 	if d := my.base.Discovery; d != nil {
 		exclude = d.Exclude
 	}
-	refs, _ := metadata.(catalog.Relations)
-	foreign, loaders := selected("foreignKeys"), selected("loaders")
+	var refs catalog.RelationSets
+	if reader, ok := metadata.(catalog.Relations); ok && selected("foreignKeys") {
+		refs, err = reader.Relations(ctx, my.db, tables)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var fields catalog.ColumnSets
+	if columns || locked {
+		fields, err = metadata.Columns(ctx, my.db, tables)
+		if err != nil {
+			return nil, err
+		}
+	}
+	loaders := selected("loaders")
 	result := make([]tableInfo, len(tables))
 	for i, table := range tables {
 		info := &result[i]
@@ -171,24 +184,13 @@ func (my *directory) tables(ctx context.Context, metadata catalog.ColumnReader, 
 		if loaders && len(my.loaders[table]) > 0 {
 			info.Loaders = slices.Sorted(maps.Keys(my.loaders[table]))
 		}
-		if foreign && refs != nil {
-			info.ForeignKeys, _, err = refs.Relations(ctx, my.db, table)
-			if err != nil {
-				return nil, err
-			}
-		}
+		info.ForeignKeys = refs[table].Single
 		rule := my.rules[table]
 		info.Locked = my.base.Resources != nil && rule == nil
 		if rule != nil && rule.View != nil {
 			info.ViewKey = rule.View.Key
 		}
-		if !columns && !locked {
-			continue
-		}
-		cols, err := metadata.Columns(ctx, my.db, table)
-		if err != nil {
-			return nil, err
-		}
+		cols := fields[table]
 		if columns {
 			info.Columns = make([]columnInfo, len(cols))
 		}

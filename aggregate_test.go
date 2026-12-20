@@ -84,6 +84,55 @@ func TestAggregateExpression(t *testing.T) {
 				}
 			}
 		})
+		t.Run("operators", func(t *testing.T) {
+			enum, _ := d.(catalog.ScalarCasts).ScalarCasts()
+			doc := `query Formula($factor:Float!,$kind:` + enum + `!){
+ sales{
+  converted:aggregate(expr:{sum:{cast:{expr:{column:qty},as:$kind}}})
+  twice:aggregate(expr:{cast:{as:double,expr:{sum:{column:cost}}}})
+  present:aggregate(expr:{count:{nullIf:[{column:cost},{value:3}]}})
+  filled:aggregate(expr:{sum:{coalesce:[{column:cost},{column:score},{value:$factor}]}})
+  delta:aggregate(expr:{sum:{sub:[{column:qty},{column:cost},{value:$factor}]}})
+  product:aggregate(expr:{sum:{mul:[{column:cost},{value:$factor},{column:qty}]}})
+  total:aggregate(expr:{sum:{add:[{column:qty},{column:cost},{value:$factor}]}})
+  share:aggregate(expr:{div:[{count:{column:cost}},{count:{column:qty}},{value:$factor}]})
+  remainder:aggregate(expr:{sum:{mod:[{neg:{column:qty}},{value:4},{value:$factor}]}})
+  negative:aggregate(expr:{neg:{sum:{coalesce:[{column:qty}]}}})
+  visible:aggregate(expr:{sum:{coalesce:[{related:{rate:{column:price}}},{value:-1}]}})
+  empty:aggregate(expr:{count:{mod:[{column:qty},{value:0}]}})
+  zero:aggregate(expr:{div:[{sum:{column:qty}},{value:3},{value:0}]})
+  same:aggregate(expr:{nullIf:[{sum:{column:qty}},{value:11}]})
+ }
+}`
+			const control = `SELECT SUM(qty),SUM(cost),COUNT(NULLIF(cost,3)), SUM(COALESCE(cost,score,2)), SUM(qty-cost-2),
+ SUM(cost*2*qty),SUM(qty+cost+2),COUNT(cost)*1.0/COUNT(qty)/2,SUM((-qty)%4%2),-SUM(qty),
+ SUM(COALESCE(rates.price,-1)),COUNT(NULL),NULL,NULLIF(SUM(qty),11)
+ FROM sales LEFT JOIN rates ON rates.id=sales.rate_id AND rates.tenant_id=sales.tenant_id AND rates.enabled=1
+ WHERE sales.tenant_id='A'`
+			args := map[string]any{"factor": 2.0, "kind": "integer"}
+			before := counter.queries.Load()
+			rows := success(t, e.ExecuteOn(ctx, counter, doc, "", args))["sales"].([]any)
+			if len(rows) != 1 || len(rows[0].(map[string]any)) != 14 || counter.queries.Load() != before+1 {
+				t.Fatal(rows)
+			}
+			checkWindowSQL(t, db, rows, "converted twice present filled delta product total share remainder negative visible empty zero same", control)
+			checkSpecClient(t, e, map[string][]string{"formula": {"", "", doc, `{"factor":2,"kind":"integer"}`}}, "formula")
+			check(`{sales(where:{id:{eq:999}}){n:aggregate(expr:{count:{column:cost}}) s:aggregate(expr:{sum:{neg:{column:qty}}})}}`, `{"sales":[{"n":0,"s":null}]}`, nil)
+			before = counter.queries.Load()
+			for _, key := range []string{"cost", "qty", "price", "score"} {
+				if len(e.ExecuteOn(context.WithValue(ctx, block{}, key), counter, doc, "", args).Errors) == 0 {
+					t.Fatal("forbidden formula", key)
+				}
+			}
+			for _, op := range []string{"cast:{expr:{column:qty},as:unknown}", "coalesce:[]", "mod:[{column:qty}]", "nullIf:[{column:qty}]", "nullIf:[{column:qty},{value:1},{value:2}]", "count:{column:qty}", "neg:{sum:{column:qty}}"} {
+				if len(e.ExecuteOn(ctx, counter, "{sales{aggregate(expr:{sum:{"+op+"}})}}", "", nil).Errors) == 0 {
+					t.Fatal(op)
+				}
+			}
+			if counter.queries.Load() != before {
+				t.Fatal("invalid formula ran SQL")
+			}
+		})
 		const conditional = `query Conditional($n:Int!){
  sales{
   total:aggregate(expr:{sum:{case:{arms:[
@@ -524,6 +573,78 @@ func TestAggregatePaths(t *testing.T) {
 		}
 		if counter.queries.Load() != 1 {
 			t.Fatal(counter.queries.Load())
+		}
+	})
+}
+
+func TestScalarExpression(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE rates(id INTEGER PRIMARY KEY,tenant_id VARCHAR(8),factor VARCHAR(16))")
+		defer exec(t, db, "DROP TABLE rates")
+		exec(t, db, "CREATE TABLE samples(id INTEGER PRIMARY KEY,tenant_id VARCHAR(8),rate_id INTEGER,code VARCHAR(16),stamp DATE,price SMALLINT,secret VARCHAR(8), FOREIGN KEY(rate_id) REFERENCES rates(id))")
+		defer exec(t, db, "DROP TABLE samples")
+		exec(t, db, "INSERT INTO rates VALUES(1,'A','3'),(2,'B','7')")
+		exec(t, db, `INSERT INTO samples VALUES
+   (1,'A',1,'10.5','2026-01-01',3,'9'),(2,'A',1,'skip',NULL,4,'9'),(3,'A',NULL,NULL,'2026-02-01',5,'9'),(4,'A',2,'2.5',NULL,6,'9'),(5,'B',2,'100',NULL,8,'9')`)
+		type block struct{}
+		cfg := engine.Config{Resources: []engine.Resource{
+			{Table: "samples", Tenant: "tenant_id", Fields: []string{"id", "rate_id", "code", "stamp", "price", "secret"}, Groups: []string{"stamp", "code"}, Sums: []string{"price"}, Relations: map[string]string{"rate": "rate_id"}},
+			{Table: "rates", Tenant: "tenant_id", Fields: []string{"id", "factor"}, Groups: []string{"factor"}, Sums: []string{}},
+		}, Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+			if key, ok := ctx.Value(block{}).(string); ok && (slices.Contains(a.Measures, key) || slices.Contains(a.Reads, key)) {
+				return engine.Grant{}, errors.New("denied")
+			}
+			return policy(ctx, a)
+		}}
+		cfg.OnError = func(_ context.Context, err error) { t.Log(err) }
+		api := restoredEngine(t, db, d, cfg, setup(t, db, d, &cfg))
+		ctx := context.WithValue(t.Context(), identity{}, "A")
+		enum, types := d.(catalog.ScalarCasts).ScalarCasts()
+		doc := `query Scalar($skip:String!,$type:` + enum + `!){
+    samples{
+      total:aggregate(expr:{sum:{cast:{as:$type,expr:{nullIf:[{attribute:code},{text:$skip}]}}}})
+      typed:aggregate(expr:{count:{cast:{as:text,expr:{attribute:stamp}}}})
+      hits:aggregate(expr:{count:{attribute:code}})
+      fallback:aggregate(expr:{count:{coalesce:[{attribute:code},{text:"missing"}]}})
+      numeric:aggregate(expr:{sum:{mul:[{cast:{as:integer,expr:{related:{rate:{attribute:factor}}}}},{column:price}]}})
+      choice:aggregate(expr:{count:{case:{arms:[{when:{price:{lt:5}},then:{attribute:code}}]}}})
+    }
+    rates{total:aggregate(expr:{sum:{cast:{as:integer,expr:{attribute:factor}}}})}
+  }`
+		const variables = `{"skip":"skip","type":"decimal"}`
+		checkSpecClient(t, api, map[string][]string{"scalar": {"", "", doc, variables}}, "scalar")
+		vars := map[string]any{"type": "decimal", "skip": "skip"}
+		count := &counting{Runner: db}
+		values := success(t, api.ExecuteOn(ctx, count, doc, "", vars))
+		checkWindowSQL(t, db, values["samples"].([]any), "total typed hits fallback numeric choice", `SELECT
+  SUM(CAST(NULLIF(s.code,'skip') AS DECIMAL(10,2))), COUNT(s.stamp),COUNT(s.code),COUNT(COALESCE(s.code,'missing')),SUM(CAST(r.factor AS DECIMAL(10,2))*s.price),COUNT(CASE WHEN price<5 THEN code END)
+  FROM samples s LEFT JOIN rates r ON s.rate_id=r.id AND r.tenant_id='A' WHERE s.tenant_id='A'`)
+		checkWindowSQL(t, db, values["rates"].([]any), "total", "SELECT SUM(CAST(factor AS DECIMAL(10,2))) FROM rates WHERE tenant_id='A'")
+		if count.queries.Load() != 1 {
+			t.Fatal(count.queries.Load())
+		}
+		if _, ok := types["date"]; ok {
+			date := success(t, api.ExecuteOn(ctx, count, `{samples{n:aggregate(expr:{count:{cast:{as:date,expr:{attribute:stamp}}}})}}`, "", nil))
+			checkWindowSQL(t, db, date["samples"].([]any), "n", "SELECT count(stamp) FROM samples WHERE tenant_id='A'")
+		}
+		before := count.queries.Load()
+		for _, col := range []string{"factor", "stamp", "code", "rate_id"} {
+			res := api.ExecuteOn(context.WithValue(ctx, block{}, col), count, doc, "", vars)
+			if len(res.Errors) == 0 {
+				t.Fatal(col)
+			}
+		}
+		for _, op := range []string{
+			"sum:{attribute:code}", "sum:{mul:[{attribute:code},{column:price}]}", "sum:{cast:{as:text,expr:{column:price}}}",
+			"count:{attribute:secret}", "count:{attribute:id}", "count:{attribute:price}", "count:{attribute:tenantId}",
+			"sum:{cast:{as:double,expr:{attribute:rateId}}}", "count:{neg:{attribute:code}}", "sum:{add:[{column:price},{boolean:true}]}", "count:{mul:[{attribute:code},{value:2}]}",
+		} {
+			if res := api.ExecuteOn(ctx, count, "{samples{aggregate(expr:{"+op+"})}}", "", nil); len(res.Errors) == 0 {
+				t.Fatal(op, res.Data)
+			}
+		}
+		if before != count.queries.Load() {
+			t.Fatal("rejected formula ran SQL", count.queries.Load()-before)
 		}
 	})
 }

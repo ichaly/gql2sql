@@ -13,13 +13,25 @@ go test -run "^TestSQLiteIntegerPrecision$" -v .
 | `catalog.Dialect` | 列名、标准化类型、是否必填、有默认值、主键、生成列，以及标识符引用和绑定参数语法 | 构建资源、输入类型、生成 SQL |
 | `catalog.NestedSQL` | 行和集合的 JSON 编码、顺序聚合 | 自定义方言通过此接口支持同库嵌套投影；可用 `catalog.JSONDates` 适配驱动时间转换 |
 | `catalog.Tables` | 当前命名空间中的普通表 | 自动发现入口 |
-| `catalog.Relations` | 单列外键的来源列、目标表和目标列 | 生成对象关联 |
-| `catalog.CompositeRelations` | 按约束组织、依次对应的本地列与目标列 | PostgreSQL 开启复合表读取后生成正向与反向字段 |
+| `catalog.Relations` | 按来源表、约束和列位置组织的单列与复合外键 | 生成正向与反向关联，推导多对多 |
 | `catalog.UniqueKeys` | 按物理表分组的无条件唯一索引列 | 推断多对多、校验关联替换、发现冲突回读键 |
 
-自定义方言实现 `UniqueKeys(context.Context, *sql.DB, []string) (catalog.KeySets, error)`。原先接收单个表名的实现需要改签名，否则不会被识别。结果以请求中的物理表名为键，每个索引按键列顺序排列。排除部分索引和附加列，PostgreSQL 排除表达式索引，SQLite 和 MySQL 在表达式位置保留空列名，避免把索引中的普通列误当成独立唯一键。
+## 接入自定义方言
 
-三种内置方言用一个 JSON 参数传入表名。实时构建仅收集关联表和可用冲突回读的候选表，去重后一次读取。目录快照采集和控制台分别按自己的表清单批量读取。空清单和快照恢复均不查询唯一索引。
+列、外键和唯一索引都按物理表名集合读取。原来逐表读取的 Go 方言需要更新方法签名。宿主只使用内置方言调用 `gql2sql.New` 时无需改配置。
+
+```go
+Columns(context.Context, *sql.DB, []string) (catalog.ColumnSets, error)
+Relations(context.Context, *sql.DB, []string) (catalog.RelationSets, error)
+UniqueKeys(context.Context, *sql.DB, []string) (catalog.KeySets, error)
+```
+
+- `Columns` 是必需方法，按物理列顺序返回。只取单表可以用 `catalog.TableColumns(ctx, db, d, name)`。
+- 依赖外键时实现 `Relations`。每张表的 `Single` 对应单列外键，`Composite` 每组对应一条复合约束，组内保留键列顺序。同名或同编号的约束不能跨表拼接。
+- 需要唯一键推断或校验时实现 `UniqueKeys`。排除部分索引和附加列，保留索引标识和列顺序。PostgreSQL 排除表达式索引，SQLite 和 MySQL 在表达式位置保留空列名，避免把普通列误当成独立唯一键。
+- 三种内置方言分别为每类元数据绑定一个 JSON 表名参数。空清单和快照恢复均不访问数据库。控制台只按选中的字段读取当前页，触发器迁移只读取跟踪的资源。快照序列化格式仍为 2。
+
+## 列类型
 
 默认以 GraphQL ID 公开单列主键。普通列按方言读出的类型映射：
 

@@ -11,7 +11,6 @@ import (
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	gql "github.com/gql-go/graphql"
-	"github.com/gql-go/graphql/language/ast"
 )
 
 var conflictMode = gql.NewEnum(gql.EnumConfig{Name: "Conflict", Values: gql.EnumValueConfigMap{
@@ -33,10 +32,10 @@ func (my *tableSchema) conflictDescription() string {
 				continue
 			}
 			preset := slices.Contains(m.Presets, f)
-			if m.types[f] == nil || (!preset && !slices.Contains(m.Writable, f)) || my.bindings[f] != "" || m.TextInputs[f].Resolve != nil || m.Arrays[f].Type != nil || m.types[f] == jsonColumn {
+			if m.exposed[f].scalar == nil || (!preset && !m.exposed[f].writable) || my.bindings[f] != "" || m.TextInputs[f].Resolve != nil || m.Arrays[f].Type != nil || m.exposed[f].scalar == jsonColumn {
 				break
 			}
-			name := my.names[f]
+			name := my.name(f)
 			if preset {
 				name += "（服务端）"
 			}
@@ -64,14 +63,14 @@ func (my *tableSchema) conflictTarget(items []any) (*catalog.UniqueKey, error) {
 	}
 	input, _ := items[0].(map[string]any)
 	m := my.model
-	if input[my.names[m.key]] != nil {
+	if input[my.name(m.key)] != nil {
 		return &catalog.UniqueKey{Columns: m.keys}, nil
 	}
 	var target *catalog.UniqueKey
 	for i := range m.conflictKeys {
 		index := &m.conflictKeys[i]
 		if slices.ContainsFunc(index.Columns, func(f string) bool {
-			return f != m.Tenant && input[my.names[f]] == nil && !slices.Contains(m.Presets, f)
+			return f != m.Tenant && input[my.name(f)] == nil && !slices.Contains(m.Presets, f)
 		}) {
 			continue
 		}
@@ -95,9 +94,9 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 	key := m.columns[m.key]
 	_, returnsKey := e.dialect.(interface{ ReturningKey(string) string })
 	canGenerateKey := key.Generated || key.Default && returnsKey
-	create := m.allows("create") && (m.discovered || len(m.Writable) > 0) && (canGenerateKey || m.types[m.key] != nil)
+	create := m.allows("create") && (m.discovered || len(m.Writable) > 0) && (canGenerateKey || m.hasSingleID())
 	for name, c := range m.columns {
-		if c.Required && !c.Default && !c.Generated && name != m.key && name != m.Tenant && !slices.Contains(m.Writable, name) && !slices.Contains(m.Presets, name) && m.derivedSource(name) == "" {
+		if c.Required && !c.Default && !c.Generated && name != m.key && name != m.Tenant && !m.exposed[name].writable && !slices.Contains(m.Presets, name) && m.derivedSource(name) == "" {
 			create = false
 		}
 	}
@@ -105,7 +104,7 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 	describe := func(f, description string) string {
 		if a := m.Arrays[f]; a.Column != "" {
 			target := my.relations[my.bindings[f]].target
-			return "用可见记录的 " + target.model.typeName + "." + target.names[a.Column] + " 列表整体替换关联。"
+			return "用可见记录的 " + target.model.typeName + "." + target.name(a.Column) + " 列表整体替换关联。"
 		}
 		return description
 	}
@@ -119,22 +118,22 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 			}
 			row[name] = &gql.InputObjectFieldConfig{Type: typ, Description: describe(f, "写入 "+f+"。"+m.TextInputs[f].Description)}
 		}
-		if m.types[m.key] != nil {
+		if m.hasSingleID() {
 			var typ gql.Input = gql.ID
 			if !canGenerateKey {
 				typ = required(typ)
 			}
-			row[my.names[m.key]] = &gql.InputObjectFieldConfig{Type: typ, Description: "新记录的主键。标为可选时可由数据库生成。"}
+			row[my.name(m.key)] = &gql.InputObjectFieldConfig{Type: typ, Description: "新记录的主键。标为可选时可由数据库生成。"}
 		}
 		if len(row) > 0 {
 			my.insertFields = row
 			typ := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "InsertRow", Description: "新增记录。租户及行策略的固定值由服务端填写。", Fields: my.withChildren("")})
 			my.insert = typ
-			if _, ok := e.dialect.(catalog.ConflictGetter); ok && m.types[m.key] != nil && m.allows("list") {
+			if _, ok := e.dialect.(catalog.ConflictGetter); ok && m.hasSingleID() && m.allows("list") {
 				args["onConflict"] = inputArg(conflictMode, my.conflictDescription())
 			}
-			args["insert"] = inputArg(gql.NewList(required(typ)), "新增一条或多条记录并返回可见结果。批量新增可逐行省略可选字段，主键应全部显式提供或全部由数据库生成。")
-			if update && m.types[m.key] != nil {
+			args["insert"] = inputArg(listOf(typ), "新增一条或多条记录并返回可见结果。批量新增可逐行省略可选字段，主键应全部显式提供或全部由数据库生成。")
+			if update && m.hasSingleID() {
 				upsertFields := maps.Clone(row)
 				for _, f := range my.writeKeys {
 					name, typ := my.writeInput(f, false)
@@ -143,7 +142,7 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 					}
 					upsertFields[name] = &gql.InputObjectFieldConfig{Type: typ, Description: describe(f, "绑定可见的关联记录。")}
 				}
-				upsertFields[my.names[m.key]] = &gql.InputObjectFieldConfig{Type: required(gql.ID), Description: "冲突目标，必须显式提供主键。"}
+				upsertFields[my.name(m.key)] = &gql.InputObjectFieldConfig{Type: required(gql.ID), Description: "冲突目标，必须显式提供主键。"}
 				upsert := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "UpsertRow", Description: "按主键写入一条记录。", Fields: upsertFields})
 				args["upsert"] = inputArg(upsert, "按显式主键新增或更新记录，需要同时拥有创建和更新权限。")
 			}
@@ -157,16 +156,16 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 		}
 		patch := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Patch", Description: "只更新提供的列。可空列可显式传 null 清空。", Fields: fields})
 		args["update"] = inputArg(patch, "修改匹配记录并返回可读结果。")
-		if m.types[m.key] != nil {
+		if m.hasSingleID() {
 			if m.SortField != "" {
-				args["moveTo"] = inputArg(gql.ID, "将 id 指定的记录移到目标记录的位置，按 "+my.names[m.SortField]+" 升序调整可读且可修改的记录。仅回读移动的记录。")
+				args["moveTo"] = inputArg(gql.ID, "将 id 指定的记录移到目标记录的位置，按 "+my.name(m.SortField)+" 升序调整可读且可修改的记录。仅回读移动的记录。")
 			}
 			change := gql.NewInputObject(gql.InputObjectConfig{Name: m.typeName + "Change", Fields: gql.InputObjectConfigFieldMap{
 				"id":       {Type: required(gql.ID), Description: "待更新的记录主键。"},
 				"patch":    {Type: required(patch), Description: "当前记录需要更新的列。"},
 				"expected": {Type: my.where, Description: "该主键在更新前须满足的条件。任意一项不匹配时整批失败，检查先于根 where 筛选。"},
 			}})
-			args["changes"] = inputArg(gql.NewList(required(change)), "按主键批量设置不同的值，最多 200 项。可用 where 进一步筛选。重复或不可用的主键使整批失败。")
+			args["changes"] = inputArg(listOf(change), "按主键批量设置不同的值，最多 200 项。可用 where 进一步筛选。重复或不可用的主键使整批失败。")
 		}
 
 	}
@@ -177,15 +176,17 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 		return gql.Field{}
 	}
 	args["returnRows"] = &gql.ArgumentConfig{Type: gql.Boolean, DefaultValue: true, Description: "设为 false 时不回读记录，成功后返回空列表。不能与 orderBy、returning 或 onConflict 合用。"}
-	args["orderBy"] = inputArg(my.args["orderBy"].Type, "仅对返回的可见行排序，不影响写入范围和顺序。")
+	if order := my.args["orderBy"]; order != nil {
+		args["orderBy"] = inputArg(order.Type, "仅对返回的可见行排序，不影响写入范围和顺序。")
+	}
 	if args["update"] != nil || args["delete"] != nil {
 		args["expectedCount"] = inputArg(gql.Int, "按 where 更新或删除时核对可写目标总数。须为正整数，超过 200 行仅允许 returnRows:false 且不含关联操作。")
 		args["where"] = inputArg(my.where, "更新、删除时与 id 二选一。")
-		if m.types[m.key] != nil {
+		if m.hasSingleID() {
 			args["id"] = inputArg(gql.ID, "按主键更新或删除，与 where 二选一。")
 		}
 	}
-	return gql.Field{Type: required(gql.NewList(required(my.row))), Args: args, Description: "选择一种写操作并返回可读行，支持选择普通字段和关联。多个 mutation 根字段按文档顺序执行，失败一起回滚。", Resolve: func(p gql.ResolveParams) (any, error) {
+	return gql.Field{Type: my.resultList, Args: args, Description: "选择一种写操作并返回可读行，支持选择普通字段和关联。多个 mutation 根字段按文档顺序执行，失败一起回滚。", Resolve: func(p gql.ResolveParams) (any, error) {
 		return my.writeTable(e, p)
 	}}
 }
@@ -220,14 +221,13 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 	if err != nil {
 		return nil, err
 	}
-	// Never pass child keys into the parent update. They only expand the
-	// read set after every requested key has been locked and validated.
-	var children []any
+	// Validate the input before writing. Resolve the child keys only after locking.
+	var children []*relationWrite
 	if returning, ok := p.Args["returning"].(map[string]any); ok {
 		for name, writes := range links {
-			if my.relations[name].target == my {
-				for _, w := range writes {
-					children = append(children, w.ids...)
+			if my.relations[name].target == my && writes[0].action != "related" {
+				for i := range writes {
+					children = append(children, &writes[i])
 				}
 			}
 		}
@@ -247,7 +247,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		return my.changeBatch(e, p, runner, filter, nil)
 	}
 	if id := p.Args["id"]; id != nil {
-		filter = map[string]any{my.names[m.key]: map[string]any{"eq": id}}
+		filter = map[string]any{my.name(m.key): map[string]any{"eq": id}}
 		hasWhere = true
 	}
 	if (op == "update" || op == "delete") != hasWhere {
@@ -275,7 +275,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 		}
 		if len(links) > 0 {
 			s := statement{dialect: e.dialect}
-			s.match(m.key, "=", ids[0])
+			s.match(m.key, ids[0])
 			if _, err := my.updateRelated(p.Context, e, runner, &s, links, nil, ""); err != nil {
 				return nil, err
 			}
@@ -304,7 +304,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 			return nil, err
 		}
 		if op == "update" && len(my.selfKeys) > 0 {
-			if _, err := my.dependencies(e, p.Context, runner, []map[string]any{patch}); err != nil {
+			if _, err := my.dependencies(e, p.Context, runner, []map[string]any{patch}, g.Tenant); err != nil {
 				return nil, err
 			}
 		}
@@ -332,23 +332,23 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 			}
 		}
 		if op == "update" && (len(my.objects) > 0 || len(my.rowWrites) > 0 || len(my.writeKeys) > 0 || len(m.TextInputs) > 0) {
-			if err := my.bindRows(e, p.Context, runner, []map[string]any{patch}, 0, nil); err != nil {
+			if err := my.bindRows(e, p.Context, runner, []map[string]any{patch}, 0, g.Tenant, nil); err != nil {
 				return nil, err
 			}
 		}
 		// Checked writes without a result already hold the complete target set.
 		if !checked || !discard {
-			if data, used, err := my.directChange(e, p, runner, op, patch, g, filter, ids); used || err != nil {
+			if data, used, err := my.directChange(e, p, runner, op, patch, g, *s, ids); used || err != nil {
 				return data, err
 			}
 		}
 		if len(ids) == 0 {
-			id := equalValue(filter[my.names[m.key]])
+			id := equalValue(filter[my.name(m.key)])
 			if op == "update" && len(filter) == 1 && id != nil && !m.checksPatch(patch) {
 				// No pre-read: restrict the returned key to the update grant as well.
 				ids, scopes = []any{id}, []Grant{g}
 			} else {
-				ids, err = my.lockKeys(p.Context, e, runner, s)
+				ids, err = my.lockMatchingKeys(p.Context, e, runner, s, "", 0)
 				if err != nil {
 					return nil, err
 				}
@@ -371,7 +371,10 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 			return before, nil
 		}
 	}
-	return my.returnRows(e, p, runner, append(ids, children...), scopes...)
+	for _, w := range children {
+		ids = append(ids, w.ids...)
+	}
+	return my.returnRows(e, p, runner, ids, scopes...)
 }
 
 // bindWrites reports whether binding may change state before the main write.
@@ -385,10 +388,6 @@ func (my *tableSchema) bindWrites(row map[string]any) bool {
 	return false
 }
 
-func (my *tableSchema) lockKeys(ctx context.Context, e *Engine, runner Runner, s *statement) ([]any, error) {
-	return my.lockMatchingKeys(ctx, e, runner, s, "", 0)
-}
-
 // Preserve a row for every authorized key, including those excluded by a batch filter.
 func (my *tableSchema) lockMatchingKeys(ctx context.Context, e *Engine, runner Runner, s *statement, condition string, limit int) ([]any, error) {
 	q := s.dialect.Quote
@@ -396,15 +395,15 @@ func (my *tableSchema) lockMatchingKeys(ctx context.Context, e *Engine, runner R
 	if condition != "" {
 		key = "CASE WHEN " + condition + " THEN " + key + " END"
 	}
-	return e.queryKeys(ctx, runner, my.lockQuery(s, key, limit), s.args, nil)
+	return e.queryKeys(ctx, runner, my.model.lockQuery(s, key, limit), s.args, nil)
 }
 
-func (my *tableSchema) lockQuery(s *statement, projection string, limit int) string {
-	query := "SELECT " + projection + " FROM " + catalog.TableSQL(s.dialect, my.model.Table) + s.where() + " ORDER BY " + s.dialect.Quote(my.model.key)
+func (my *model) lockQuery(s *statement, projection string, limit int) string {
+	query := "SELECT " + projection + " FROM " + catalog.TableSQL(s.dialect, my.Table) + s.where() + " ORDER BY " + s.dialect.Quote(my.key)
 	if limit > 0 {
 		query += " LIMIT " + fmt.Sprint(limit)
 	}
-	if lock, ok := s.dialect.(lockingDialect); ok && my.model.View == nil {
+	if lock, ok := s.dialect.(lockingDialect); ok && my.View == nil {
 		query += lock.LockRows()
 	}
 	return query
@@ -458,9 +457,9 @@ func (my *tableSchema) updateExisting(e *Engine, ctx context.Context, runner Run
 		return nil, err
 	}
 	s := statement{dialect: e.dialect}
-	s.match(m.key, "=", input[m.key])
+	s.match(m.key, input[m.key])
 	s.restrict(grant.Match)
-	ids, err := my.lockKeys(ctx, e, runner, &s)
+	ids, err := my.lockMatchingKeys(ctx, e, runner, &s, "", 0)
 	if err == nil && len(ids) > 0 && len(patch) > 0 {
 		err = my.changeRows(ctx, e, runner, "update", patch, ids, grant)
 	}
@@ -552,7 +551,7 @@ func (my *tableSchema) validatePatch(patch map[string]any, g Grant) error {
 		switch {
 		case fixedColumn(g.Match, f):
 			return fmt.Errorf("cannot assign scoped field %s", f)
-		case !slices.Contains(my.model.Writable, f):
+		case !my.model.exposed[f].writable:
 			return fmt.Errorf("field %s is not writable", f)
 		case patch[f] == nil && my.model.columns[f].Required:
 			return fmt.Errorf("field %s cannot be null", f)
@@ -582,24 +581,26 @@ func (my *tableSchema) changeSQL(ctx context.Context, s *statement, op string, p
 
 // A native RETURNING can deliver scalar rows directly if the write already
 // enforces the read scope. Otherwise perform the authorized transactional read.
-func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op string, patch map[string]any, grant Grant, filter map[string]any, locked []any) ([]map[string]any, bool, error) {
+func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op string, patch map[string]any, grant Grant, s statement, locked []any) ([]map[string]any, bool, error) {
 	m := my.model
 	if op == "update" && m.checksPatch(patch) {
 		return nil, false, nil
 	}
-	var keys []string
-	var selected map[string][]*ast.Field
+	var keys, loaders []string
 	discard := p.Args["returnRows"] == false
 	if !discard {
 		if _, ok := e.dialect.(interface{ ReturningKey(string) string }); !ok || p.Args["orderBy"] != nil || p.Args["returning"] != nil {
 			return nil, false, nil
 		}
-		selected = fieldsFor(p.Info, my)
+		selected := fieldsFor(p.Info, my)
 		delete(selected, "__typename")
 		keys = sortedKeys(selected)
 		for _, f := range keys {
-			if m.types[f] == nil || m.listColumn(f) || my.conditional(f, selected[f]) {
+			if m.exposed[f].scalar == nil || m.exposed[f].list || my.conditional(f, selected[f]) {
 				return nil, false, nil
+			}
+			if m.TextInputs[f].Load != nil {
+				loaders = append(loaders, f)
 			}
 		}
 		read, err := e.authorize(p.Context, m, Access{Action: "list", Fields: keys, Reads: keys})
@@ -610,23 +611,25 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 			return nil, false, nil
 		}
 	}
-	c := tableCompiler{engine: e, dialect: e.dialect}
-	query, err := my.changeSQL(p.Context, &c.statement, op, patch, grant)
+	// Reuse the authorized predicate. Numbered binds retain their indexes.
+	// Positional drivers need patch arguments before the WHERE arguments.
+	var whereArgs []any
+	if len(locked) > 0 {
+		s = statement{dialect: e.dialect}
+	} else if op == "update" && s.positional() {
+		whereArgs, s.args = s.args, nil
+	}
+	query, err := my.changeSQL(p.Context, &s, op, patch, grant)
 	if err != nil {
 		return nil, true, err
 	}
 	if len(locked) > 0 {
-		matchIDs(&c.statement, m.key, locked)
-	} else {
-		term, err := c.predicate(p.Context, my, catalog.TableSQL(e.dialect, m.Table), filter, map[string]bool{}, 0, nil)
-		if err != nil {
-			return nil, true, err
-		}
-		c.conditions = []string{term}
+		matchIDs(&s, m.key, locked)
+		s.restrict(grant.Match)
 	}
-	c.restrict(grant.Match)
+	s.args = append(s.args, whereArgs...)
 	if discard {
-		if _, err := r.ExecContext(p.Context, query+c.where(), c.args...); err != nil {
+		if _, err := r.ExecContext(p.Context, query+s.where(), s.args...); err != nil {
 			return nil, true, e.failed(p.Context, err)
 		}
 		return []map[string]any{}, true, nil
@@ -636,11 +639,11 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		names = []string{"1"}
 		keys = []string{"_unit"}
 	}
-	rows, err := readRows(p.Context, r, query+c.where()+" RETURNING "+strings.Join(names, ","), c.args, keys)
+	rows, err := readRows(p.Context, r, query+s.where()+" RETURNING "+strings.Join(names, ","), s.args, keys)
 	if err != nil {
 		return nil, true, e.failed(p.Context, err)
 	}
-	return rows, true, e.loadFields(p.Context, m, r, rows, selected)
+	return rows, true, e.loadFields(p.Context, m, r, rows, loaders)
 }
 
 // Parent links travel alongside the input so binding never mutates or
@@ -666,6 +669,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 	ids := make([]any, len(items))
 	rows := make([]map[string]any, len(items))
 	presets := make([]map[string]any, len(items))
+	var tenant string
 	hasChildren := false
 	defaults, err := my.defaults(ctx)
 	if err != nil {
@@ -694,7 +698,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 				continue
 			}
 			if value == nil {
-				return nil, batch.at(i, fmt.Errorf("invalid insert default for %s", my.names[col]))
+				return nil, batch.at(i, fmt.Errorf("invalid insert default for %s", my.name(col)))
 			}
 			input[col] = value
 			if batch.upsert {
@@ -709,13 +713,19 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 		if err != nil {
 			return nil, batch.at(i, err)
 		}
+		if m.Tenant != "" {
+			if i > 0 && tenant != g.Tenant {
+				return nil, errors.New("inconsistent insert tenant")
+			}
+			tenant = g.Tenant
+		}
 		presets[i] = g.Match
 		rows[i] = input
 	}
 	var order []int
 	if len(my.selfKeys) > 0 {
 		var err error
-		order, err = my.dependencies(e, ctx, r, rows)
+		order, err = my.dependencies(e, ctx, r, rows, tenant)
 		if err != nil {
 			return nil, err
 		}
@@ -730,7 +740,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 			}
 		}
 	}
-	if err := my.bindRows(e, ctx, r, rows, depth, batch.at); err != nil {
+	if err := my.bindRows(e, ctx, r, rows, depth, tenant, batch.at); err != nil {
 		if _, located := err.(*inputError); !located && len(rows) == 1 {
 			return nil, batch.at(0, err)
 		}
@@ -827,139 +837,90 @@ type insertPlan struct {
 	paired    bool // each generated key must match its input
 }
 
-func insertStatementError(err error, index int, single bool) error {
-	if !single {
-		return err
-	}
-	return &inputError{error: err, arg: "insert", row: index}
-}
-
-// write executes one contiguous group and reports whether it won a conflict.
+// Reuse one statement shape for each contiguous group. When generated
+// keys must be paired with inputs, issue the same single-row statement in order.
 func (my insertPlan) write(e *Engine, ctx context.Context, r Runner, rows []map[string]any, cols []string, ids []any) (bool, error) {
-	m, target := my.model, my.target
-	s := statement{dialect: e.dialect}
-	q := s.dialect.Quote
-	returning, canReturn := e.dialect.(interface{ ReturningKey(string) string })
-	split := !my.leaf && len(rows) > 1 && ids[0] == nil && (!canReturn || my.paired || len(cols) == 0)
-	var tuples []string
+	m, d := my.model, e.dialect
+	returning, canReturn := d.(interface{ ReturningKey(string) string })
+	generate := !my.leaf && ids[0] == nil
+	size := len(rows)
+	if len(cols) == 0 || generate && (!canReturn || my.paired) {
+		size = 1
+	}
+	// Build the arguments once, independently of placeholder numbering.
+	s := statement{dialect: d, args: make([]any, 0, len(rows)*len(cols))}
 	for _, row := range rows {
-		// Individual inserts reuse the first tuple's placeholders.
-		var params []string
-		if !split || len(tuples) == 0 {
-			params = make([]string, len(cols))
+		for _, col := range cols {
+			s.args = append(s.args, s.columnArg(m, col, row[col]))
 		}
+	}
+	sql := "INSERT INTO " + catalog.TableSQL(d, m.Table)
+	if len(cols) > 0 {
 		for i, f := range cols {
-			value := row[f]
-			if patch, ok := value.(jsonPatch); ok {
-				value = jsonParameter(patch)
-			}
-			param := s.bindColumn(m, f, value)
-			if params != nil {
-				params[i] = param
-			}
+			cols[i] = d.Quote(f)
 		}
-		if params != nil {
-			tuples = append(tuples, "("+strings.Join(params, ",")+")")
-		}
+		sql += " (" + strings.Join(cols, ",") + ") VALUES " + catalog.BindRows(d, size, len(cols), 0)
+	} else if defaults, ok := d.(interface{ DefaultInsert(string) string }); ok {
+		sql = defaults.DefaultInsert(m.Table)
+	} else {
+		sql += " DEFAULT VALUES"
 	}
-	for i, f := range cols {
-		cols[i] = q(f)
+	var duplicate func(error) bool
+	if my.target != nil {
+		suffix, check := d.(catalog.ConflictGetter).ConflictGet(m.Table, *my.target)
+		sql += suffix
+		duplicate = check
 	}
-	sql := "INSERT INTO " + catalog.TableSQL(e.dialect, m.Table) + " (" + strings.Join(cols, ",") + ") VALUES " + strings.Join(tuples, ",")
-	if len(cols) == 0 {
-		sql = "INSERT INTO " + catalog.TableSQL(e.dialect, m.Table) + " DEFAULT VALUES"
-		if d, ok := e.dialect.(interface{ DefaultInsert(string) string }); ok {
-			sql = d.DefaultInsert(m.Table)
-		}
+	if generate && canReturn {
+		sql += returning.ReturningKey(m.key)
 	}
-	// Leaf rows need no generated keys. Intermediate rows must preserve
-	// the exact input-to-key mapping for the next batch.
-	if my.leaf {
-		n := 1
-		if len(cols) == 0 {
-			// DEFAULT VALUES inserts a single row.
-			n = len(rows)
-		}
-		for i := range n {
-			if _, err := r.ExecContext(ctx, sql, s.args...); err != nil {
-				return false, insertStatementError(e.failed(ctx, err), i, n == len(rows))
-			}
-		}
-		return true, nil
-	}
-	if ids[0] == nil && target == nil {
-		if canReturn {
-			sql += returning.ReturningKey(m.key)
-		}
-		size := len(ids)
-		if split {
-			size = 1
-		}
-		for start := 0; start < len(ids); start += size {
-			end := start + size
-			args := s.args[start*len(cols) : end*len(cols)]
-			if canReturn {
-				keys, err := e.queryKeys(ctx, r, sql, args, ids[:start])
-				if err != nil {
-					return false, insertStatementError(err, start, size == 1)
-				}
-				if len(keys) != end {
+	inserted := true
+	for start := 0; start < len(rows); start += size {
+		end := start + size
+		args := s.args[start*len(cols) : end*len(cols)]
+		var err error
+		if generate && canReturn {
+			var keys []any
+			keys, err = e.queryKeys(ctx, r, sql, args, ids[:start])
+			if err == nil && len(keys) != end {
+				if my.target == nil || len(keys) != 0 {
 					return false, errors.New("unexpected number of generated keys")
 				}
-			} else {
-				result, err := r.ExecContext(ctx, sql, args...)
-				if err != nil {
-					return false, insertStatementError(e.failed(ctx, err), start, true)
-				}
-				if ids[start], err = result.LastInsertId(); err != nil {
-					return false, insertStatementError(e.failed(ctx, err), start, true)
-				}
+				inserted = false
+			}
+		} else {
+			result, failure := r.ExecContext(ctx, sql, args...)
+			err = failure
+			if err != nil && duplicate != nil && duplicate(err) {
+				inserted, err = false, nil
+			} else if err == nil && my.target != nil {
+				var n int64
+				n, err = result.RowsAffected()
+				inserted = n > 0
+			}
+			if err == nil && inserted && generate {
+				ids[start], err = result.LastInsertId()
+			}
+			if err != nil {
+				err = e.failed(ctx, err)
 			}
 		}
-		return true, nil
-	}
-	var err error
-	var inserted int64
-	var duplicate func(error) bool
-	if target != nil {
-		var suffix string
-		suffix, duplicate = e.dialect.(catalog.ConflictGetter).ConflictGet(m.Table, *target)
-		sql += suffix
-	}
-	if ids[0] == nil && canReturn {
-		ids, err = e.queryKeys(ctx, r, sql+returning.ReturningKey(m.key), s.args, ids[:0])
 		if err != nil {
+			if size == 1 {
+				err = &inputError{error: err, arg: "insert", row: start}
+			}
 			return false, err
 		}
-		inserted = int64(len(ids))
-	} else {
-		result, execErr := r.ExecContext(ctx, sql, s.args...)
-		err = execErr
-		if err != nil && duplicate != nil && duplicate(err) {
-			err = nil
-		}
-		if err == nil && target != nil && result != nil {
-			inserted, err = result.RowsAffected()
-			if err == nil && inserted > 0 && ids[0] == nil {
-				ids[0], err = result.LastInsertId()
+	}
+	if my.savepoint {
+		if !inserted {
+			if _, err := r.ExecContext(ctx, "ROLLBACK TO SAVEPOINT gql_insert"); err != nil {
+				return false, e.failed(ctx, err)
 			}
 		}
-	}
-	if err == nil && target != nil {
-		if my.savepoint {
-			if inserted == 0 {
-				_, err = r.ExecContext(ctx, "ROLLBACK TO SAVEPOINT gql_insert")
-			}
-			if err == nil {
-				_, err = r.ExecContext(ctx, "RELEASE SAVEPOINT gql_insert")
-			}
-		}
-		if err == nil && inserted == 0 {
-			return false, nil
+		if _, err := r.ExecContext(ctx, "RELEASE SAVEPOINT gql_insert"); err != nil {
+			return false, e.failed(ctx, err)
 		}
 	}
-	if err != nil {
-		return false, e.failed(ctx, err)
-	}
-	return true, nil
+	return inserted, nil
 }

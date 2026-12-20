@@ -54,6 +54,23 @@
 
 [公式示例](../stats.md#条件聚合)对应 GraphJin 的 [TestExprCase](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/expr_test.go#L471)。自省按表生成 `Case` 和 `CaseArm` 输入。只允许在聚合函数内使用分支，每个分支和结果消耗公式节点预算，条件复用当前行的筛选编译、关联授权和筛选深度限制。条件不替代根查询的必需分区条件。公式排序的游标同时绑定条件、参数和关联筛选的授权范围。
 
+### 数值公式与 JSON 路径 {#numeric-formula}
+
+[上游编译器](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/expr.go#L86-L124) 允许裸列、表路径、字面量及显式操作符。按项目约定，所有公式只从 `aggregate(expr: …)` 进入。数值列与关联列由自省枚举限定，变量传给 `value` 或整个输入对象。仅测试适配器翻译上游拼写。
+
+| 上游语义 | 项目写法与取舍 | 验证 |
+|---|---|---|
+| 多项加减乘除、取余、取负 | `add`、`sub`、`mul`、`div`、`mod`、`neg`。列表保序，除数为零统一得到 null | 三库负值、连续运算和零除 |
+| 首个非空、相等置空、统计非空表达式 | `coalesce`、`nullIf`、`count`。统计权限逐项核对，所有分支都要授权 | 空集、多个聚合相除、关联行不可见、禁止任意一列时零 SQL |
+| 数值转换 | `cast: {expr: …, as: decimal}`。转换目标按数据库公开为独立枚举，网关不会合并不同的类型清单。numeric 归入 decimal。只接受公开目标，拒绝 SQL 类型字符串 | 字面量和变量、转换前后聚合、非法类型 |
+| 单列 JSON 多层路径 | 用 `JSONKeys` 登记明确路径，在公式中只引用 `column` 枚举。物理路径和整列共同受权。数字字符串仍按项目类型契约返回 null，不能隐式转数值 | 三库按原始 6 行数据验证 [JSON 聚合](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/json_key_order_test.go#L185)，另测嵌套路径、重名及拒绝整列读取 |
+
+[三库专项](../../aggregate_test.go)单次选择 14 个公式，校验一条 SQL 和完整结果。固定版本的 16 个表达式源码位置沿用原判定，JSON 聚合由适配器保留转换、求和和计数结构，实测返回 47.5 和 5。编译器位置、项目增加的运算覆盖和上游集成案例分别记账。[非数值列](../../aggregate_test.go)用 `attribute` 表示。三库同时核对日期计数、文本数字、非数值分支、关联、行授权和禁用的列。手写 SQL 给出 13、2、3、4、21、2 及 3 两个根的结果，实际只执行一条 SQL。MySQL 直接绑定文本，避免连接字符排序规则覆盖列规则。普通公式仍拒绝文本参与算术。
+
+以筛选条件扩展后、非数值列支持前的版本对照，SQLite 三轮交替测试每项 350 ms。原聚合查询 93,755 → 96,089 ns/op（+2.49%），168 allocs/op 不变。1×12、20×12、1×120 现场建模中位数分别 +2.63%、−0.25%、−1.23%，分配字节变化均在 0.2% 内。
+
+以 Schema 重构后、公式扩展前为基线，SQLite 三轮交替每项 350 ms 取中位数。聚合查询 93,675 → 95,331 ns/op（+1.77%），14,127 B/op、168 allocs/op 不变。构建 1×12、20×12、1×120 的 Schema 分别耗时 +4.38%、+2.57%、+0.65%，分配字节 +3.23%、+3.00%、+0.36%。
+
 ### 统计聚合
 
 [总体和样本统计](../operations.md#方差与标准差)复用数值列登记、指标授权和分组排序。按列名生成四个平铺字段，并在[多列聚合](../stats.md#多列聚合)输入中公开同一组统计函数。SQLite 的平方偏差和与非空计数共用一次编译的操作数，按 SQL 中的出现顺序重复绑定该操作数的参数。单独用于排序的指标也必须检查原列权限。扩展 SQLite 驱动在每个连接上登记聚合函数，使用 Welford 算法，同一列的四项指标按组[共用计数、均值与平方偏差和](22-compatibility.md#统计聚合与单列复用)。
@@ -96,6 +113,12 @@
 [三库回放](../../tests/graphjin/replay_test.go)使用上游 `TestStage3_DistinctAggregateNestedJoinThroughNonDistinctColumn`。显式转换依据自省的 `PurchasesDistinct` 枚举将 `product_id` 对应到 `productId`，常量列表和变量列表共用转换。只按商品分组却要返回购买者时，三库均在执行前指出分组缺少 `customer_id`，数据 SQL 为零。加入购买者键并按两键排序，前三组的商品、数量合计和购买者编号与独立 SQL 一致，每库执行一条数据 SQL。原用例接受编译期拒绝，严格报告只记录为 `negative-only`。
 
 ### 明细窗口
+
+2026-12-20 [动态窗口专项](../../window_fields_test.go)覆盖自省、变量、片段、别名、多窗口、租户、拒绝分区及补序等列。固定窗口和请求窗口共享排序、并列规则与 SQL 渲染。上游适配器原先只取第一列，现保留全部排序项并以同一时间下不同价格的行验证。原有断言不变。明细按 3、3、1、0 四页核对 7 行及 12 个结果项，三库每页一条 SQL。分组窗口与任意上下界帧仍需宿主预定义。
+
+SQLite 200 行、4 分区、取 20 行及 9 项计算，三轮交替各 250 ms 取中位数。共享同一窗口的排序校验和 SQL 前后为 820,365 → 818,833 ns/op、167,685 → 162,202 B/op、2,043 → 1,924 allocs/op。既有八种窗口分页耗时变化 −0.97% 至 +3.61%。日期专项发现驱动丢失窗口源列类型，修复后固定、动态及别名均与原生列的实际 SQL 值一致。订阅首帧与变更帧均通过。
+
+该批冻结版本的严格对照首次运行 PostgreSQL 202/202、MySQL 161/162、SQLite 162/162。唯一超时的 MySQL `Example_queryWithNullLiteralFilter` 在同一代码和固定夹具下独立运行，0.45 秒通过原有三个空值断言。保留首次失败，后续整组重新验收。
 
 [窗口计算字段](../operations.md#窗口计算字段)保留明细行，通过 `Computed.Window` 登记并由自省公开。[上游编译器样例](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/window_test.go#L70-L97)的分区键、顺序、累计和最近三行平均值由[三库回放](../../tests/graphjin/window_test.go)读取。测试将编译器的 `user_id` 对应到商品种子表的 `owner_id`，保留原别名并按独立 SQL 比较。多列分区使用同一份 `PartitionBy` 列表。[游标翻页](05-pagination.md#p03)保留整个可见窗口。当排序前缀属于所有选中窗口的分区键时，按[分区续页](05-pagination.md#分区续页)缩小输入范围。[窗口边界](../operations.md#窗口边界)由宿主按相对位置声明，在构建 schema 时确定。对照上游[边界定义](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/window.go#L100-L163)，支持逐行偏移、范围偏移及无界端点。测试另从[编译器](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/window_test.go#L12-L50)和[查询解析器](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/window_test.go#L27-L86)读取四条累计和六行平均原文，分别检查主键分区、货主分区、降序与单元素分区列表。
 

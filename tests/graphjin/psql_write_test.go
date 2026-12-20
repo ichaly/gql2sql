@@ -261,6 +261,15 @@ In field "users": In field "connect": Expected type "ID", found [1, 2].` {
 	connectVars := row{"product_id": 2, "data": data}
 	run(doc, connectDecl, connectVars, `{"products":[{"id":2,"name":"Apple","users":{"id":5,"fullName":"Owner","email":"test@test.com"}}]}`)
 	check("products WHERE id=2 AND name='Apple' AND price=1.25 AND user_id=5", 1)
+	// Vary only U172's selector. The SQL foreign key must change without a supplied target id.
+	exec("UPDATE pw_products SET user_id=NULL WHERE id=2")
+	raw["users"] = row{"connect": row{"email": "test@test.com"}}
+	byEmail := schema.inputKeys(raw, "ProductsPatch")
+	if !reflect.DeepEqual(byEmail, row{"name": "Apple", "price": 1.25, "users": row{"where": row{"email": email}}}) {
+		t.Fatal(byEmail)
+	}
+	run(doc, connectDecl, row{"product_id": 2, "data": byEmail}, `{"products":[{"id":2,"name":"Apple","users":{"id":5,"fullName":"Owner","email":"test@test.com"}}]}`)
+	check("products WHERE id=2 AND name='Apple' AND price=1.25 AND user_id=5", 1)
 	connectVars["product_id"] = 4
 	targetEmail = "one@test.com"
 	reject := func(want string) {

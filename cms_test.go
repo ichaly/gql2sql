@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -374,6 +375,12 @@ func TestExternalText(t *testing.T) {
 			return values, nil
 		}
 		fields["body"] = input
+		cfg.Discovery.Overrides[0].Loaders = map[string]engine.Loader{"preview": {Key: "body", Load: func(_ context.Context, _ engine.Runner, keys []string) (map[string]any, error) {
+			if !slices.Equal(keys, []string{"key-a"}) {
+				return nil, fmt.Errorf("expected physical keys, got %v", keys)
+			}
+			return map[string]any{"key-a": "A"}, nil
+		}}}
 		cfg.Extensions = []engine.Extension{cmsmeta.Register(map[string]cmsmeta.Collection{"documents": {Display: "body"}}, nil)}
 		e := setup(t, db, d, &cfg)
 		meta := success(t, e.Execute(ctx, "{cms{fields{name sortable operators}}}", "", nil))["cms"].([]any)[0].(map[string]any)
@@ -391,6 +398,24 @@ func TestExternalText(t *testing.T) {
 		rows := call(`{documents(where:{body:{eq:"a"}}){body}}`)
 		if len(rows) != 2 || loads != 1 || rows[0].(map[string]any)["body"] != "a" {
 			t.Fatal(rows, loads)
+		}
+		for _, fields := range []string{"body preview", "preview body"} {
+			record := &recordQuery{Runner: db}
+			got, _ := json.Marshal(success(t, e.ExecuteOn(ctx, record, "{documents{"+fields+"}}", "", nil)))
+			if string(got) != `{"documents":[{"body":"a","preview":"A"},{"body":"a","preview":"A"}]}` || strings.Count(record.query, d.Quote("body")) != 1 {
+				t.Fatal(fields, string(got), record.query)
+			}
+		}
+		for _, tc := range []struct{ filter, sql string }{
+			{`and:[{eq:"a"},{not:{neq:"a"}}]`, "body='key-a' AND NOT(body<>'key-a')"},
+			{`or:[{eq:"c"},{eq:"a"}]`, "body='key-c' OR body='key-a'"},
+			{`not:{eq:"a"}`, "NOT(body='key-a')"},
+		} {
+			got, _ := json.Marshal(call("{documents(where:{body:{" + tc.filter + "}}){id}}"))
+			want := orderedKeys(t, db, "SELECT id FROM documents WHERE "+tc.sql+" ORDER BY id")
+			if string(got) != string(want) {
+				t.Fatal(tc.filter, string(got), string(want))
+			}
 		}
 		for _, patch := range []string{`id:1,update:{body:"b"}`, `changes:[{id:1,patch:{body:"b"}},{id:2,patch:{body:"b"}}]`, `upsert:{id:1,body:"b"}`} {
 			rows = call("mutation{documents(" + patch + "){body}}")

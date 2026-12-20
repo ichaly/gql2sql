@@ -3,7 +3,7 @@ package gql2sql
 import "testing"
 
 func TestCoversFields(t *testing.T) {
-	a := Access{publicFields: map[string]string{"id": "id", "unit_price": "unitPrice"}}
+	a := Access{publicFields: map[string]rowField{"id": {name: "id"}, "unit_price": {name: "unitPrice"}}}
 	id := map[string]bool{"id": true}
 	price := map[string]bool{"unitPrice": true}
 	columns := []string{"id", "unit_price"}
@@ -21,7 +21,7 @@ func TestCoversFields(t *testing.T) {
 }
 
 func BenchmarkCoversFields(b *testing.B) {
-	a := Access{publicFields: map[string]string{"id": "id", "unit_price": "unitPrice", "name": "name", "stock": "stock"}}
+	a := Access{publicFields: map[string]rowField{"id": {name: "id"}, "unit_price": {name: "unitPrice"}, "name": {name: "name"}, "stock": {name: "stock"}}}
 	columns := []string{"id", "name", "unit_price", "stock"}
 	global := map[string]bool{"id": true}
 	category := map[string]bool{"name": true, "stock": true}

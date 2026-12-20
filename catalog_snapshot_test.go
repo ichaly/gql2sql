@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,12 +122,12 @@ func TestCatalogBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cols, err := reader.Columns(t.Context(), db, "notes")
+	cols, err := catalog.TableColumns(t.Context(), db, reader, "notes")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cols[0].Name = "changed"
-	cols, err = reader.Columns(t.Context(), db, "notes")
+	cols, err = catalog.TableColumns(t.Context(), db, reader, "notes")
 	if err != nil || cols[0].Name != "id" {
 		t.Fatal("shared mutable column", err)
 	}
@@ -185,19 +186,29 @@ func BenchmarkCatalog(b *testing.B) {
 	}
 }
 
-type keyBatchDialect struct {
+type batchDialect struct {
 	sqlite.Dialect
-	batches [][]string
+	columns, relations, batches [][]string
 }
 
-func (my *keyBatchDialect) UniqueKeys(ctx context.Context, db *sql.DB, tables []string) (catalog.KeySets, error) {
+func (my *batchDialect) Columns(ctx context.Context, db *sql.DB, tables []string) (catalog.ColumnSets, error) {
+	my.columns = append(my.columns, slices.Clone(tables))
+	return my.Dialect.Columns(ctx, db, tables)
+}
+
+func (my *batchDialect) Relations(ctx context.Context, db *sql.DB, tables []string) (catalog.RelationSets, error) {
+	my.relations = append(my.relations, slices.Clone(tables))
+	return my.Dialect.Relations(ctx, db, tables)
+}
+
+func (my *batchDialect) UniqueKeys(ctx context.Context, db *sql.DB, tables []string) (catalog.KeySets, error) {
 	my.batches = append(my.batches, tables)
 	return my.Dialect.UniqueKeys(ctx, db, tables)
 }
 
 func TestCatalogBatch(t *testing.T) {
 	db := sqliteDB(t)
-	d := &keyBatchDialect{}
+	d := &batchDialect{}
 	for _, q := range []string{
 		"CREATE TABLE people(id INTEGER PRIMARY KEY,email TEXT UNIQUE)",
 		"CREATE TABLE labels(id INTEGER PRIMARY KEY,title TEXT UNIQUE)",
@@ -219,6 +230,16 @@ func TestCatalogBatch(t *testing.T) {
 	}
 	cfg.ReadOnly = true
 	setup(t, db, d, &cfg)
+	for _, calls := range [][][]string{d.columns, d.relations} {
+		if len(calls) != 3 {
+			t.Fatal("expected one call per live build or capture", calls)
+		}
+		for i, want := range []string{"[assignments labels people]", "[assignments ignored labels people]", "[assignments labels people]"} {
+			if fmt.Sprint(calls[i]) != want {
+				t.Fatal(i, calls)
+			}
+		}
+	}
 	if len(d.batches) != 3 {
 		t.Fatal("expected one key query per live build or capture", d.batches)
 	}
@@ -228,6 +249,46 @@ func TestCatalogBatch(t *testing.T) {
 			t.Fatal(i, d.batches[i])
 		}
 	}
+}
+
+func TestCatalogForeignKeys(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		ctx := t.Context()
+		names := []string{"right_links", "left_links"}
+		exec(t, db, "CREATE TABLE targets(a INTEGER NOT NULL,b INTEGER NOT NULL,PRIMARY KEY(b,a))")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE targets") })
+		for i, name := range names {
+			exec(t, db, fmt.Sprintf("CREATE TABLE %s (id INTEGER PRIMARY KEY,x%d INTEGER,y%d INTEGER, FOREIGN KEY(y%d,x%d) REFERENCES targets(b,a))", name, i, i, i, i))
+			t.Cleanup(func() { exec(t, db, "DROP TABLE "+name) })
+		}
+		v := catalog.Version{Source: "links", Revision: "1"}
+		raw, err := v.Capture(ctx, db, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := v.Restore(db, d, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := snap.Reader(db, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []catalog.ColumnReader{d, reader, reader} {
+			keys, err := catalog.ForeignKeysFor(ctx, db, r, names)
+			if err != nil || len(keys) != len(names) {
+				t.Fatal(err, keys)
+			}
+			for i, name := range names {
+				k := keys[name]
+				want := []catalog.Relation{{Column: fmt.Sprintf("y%d", i), Table: "targets", Target: "b"}, {Column: fmt.Sprintf("x%d", i), Table: "targets", Target: "a"}}
+				if len(k.Single) != 0 || len(k.Composite) != 1 || !slices.Equal(k.Composite[0], want) {
+					t.Fatal(name, k, want)
+				}
+				k.Composite[0][0].Target = "changed"
+			}
+		}
+	})
 }
 
 func TestCatalogKeySets(t *testing.T) {
@@ -254,4 +315,39 @@ func TestCatalogKeySets(t *testing.T) {
 			t.Fatal(only, err)
 		}
 	})
+}
+
+// Reuse the physical catalog to isolate schema construction from database I/O.
+func BenchmarkSchema(b *testing.B) {
+	for _, shape := range []struct{ tables, columns int }{{1, 12}, {20, 12}, {1, 120}} {
+		b.Run(fmt.Sprintf("%dx%d", shape.tables, shape.columns), func(b *testing.B) {
+			db, d := sqliteDB(b), sqlite.Dialect{}
+			for i := range shape.tables {
+				var ddl strings.Builder
+				fmt.Fprintf(&ddl, "CREATE TABLE item_%d(id INTEGER PRIMARY KEY", i)
+				for j := 1; j < shape.columns; j++ {
+					fmt.Fprintf(&ddl, ",qty_%d INTEGER", j)
+				}
+				exec(b, db, ddl.String()+")")
+			}
+			version := catalog.Version{Source: "bench", Revision: "1"}
+			raw, err := version.Capture(b.Context(), db, d)
+			if err != nil {
+				b.Fatal(err)
+			}
+			snapshot, err := version.Restore(db, d, raw)
+			if err != nil {
+				b.Fatal(err)
+			}
+			cfg := engine.Config{Catalog: snapshot, Policy: policy}
+			b.ReportAllocs()
+			for b.Loop() {
+				app, err := engine.New(b.Context(), db, d, cfg)
+				if err != nil {
+					b.Fatal(err)
+				}
+				app.Retire()
+			}
+		})
+	}
 }

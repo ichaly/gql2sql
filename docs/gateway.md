@@ -236,10 +236,10 @@ query SalesByCustomer {
 
 ## 组合不同数据库
 
-组合入口保留每个目标服务的文本运算符。标准 SQLite 使用 `TextComparison`，支持正则的服务使用 `RegexTextComparison`。例如下面的查询在 PostgreSQL 对用户姓名做正则匹配，同时在 SQLite 精确匹配日志动作。
+组合入口保留每个目标服务的文本运算符。标准 SQLite 使用 `TextComparison`，支持正则的 MySQL 和 SQLite 使用 `RegexTextComparison`，额外支持 `similar` 的 PostgreSQL 使用 `SimilarTextComparison`。例如下面的查询在 PostgreSQL 对用户姓名做正则匹配，同时在 SQLite 精确匹配日志动作。
 
 ```graphql
-query Dashboard($pattern: RegexTextComparison!, $literal: TextComparison!) {
+query Dashboard($pattern: SimilarTextComparison!, $literal: TextComparison!) {
   users(where: {fullName: $pattern}) { id }
   auditLogs(where: {action: $literal}) { id }
 }

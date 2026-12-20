@@ -76,7 +76,7 @@ func (my *model) initArrays(d catalog.Dialect) error {
 	}
 	dialect, ok := d.(catalog.Arrays)
 	for f, a := range my.Arrays {
-		storage := ok && my.types[f] == jsonColumn && dialect.ArrayStorage(my.fieldKind(my.columns[f]))
+		storage := ok && my.exposed[f].scalar == jsonColumn && dialect.ArrayStorage(my.fieldKind(my.columns[f]))
 		supported := a.Type == gql.String || a.Type == gql.Int || a.Type == bigInt
 		if a.Column != "" && a.Table == "" || !supported || !storage || my.JSONKeys[f] != nil {
 			return fmt.Errorf("%s.%s: invalid array configuration", my.Table, f)
@@ -88,7 +88,7 @@ func (my *model) initArrays(d catalog.Dialect) error {
 func (my Array) matches(target *model, key string, unique []catalog.UniqueKey) bool {
 	c := target.columns[key]
 	if key != target.key {
-		if target.types[key] == nil || target.types[key] == jsonColumn || !c.Required {
+		if target.exposed[key].scalar == nil || target.exposed[key].scalar == jsonColumn || !c.Required {
 			return false
 		}
 		if !slices.ContainsFunc(unique, func(k catalog.UniqueKey) bool { return len(k.Columns) == 1 && k.Columns[0] == key }) {
@@ -139,15 +139,19 @@ func (my Array) decode(v any) (any, error) {
 	return values, nil
 }
 
-func (my *statement) bindColumn(m *model, f string, v any) string {
-	if v == nil || m.Arrays[f].Type == nil {
-		return my.bind(v)
+func (my *statement) columnArg(m *model, f string, v any) any {
+	if v != nil && m.Arrays[f].Type != nil {
+		return my.arrayArg(v)
 	}
-	return my.bindArray(v)
+	if _, ok := v.(jsonPatch); ok {
+		return jsonParameter(v)
+	}
+	return v
 }
-func (my *statement) bindArray(v any) string {
+
+func (my *statement) arrayArg(v any) any {
 	if my.dialect.(catalog.Arrays).ArrayStorage("json") {
-		v = jsonParameter(v)
+		return jsonParameter(v)
 	}
-	return my.bind(v)
+	return v
 }

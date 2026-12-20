@@ -13,6 +13,8 @@ mux.Handle("/graphql", authenticate(engine))
 
 先迁移，再构建 Engine。比如有 `products`、`categories` 两张表，且 `products.category_id` 外键指向 `categories.id`，启动后会生成 `Products`、`Categories` 和 `Products.category`。新增表后重新构建或重启实例即可更新自省。数据库连接池由宿主关闭。
 
+发现过程按表集合分别读取列、外键和需要的唯一索引，表数增加不会增加这三类目录 SQL 的次数。全文搜索等显式配置可能另做检查。自定义方言接入见[数据库元数据](catalog.md#接入自定义方言)。
+
 ## 配置发现例外
 
 只在需要例外时填写 `Discovery`。以下示例屏蔽整张表、指定表的字段及各表同名字段，并给没有物理外键的历史列补充多对一关联：

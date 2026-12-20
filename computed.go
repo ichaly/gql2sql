@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	gql "github.com/gql-go/graphql"
 )
@@ -30,11 +29,11 @@ type Parameter struct {
 
 type computedField struct {
 	Computed
-	args                          gql.FieldConfigArgument
-	reads                         []string
-	measure                       string
-	frame                         string
-	grouped, orderRequired, peers bool
+	args              gql.FieldConfigArgument
+	reads             []string
+	measure, timeKind string
+	frame             string
+	grouped, peers    bool
 }
 
 func (my *tableSchema) linkComputed() error {
@@ -44,7 +43,7 @@ func (my *tableSchema) linkComputed() error {
 	}
 	my.computed = make(map[string]*computedField, len(m.Computed))
 	for name, spec := range m.Computed {
-		if !my.available(name) || my.unions[name].typ != nil || spec.Description == "" {
+		if !my.available(name) || spec.Description == "" {
 			return fmt.Errorf("%s: invalid or conflicting computed field %q", m.Table, name)
 		}
 		src := m
@@ -68,7 +67,7 @@ func (my *tableSchema) linkComputed() error {
 				reads = append(reads, k.parent)
 			}
 		}
-		typ := src.types[spec.Column]
+		typ := src.exposed[spec.Column].scalar
 		if typ == nil || typ == jsonColumn || !identifier.MatchString(spec.Column) {
 			return fmt.Errorf("%s.%s: invalid source column", m.Table, name)
 		}
@@ -107,11 +106,6 @@ func (my tableRelation) joinGrant(ctx context.Context, e *Engine, access Access)
 		err = my.checkPartition(g, nil)
 	}
 	return g, err
-}
-
-func (my *tableSchema) available(name string) bool {
-	m := my.model
-	return publicField(name) && name != "cursor" && (name != "aggregate" || my.expr == nil) && !my.searchOutput(name) && my.physical[name] == "" && my.relations[name].target == nil && my.measures[name].function == "" && m.Loaders[name].Load == nil && m.References[strings.TrimSuffix(name, "Key")] == "" && m.columns[name].Name == "" && my.merges[name] == ""
 }
 
 func (my *computedField) project(c *tableCompiler, column string, field string, inputs map[string]any) (string, error) {

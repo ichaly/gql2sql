@@ -15,8 +15,8 @@ import (
 // streamPosition belongs to one subscription worker. A successful nonempty
 // page advances even when its visible fields equal the preceding page.
 type streamPosition struct {
-	after          string
-	advanced, done bool
+	after                string
+	advanced, done, poll bool
 }
 
 func liveField(root *gql.Field, follow bool) *gql.Field {
@@ -211,7 +211,7 @@ func (my *PreparedSubscription) Start(ctx context.Context) (<-chan *gql.Result, 
 			defer stop()
 			defer cancel()
 		}
-		timer := time.NewTicker(e.refresh)
+		timer := time.NewTimer(e.refresh)
 		defer timer.Stop()
 		var last []byte
 		for ctx.Err() == nil && (my.control || e.lifetime.Err() == nil) {
@@ -245,6 +245,13 @@ func (my *PreparedSubscription) Start(ctx context.Context) (<-chan *gql.Result, 
 			case <-ctx.Done():
 				return
 			case <-timer.C:
+				pos.poll = !my.control
+				// Align subsequent refreshes even when clients joined at different times.
+				wait := e.refresh
+				if pos.poll && len(e.streams) > 1 {
+					wait -= time.Since(e.polls.epoch) % wait
+				}
+				timer.Reset(wait)
 			}
 		}
 	}()

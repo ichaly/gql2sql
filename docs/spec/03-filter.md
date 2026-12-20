@@ -10,6 +10,8 @@
 
 [列表参数验证](../../predicate_keys_test.go)在三库使用同一份文档连续传入 500 项 `in` 与非空或空的 `notIn`。两个条件取交集。空 `in` 恒假，空 `notIn` 恒真。普通筛选和批量主键选择复用占位符生成逻辑。
 
+[外部文本](../../cms_test.go)的 `eq`、`neq` 在每个比较叶子调用配置的存储键转换，嵌套 `and`、`or`、`not` 也适用。三库用存储键写出的独立 SQL 核对逻辑值匹配的主键。`isNull` 直接判断数据库空值。
+
 ## 列间比较
 
 [上游列引用](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/colref_test.go)共七处，含两种成功查询各自的编译检查和 SQL 检查，以及三种拒绝。[查询示例](../operations.md#列间比较)展示统一入口。两列类型、可用运算符和单值目标均随表生成，可用变量传入右列枚举。
@@ -21,6 +23,14 @@
 [列表变量四份文档](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/psql/in_variable_dialects_test.go)在同一批三库样本中验证文本列与数字列的 `in` 和 `notIn`。使用带加号的邮箱、普通文本、空值及数字主键，按独立 SQL 的主键列表逐项核对。测试层按自省映射上游 `nin`，公开接口只保留 `notIn`。
 
 [筛选权限与空值](22-compatibility.md#筛选和排序的列权限)按投影、列比较、条件投影、嵌套关系和宿主过滤区分实际依赖。聚合结果作为比较值时，先查询再传入标量变量。
+
+### 空值与列模式匹配 {#column-pattern}
+
+[上游操作符](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/core/internal/qcode/exp.go#L557-L600)中的 `distinct` 将 SQL NULL 也视为一个值。项目使用 `distinct` 与现有的 `not` 组合表达相反判断。与分组参数同名，但在比较输入中使用。例如 `where: {not: {compare: {valueA: {distinct: valueB}}}}` 同时命中相等的非空值和两个空值。普通 `eq` 或 `neq` 的 SQL 空值行为保持原约定。
+
+文本列与同表或单值关联的另一列比较时，右列可作为 `like`、`iLike` 模式。提供正则能力的方言还发布 `regex`、`iRegex`。仅 PostgreSQL 发布 `similar`，按 SQL 标准对整个字符串匹配。上游的取反拼写统一使用 `not`。例如 `where: {compare: {label: {via: {pattern: {iLike: mask}}}}}`。不可见的右行按 NULL 参与比较，列权限仍独立校验。
+
+[三库及标准客户端对照](../../column_compare_test.go)逐行检查同值、异值、单空、双空、关联为空、跨租户、大小写、否定和不支持的运算。每次正常查询 1 条 SQL。无权读取任一比较列或连接键时 0 条 SQL。
 
 ## F01 同列范围 {#f01}
 
@@ -77,7 +87,7 @@ query Names($names: [String!]!) { products(where: {name: {in: $names}}) { id } }
 
 ## F04 NULL 与否定 {#f04}
 
-字面匹配操作 `contains`、`startsWith`、`endsWith` 和对应的忽略大小写版本共用模式转义与参数绑定。[自省](../../table_compiler_test.go)核对 `TextComparison` 和 `RegexTextComparison`，数值列不公开文本匹配。[特殊字符用例](../../backend_test.go)匹配含 `%_!` 的真实记录。[组合用例](../../spec_test.go)核对绑定值、前后缀、嵌套否定、租户隔离和越权拒绝。
+字面匹配操作 `contains`、`startsWith`、`endsWith` 和对应的忽略大小写版本共用模式转义与参数绑定。[自省](../../table_compiler_test.go)核对 `TextComparison`、`RegexTextComparison`、`SimilarTextComparison`，数值列不公开文本匹配。[特殊字符用例](../../backend_test.go)匹配含 `%_!` 的真实记录。[组合用例](../../spec_test.go)核对绑定值、前后缀、嵌套否定、租户隔离和越权拒绝。
 
 文本模式取反复用列内 `not`。三库验证 `iLike`、变量绑定和关联过滤。PostgreSQL、MySQL 和[启用正则的 SQLite](../../dialect/sqlite/extended/driver.go) 提供 `regex` 和 `iRegex`。默认 SQLite 仍不公开这两个条件。[独立回归](../../sqlite_regex_test.go)核对自省、跨连接执行、参数绑定、Unicode、空值否定、错误模式、租户和单条 SQL。
 

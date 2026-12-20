@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"testing"
 
 	engine "gitee.com/ichaly/gql2sql"
@@ -13,18 +14,22 @@ import (
 
 type measuredCatalog struct {
 	sqlite.Dialect
-	columns, relations, unique int
+	columnNames, relationNames, uniqueNames []string
+	columns, relations, unique              int
 }
 
-func (my *measuredCatalog) Columns(ctx context.Context, db *sql.DB, name string) ([]catalog.Column, error) {
+func (my *measuredCatalog) Columns(ctx context.Context, db *sql.DB, names []string) (catalog.ColumnSets, error) {
+	my.columnNames = names
 	my.columns++
-	return my.Dialect.Columns(ctx, db, name)
+	return my.Dialect.Columns(ctx, db, names)
 }
-func (my *measuredCatalog) Relations(ctx context.Context, db *sql.DB, name string) ([]catalog.Relation, [][]catalog.Relation, error) {
+func (my *measuredCatalog) Relations(ctx context.Context, db *sql.DB, names []string) (catalog.RelationSets, error) {
+	my.relationNames = names
 	my.relations++
-	return my.Dialect.Relations(ctx, db, name)
+	return my.Dialect.Relations(ctx, db, names)
 }
 func (my *measuredCatalog) UniqueKeys(ctx context.Context, db *sql.DB, names []string) (catalog.KeySets, error) {
+	my.uniqueNames = names
 	my.unique++
 	return my.Dialect.UniqueKeys(ctx, db, names)
 }
@@ -52,7 +57,7 @@ func TestCatalogProjection(t *testing.T) {
 		field                      string
 		columns, relations, unique int
 	}{
-		{"name", 0, 0, 0}, {"estimatedRows", 0, 0, 0}, {"lockedFields", 100, 0, 0}, {"columns", 100, 0, 0}, {"foreignKeys", 0, 100, 0}, {"uniqueKeys", 0, 0, 1},
+		{"name", 0, 0, 0}, {"estimatedRows", 0, 0, 0}, {"lockedFields", 1, 0, 0}, {"columns", 1, 0, 0}, {"foreignKeys", 0, 1, 0}, {"uniqueKeys", 0, 0, 1},
 	} {
 		d.columns, d.relations, d.unique = 0, 0, 0
 		names, err := s.catalogNames(t.Context(), nil)
@@ -62,6 +67,14 @@ func TestCatalogProjection(t *testing.T) {
 		rows, err := s.tables(t.Context(), d, names, func(field string) bool { return field == tc.field })
 		if err != nil || len(rows) != 100 || d.columns != tc.columns || d.relations != tc.relations || d.unique != tc.unique {
 			t.Fatal(tc.field, err, len(rows), d.columns, d.relations, d.unique)
+		}
+		if tc.columns != 0 && !slices.Equal(d.columnNames, names) || tc.relations != 0 && !slices.Equal(d.relationNames, names) || tc.unique != 0 && !slices.Equal(d.uniqueNames, names) {
+			t.Fatal(tc.field, "wrong catalog scope", d)
+		}
+		for i, row := range rows {
+			if row.Name != names[i] || tc.field == "columns" && len(row.Columns) != 2 {
+				t.Fatal(tc.field, row)
+			}
 		}
 	}
 }
@@ -93,7 +106,8 @@ func TestCatalogPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := s.tables(t.Context(), d, names, func(string) bool { return true })
-	if err != nil || len(rows) != 2 || rows[0].Name != "sample10" || rows[1].Name != "sample11" || len(rows[0].Columns) != 2 || len(rows[1].Columns) != 2 || d.columns != 2 || d.relations != 2 || d.unique != 1 {
+	if err != nil || len(rows) != 2 || rows[0].Name != "sample10" || rows[1].Name != "sample11" || len(rows[0].Columns) != 2 || len(rows[1].Columns) != 2 || d.columns != 1 || d.relations != 1 || d.unique != 1 ||
+		!slices.Equal(d.columnNames, names) || !slices.Equal(d.relationNames, names) || !slices.Equal(d.uniqueNames, names) {
 		t.Fatal(err, rows, d)
 	}
 }

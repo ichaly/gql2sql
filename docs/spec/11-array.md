@@ -6,7 +6,7 @@ PostgreSQL 使用原生 text[]、varchar[]、integer[] 和 bigint[]，SQLite、M
 
 [混合字段回归](../../arrays_test.go)在 SQLite、MySQL 同一资源内同时使用标题、整数数组和字符串数组。标题用 `like`，两个数组分别用 `overlaps` 和 `containsAll`。变量写入保留重复整数并清空标签，独立 SQL 核对存储。错误操作符、按数组排序及 `distinct` 在发出 SQL 前拒绝。PostgreSQL 拒绝把普通文本当作原生数组。
 
-三库分别交换标题和数组列的先后顺序，使用真实自省和 GraphQL.js 重建六份客户端 schema。三种过滤输入分别为 `TextComparison`（支持正则时为 `RegexTextComparison`）、`IntArrayComparison` 和 `StringArrayComparison`。每份 schema 均校验查询、突变和订阅，另拒绝文本列数组谓词、数组列文本谓词、排序和分组。
+三库分别交换标题和数组列的先后顺序，使用真实自省和 GraphQL.js 重建六份客户端 schema。三种过滤输入分别为 `TextComparison`（启用正则时为 `RegexTextComparison`，PostgreSQL 为 `SimilarTextComparison`）、`IntArrayComparison` 和 `StringArrayComparison`。每份 schema 均校验查询、突变和订阅，另拒绝文本列数组谓词、数组列文本谓词、排序和分组。
 
 ## B01 数组交集 {#b01}
 

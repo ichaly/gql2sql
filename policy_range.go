@@ -32,7 +32,7 @@ func (my ReadRanges) normalize(m *model, access Access) (ReadRanges, error) {
 		if r.Columns != nil {
 			for _, f := range access.Fields {
 				if f != "*" && !slices.Contains(r.Columns, f) {
-					if m.types[f] != nil {
+					if m.exposed[f].scalar != nil {
 						return nil, fmt.Errorf("access denied to field %s", strcase.ToCamel(f))
 					}
 					return nil, errors.New("access denied")

@@ -13,8 +13,8 @@ import (
 	gql "github.com/gql-go/graphql"
 )
 
-// JSONKey exposes a top-level JSON member as a typed field. Numeric aggregates
-// require a separate opt-in. Writes follow the source column's permissions.
+// JSONKey exposes a typed member. Read-only objects also accept dotted paths.
+// Numeric aggregates require a separate opt-in.
 type JSONKey struct {
 	Type      *gql.Scalar
 	Aggregate bool
@@ -47,6 +47,7 @@ type jsonObject struct {
 
 func (my *tableSchema) jsonFields(d catalog.Dialect) ([]string, error) {
 	m := my.model
+	my.leaves = slices.Clip(m.Fields)
 	if len(m.JSONKeys) == 0 {
 		return m.Fields, nil
 	}
@@ -54,12 +55,13 @@ func (my *tableSchema) jsonFields(d catalog.Dialect) ([]string, error) {
 		return nil, errors.New("dialect does not support JSON members")
 	}
 	fields := slices.Clone(m.Fields)
+	m.Sums = slices.Clip(m.Sums)
 	my.objects = make(map[string]jsonObject, len(m.JSONKeys))
 	m.jsonPaths = make(map[string][]string, len(m.JSONKeys))
 	my.merges = map[string]string{}
 	for _, col := range sortedKeys(m.JSONKeys) {
 		keys := m.JSONKeys[col]
-		if m.types[col] != jsonColumn || len(keys) == 0 {
+		if m.exposed[col].scalar != jsonColumn || len(keys) == 0 {
 			return nil, fmt.Errorf("invalid JSON column %s.%s", m.Table, col)
 		}
 		if _, derived := m.Derived[col]; derived {
@@ -68,9 +70,17 @@ func (my *tableSchema) jsonFields(d catalog.Dialect) ([]string, error) {
 		obj := jsonObject{keys: map[string]string{}}
 		for _, key := range sortedKeys(keys) {
 			def := keys[key]
-			name := strcase.ToCamel(key)
+			if m.exposed[col].writable && strings.Contains(key, ".") {
+				return nil, fmt.Errorf("%s.%s: nested JSON paths require a read-only column", m.Table, col)
+			}
+			for part := range strings.SplitSeq(key, ".") {
+				if !identifier.MatchString(part) {
+					return nil, fmt.Errorf("invalid JSON path %s.%s", col, key)
+				}
+			}
+			name := strcase.ToCamel(strings.ReplaceAll(key, ".", "_"))
 			kind := def.kind()
-			if !identifier.MatchString(key) || !identifier.MatchString(name) || slices.Contains([]string{"has", "hasAny", "removeKeys", "isNull", "and", "or", "not"}, name) || gqlname.ReservedEnum(name) || obj.keys[name] != "" || kind == "" {
+			if !identifier.MatchString(name) || slices.Contains([]string{"has", "hasAny", "removeKeys", "isNull", "and", "or", "not"}, name) || gqlname.ReservedEnum(name) || obj.keys[name] != "" || kind == "" {
 				return nil, fmt.Errorf("invalid JSON key %s.%s", col, key)
 			}
 			path := col + "." + key
@@ -78,12 +88,20 @@ func (my *tableSchema) jsonFields(d catalog.Dialect) ([]string, error) {
 			m.jsonPaths[col] = append(m.jsonPaths[col], path)
 			fields = append(fields, path)
 			m.columns[path] = catalog.Column{Name: path, Type: kind, Generated: true}
-			m.types[path] = def.Type
+			m.exposed[path] = rowField{name: name, scalar: def.Type, summable: def.Aggregate}
 			if def.Aggregate {
 				m.Sums = append(m.Sums, path)
 			}
 		}
 		my.objects[col] = obj
+	}
+	my.leaves = make([]string, 0, len(fields)-len(m.jsonPaths))
+	for _, col := range m.Fields {
+		if members := m.jsonPaths[col]; members != nil {
+			my.leaves = append(my.leaves, members...)
+		} else {
+			my.leaves = append(my.leaves, col)
+		}
 	}
 	return fields, nil
 }
@@ -102,13 +120,13 @@ func (my *tableSchema) jsonInputs(filter gql.InputObjectConfigFieldMap) error {
 			names[name] = &gql.EnumValueConfig{Value: name, Description: "检查 " + path + " 是否存在。"}
 			members[name] = filter[name]
 			delete(filter, name)
-			patch[name] = &gql.InputObjectFieldConfig{Type: m.types[path], Description: "设置 " + path + "，显式 null 写入 JSON null。"}
+			patch[name] = &gql.InputObjectFieldConfig{Type: m.exposed[path].scalar, Description: "设置 " + path + "，显式 null 写入 JSON null。"}
 		}
-		keys := gql.NewList(required(gql.NewEnum(gql.EnumConfig{Name: prefix + "Key", Values: names})))
+		keys := listOf(gql.NewEnum(gql.EnumConfig{Name: prefix + "Key", Values: names}))
 		members["has"] = &gql.InputObjectFieldConfig{Type: keys, Description: "存在全部指定键，含 JSON null。至少指定一个键。"}
 		members["hasAny"] = &gql.InputObjectFieldConfig{Type: keys, Description: "存在任一指定键，含 JSON null。至少指定一个键。"}
-		filter[my.names[col]].Type = comparisonInput(prefix+"Comparison", jsonColumn, my.comparisons[col], members)
-		if slices.Contains(m.Writable, col) {
+		filter[my.name(col)].Type = comparisonInput(prefix+"Comparison", jsonColumn, my.model.exposed[col].ops, members)
+		if m.exposed[col].writable {
 			merge := "merge" + strcase.ToPascal(col)
 			if my.physical[merge] != "" || my.relations[merge].target != nil {
 				return fmt.Errorf("conflicting merge field %s", merge)
@@ -138,51 +156,40 @@ func (my *tableSchema) value(d catalog.Dialect, alias, f string) string {
 	return catalog.ValueSQL(d, my.model.columns[f], alias+sep+d.Quote(f))
 }
 
-func (my *tableCompiler) memberPredicate(t *tableSchema, alias, field string, used map[string]bool) func(string, any, int) (string, error) {
-	obj, ok := t.objects[field]
-	if !ok {
-		return nil
+func (my *tableCompiler) memberPredicate(t *tableSchema, alias, field, name string, v any, used map[string]bool, depth int) (string, error) {
+	obj := t.objects[field]
+	if name == "has" || name == "hasAny" {
+		values, _ := v.([]any)
+		if len(values) == 0 {
+			return "", errors.New("expected at least one JSON key")
+		}
+		join := " AND "
+		if name == "hasAny" {
+			join = " OR "
+		}
+		column := alias + "." + my.dialect.Quote(field)
+		seen := make(map[string]bool, min(len(values), len(obj.keys)))
+		var terms []string
+		for _, value := range values {
+			selected, _ := value.(string)
+			key := obj.keys[selected]
+			if key == "" {
+				return "", errors.New("invalid JSON key")
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			used[field+"."+key] = true
+			terms = append(terms, my.dialect.(catalog.JSONObjects).JSONHas(column, key))
+		}
+		return "(" + strings.Join(terms, join) + ")", nil
 	}
-	return func(name string, v any, depth int) (string, error) {
-		if name == "has" || name == "hasAny" {
-			values, _ := v.([]any)
-			if len(values) == 0 {
-				return "", errors.New("expected at least one JSON key")
-			}
-			join := " AND "
-			if name == "hasAny" {
-				join = " OR "
-			}
-			column := alias + "." + my.dialect.Quote(field)
-			seen := make(map[string]bool, min(len(values), len(obj.keys)))
-			var terms []string
-			for _, value := range values {
-				selected, _ := value.(string)
-				key := obj.keys[selected]
-				if key == "" {
-					return "", errors.New("invalid JSON key")
-				}
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				used[field+"."+key] = true
-				terms = append(terms, my.dialect.(catalog.JSONObjects).JSONHas(column, key))
-			}
-			return "(" + strings.Join(terms, join) + ")", nil
-		}
-		key := obj.keys[name]
-		ops, ok := v.(map[string]any)
-		if v == nil {
-			ops, ok = map[string]any{"isNull": true}, true
-		}
-		if !ok || key == "" {
-			return "", errors.New("invalid JSON member filter")
-		}
-		path := field + "." + key
-		used[path] = true
-		return my.columnPredicate(t.value(my.dialect, alias, path), t.comparisons[path], ops, depth, nil)
+	key := obj.keys[name]
+	if key == "" {
+		return "", errors.New("invalid JSON member filter")
 	}
+	return my.columnPredicate(t, alias, field+"."+key, v, used, depth)
 }
 
 // JSON patches are distinct from ordinary JSON scalar parameters.
@@ -216,7 +223,7 @@ func (my jsonObject) patch(input map[string]any) jsonPatch {
 func (my *statement) assignment(m *model, col string, value any) string {
 	patch, ok := value.(jsonPatch)
 	if !ok {
-		return my.bindColumn(m, col, value)
+		return my.bind(my.columnArg(m, col, value))
 	}
 	keys := sortedKeys(patch)
 	values := make([]string, 0, len(keys))

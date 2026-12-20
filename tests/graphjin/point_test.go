@@ -140,4 +140,22 @@ func checkCompilerPoints(t *testing.T, db, control *sql.DB, d database, cases in
 			}
 		}
 	}
+	// The notch excludes point 4. The hole excludes point 2 and its rim touches point 3.
+	const area = `{geometry:{type:"Polygon",coordinates:[
+		[[-122.5,37.7],[-122.3,37.7],[-122.3,37.85],[-122.45,37.85],[-122.45,37.9],[-122.5,37.9],[-122.5,37.7]],
+		[[-122.43,37.79],[-122.43,37.84],[-122.40,37.84],[-122.40,37.79],[-122.43,37.79]]
+	]}}`
+	const shape = "ST_GeomFromText('POLYGON((-122.5 37.7,-122.3 37.7,-122.3 37.85,-122.45 37.85,-122.45 37.9,-122.5 37.9,-122.5 37.7),(-122.43 37.79,-122.43 37.84,-122.40 37.84,-122.40 37.79,-122.43 37.79))',4326)"
+	for _, tc := range []struct {
+		op string
+		n  int
+	}{{"within", 1}, {"coveredby", 3}, {"touches", 2}, {"intersects", 3}} {
+		doc := "{locations(where:{geom:{st_" + tc.op + ":" + area + "}},order_by:{id:asc}){id name}}"
+		q, err := schema.explicit(doc, nil)
+		if err != nil {
+			t.Fatal(doc, err)
+		}
+		sql := seed + "SELECT id,name FROM points WHERE ST_" + tc.op + "(ST_SetSRID(ST_Point(x,y),4326)," + shape + ") ORDER BY id"
+		checkListResult(t, db, api, doc, q, nil, row{"locations": oracle(sql, tc.n, "id", "name")})
+	}
 }

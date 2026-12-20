@@ -568,7 +568,7 @@ func config(db *sql.DB, d catalog.Dialect, sec security, store *objects) engine.
 			{Table: "app_low_stock", View: &engine.View{Key: "id"}, Fields: []string{"id", "name", "stock"}},
 			{Table: "app_products", SortField: "sort_order", Search: engine.Search{CrossField: true, Columns: []string{"id", "name", "category_id", "price", "stock", "asset_id", "specs.weight_grams", "specs.material"}}, Conditional: []string{"discounted", "coverDescription"}, Computed: map[string]engine.Computed{
 				"coverDescription": {Relation: "asset", Column: "description", Description: "当前可见商品封面的描述。"},
-				"stockRank":        {Column: "sumStock", Description: "按分组库存总量降序排名，并列时跳号。", Window: &engine.Window{Function: "rank", Descending: true}},
+				"stockRank":        {Column: "sumStock", Description: "按分组库存总量降序排名，并列时跳号。", Window: &engine.Window{Function: "rank", OrderBy: []engine.WindowOrder{{Column: "sumStock", Descending: true}}}},
 				"discounted": {Column: "price", Description: "按优惠百分比计算折后价格，四舍五入到整数。", Type: gql.Int, Args: map[string]engine.Parameter{"percent": {Type: gql.Int, Description: "优惠百分比，0 至 100。", Valid: func(v any) bool { n, ok := v.(int); return ok && n >= 0 && n <= 100 }}}, SQL: func(price string, bind func(string) string) string {
 					return "ROUND(" + price + "*(100.0-" + bind("percent") + ")/100.0)"
 				}},

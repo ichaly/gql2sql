@@ -166,7 +166,7 @@ func Open(ctx context.Context, db *sql.DB, d catalog.Dialect, opts Options) (*Wo
 // A read-only host can start before the first configuration is published.
 func (my *Workspace) published(ctx context.Context) (Version, error) {
 	if !my.options.Enabled && my.store.file == "" {
-		cols, err := my.store.d.Columns(ctx, my.store.db, configTable)
+		cols, err := catalog.TableColumns(ctx, my.store.db, my.store.d, configTable)
 		if err != nil || len(cols) == 0 {
 			return Version{Revision: "0", Document: "{}"}, err
 		}
@@ -209,6 +209,7 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 			}
 		}
 	}
+	var check []string
 	// A discovered tenant_id already scopes this resource; a visual override cannot change that boundary.
 	for _, r := range doc.Resources {
 		if r.Tenant == "" || r.Tenant == "tenant_id" || baseConfig.Resources != nil {
@@ -217,16 +218,21 @@ func (my *Workspace) candidate(ctx context.Context, data []byte, snapshot *catal
 		if host := my.rules[r.Table]; host != nil && host.Tenant != "" {
 			continue
 		}
+		check = append(check, r.Table)
+	}
+	if len(check) != 0 {
 		metadata, err := snapshot.Reader(my.store.db, my.store.d)
 		if err != nil {
 			return nil, err
 		}
-		cols, err := metadata.Columns(ctx, my.store.db, r.Table)
+		columns, err := metadata.Columns(ctx, my.store.db, check)
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(cols, func(c catalog.Column) bool { return c.Name == "tenant_id" }) {
-			return nil, errors.New("cannot replace inferred tenant_id")
+		for _, cols := range columns {
+			if slices.ContainsFunc(cols, func(c catalog.Column) bool { return c.Name == "tenant_id" }) {
+				return nil, errors.New("cannot replace inferred tenant_id")
+			}
 		}
 	}
 	cfg, err := doc.apply(baseConfig, my.options.Registry)

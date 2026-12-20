@@ -240,3 +240,43 @@ func TestHeldWrites(t *testing.T) {
 		}
 	})
 }
+
+// The selector used to authorize a direct write is also its only SQL predicate.
+func TestWritePredicate(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE folders(id INTEGER PRIMARY KEY, tenant_id VARCHAR(8), name VARCHAR(32))")
+		defer exec(t, db, "DROP TABLE folders")
+		exec(t, db, "CREATE TABLE entries(id INTEGER PRIMARY KEY, tenant_id VARCHAR(8), folder_id INTEGER, title VARCHAR(32), score SMALLINT, FOREIGN KEY(folder_id) REFERENCES folders(id))")
+		defer exec(t, db, "DROP TABLE entries")
+		exec(t, db, "INSERT INTO folders VALUES(1,'A','selected'),(2,'B','selected'),(3,'A','other')")
+		exec(t, db, "INSERT INTO entries VALUES(1,'A',1,'old',1),(2,'A',2,'old',1),(3,'B',1,'old',1),(4,'A',3,'old',1),(5,'A',1,'old',10)")
+		var visits int
+		api := setup(t, db, d, &engine.Config{Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
+			if a.PublicName == "folders" {
+				visits++
+			}
+			return policy(ctx, a)
+		}})
+		ctx := context.WithValue(t.Context(), identity{}, "A")
+		const filter = `where:{folder:{name:{eq:"selected"}},score:{lt:5}},returnRows:false`
+		run := func(change string) {
+			t.Helper()
+			visits = 0
+			out := success(t, api.Execute(ctx, "mutation{entries("+filter+","+change+"){id}}", "", nil))
+			if len(out["entries"].([]any)) != 0 || visits != 1 {
+				t.Fatal(change, visits, out)
+			}
+		}
+		const expected = "tenant_id='A' AND folder_id IN (SELECT id FROM folders WHERE tenant_id='A' AND name='selected') AND score<5"
+		want := orderedKeys(t, db, "SELECT id FROM entries WHERE "+expected+" ORDER BY id")
+		run(`update:{score:3,title:"new"}`)
+		if got := orderedKeys(t, db, "SELECT id FROM entries WHERE title='new' AND score=3 ORDER BY id"); string(got) != string(want) || string(want) != `[{"id":"1"}]` {
+			t.Fatal(string(got), string(want))
+		}
+		want = orderedKeys(t, db, "SELECT id FROM entries WHERE NOT ("+expected+") ORDER BY id")
+		run("delete:true")
+		if got := orderedKeys(t, db, "SELECT id FROM entries ORDER BY id"); string(got) != string(want) || string(want) != `[{"id":"2"},{"id":"3"},{"id":"4"},{"id":"5"}]` {
+			t.Fatal(string(got), string(want))
+		}
+	})
+}
