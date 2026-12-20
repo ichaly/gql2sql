@@ -25,8 +25,8 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/extensions/gateway"
 	"github.com/golang-jwt/jwt/v5"
-	sqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/nautilus/graphql"
+	driverdb "modernc.org/sqlite"
 )
 
 type subject struct{}
@@ -45,21 +45,21 @@ type fixture struct {
 type countDriver struct{ count *atomic.Int64 }
 
 func (my countDriver) Open(name string) (driver.Conn, error) {
-	c, err := (&sqlite3.SQLiteDriver{}).Open(name)
+	c, err := new(driverdb.Driver).Open(name)
 	if err != nil {
 		return nil, err
 	}
-	return countConn{c.(*sqlite3.SQLiteConn), my.count}, nil
+	return countConn{c, my.count}, nil
 }
 
 type countConn struct {
-	*sqlite3.SQLiteConn
+	driver.Conn
 	count *atomic.Int64
 }
 
 func (my countConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	my.count.Add(1)
-	return my.SQLiteConn.QueryContext(ctx, query, args)
+	return my.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
 }
 func setup(t testing.TB, multi bool) *fixture {
 	t.Helper()

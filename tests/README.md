@@ -8,6 +8,16 @@
 | `cms/` | Playwright 启动独立的 [CMS 宿主](../examples/cms/main.go)，校验真实界面和数据库结果 |
 | `graphjin/` | 独立 Go 模块，保存上游基线、项目契约和组合测试。用例通过公开接口执行 |
 
+## 纯 Go 构建
+
+```sh
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go run ./examples
+CGO_ENABLED=0 go -C examples/cms test ./...
+```
+
+根模块用纯 Go 驱动运行 SQLite 测试，默认覆盖 FTS5。竞态检测需要 CGO 和本机 C 编译器，运行下方带 `-race` 的脚本时请使用默认构建环境。GraphJin 对照套件另有一项 `codesql` 测试使用 Tree-sitter，需要 CGO。GraphJin 夹具和 CMS 浏览器测试会调用 `sqlite3` 命令行工具。
+
 ## 标准客户端
 
 ```sh

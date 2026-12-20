@@ -29,14 +29,7 @@ func TestJoinedSearch(t *testing.T) {
 			search := engine.Search{Columns: []string{"body"}}
 			var oracle string
 			switch tc.driver {
-			case "sqlite3":
-				var enabled bool
-				if err := db.QueryRow("SELECT sqlite_compileoption_used('ENABLE_FTS5')").Scan(&enabled); err != nil {
-					t.Fatal(err)
-				}
-				if !enabled {
-					t.Skip("requires -tags sqlite_fts5")
-				}
+			case "sqlite":
 				search.Config = "docs_fts"
 				exec("CREATE VIRTUAL TABLE docs_fts USING fts5(body,content='documents',content_rowid='id')")
 				defer db.Exec("DROP TABLE docs_fts")

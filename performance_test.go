@@ -21,7 +21,7 @@ func benchmarkDatabases(b *testing.B, run func(*testing.B, *sql.DB, catalog.Dial
 	for _, test := range []struct {
 		name, env string
 		d         catalog.Dialect
-	}{{"sqlite3", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}}} {
+	}{{"sqlite", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}}} {
 		b.Run(test.name, func(b *testing.B) {
 			var db *sql.DB
 			if test.env == "" {

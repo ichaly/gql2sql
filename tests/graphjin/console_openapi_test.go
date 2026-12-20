@@ -42,7 +42,7 @@ func TestGraphJinOpenAPIWrites(t *testing.T) {
 }
 
 func checkWrites(t *testing.T, spec []byte, extended bool) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

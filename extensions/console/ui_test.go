@@ -45,7 +45,7 @@ func TestProxyPrefix(t *testing.T) {
 }
 
 func TestConsoleAccess(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

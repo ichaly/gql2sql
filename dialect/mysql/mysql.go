@@ -96,12 +96,15 @@ func (my Dialect) JSONList(page string) string {
 	return "COALESCE((SELECT JSON_ARRAYAGG(CAST(_value AS JSON)) OVER (ORDER BY _key ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM (" + page + ") _page LIMIT 1),JSON_ARRAY())"
 }
 
-func (my Dialect) DateProbe(string, catalog.Column) string {
-	return "CAST('2001-01-01 00:00:00' AS DATETIME)"
+func (my Dialect) DateProbe(string, catalog.Column) []string {
+	return []string{"CAST('2001-01-01 00:00:00' AS DATETIME)"}
 }
-func (my Dialect) DecodeDate(kind string, v, probe any) any {
+func (my Dialect) DecodeDate(kind string, v any, probe []any) any {
+	if len(probe) == 0 {
+		return v
+	}
 	s, ok := v.(string)
-	t, parseTime := probe.(time.Time)
+	t, parseTime := probe[0].(time.Time)
 	if !ok || !parseTime {
 		return v
 	}

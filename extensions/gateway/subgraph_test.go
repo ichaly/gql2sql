@@ -109,7 +109,7 @@ func TestSubgraph(t *testing.T) {
 			if _, err := parser.ParseSchema(&ast.Source{Input: sdl}); err != nil {
 				t.Fatal(err)
 			}
-			if path := os.Getenv("GQL2SQL_SUBGRAPH_TEST_OUT"); path != "" && d.driver == "sqlite3" {
+			if path := os.Getenv("GQL2SQL_SUBGRAPH_TEST_OUT"); path != "" && d.driver == "sqlite" {
 				raw, err := api.Introspect(ctx)
 				if err != nil {
 					t.Fatal(err)

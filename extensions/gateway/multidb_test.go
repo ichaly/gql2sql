@@ -24,9 +24,9 @@ func TestMultiDBDashboard(t *testing.T) {
 		db                                                *sql.DB
 	}
 	sets := map[string]*dataset{
-		"pgx":     {"users", "users", "full_name", "fullName", "email", "email", "(2,'User 2','user2@test.com'),(1,'User 1','user1@test.com')", nil},
-		"sqlite3": {"audit_logs", "auditLogs", "action", "action", "entity_type", "entityType", "(2,'UPDATE','user'),(1,'CREATE','product')", nil},
-		"mysql":   {"events", "events", "type", "type", "", "", "(2,'click'),(1,'page_view')", nil},
+		"pgx":    {"users", "users", "full_name", "fullName", "email", "email", "(2,'User 2','user2@test.com'),(1,'User 1','user1@test.com')", nil},
+		"sqlite": {"audit_logs", "auditLogs", "action", "action", "entity_type", "entityType", "(2,'UPDATE','user'),(1,'CREATE','product')", nil},
+		"mysql":  {"events", "events", "type", "type", "", "", "(2,'click'),(1,'page_view')", nil},
 	}
 	var cfg gateway.Config
 	for _, source := range gatewayDatabases() {
@@ -130,7 +130,7 @@ func TestMultiDBDashboard(t *testing.T) {
 		{`query FullDashboard{users(limit:1,orderBy:{id:asc}){id fullName} auditLogs(limit:1,orderBy:{id:asc}){id action} events(limit:1,orderBy:{id:asc}){id type}}`, 1, 1, 1},
 	} {
 		want := map[string][]map[string]string{}
-		for driver, n := range map[string]int{"pgx": test.users, "sqlite3": test.logs, "mysql": test.events} {
+		for driver, n := range map[string]int{"pgx": test.users, "sqlite": test.logs, "mysql": test.events} {
 			if n == 0 {
 				continue
 			}

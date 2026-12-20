@@ -63,10 +63,10 @@ func TestObjectLifecycle(t *testing.T) {
 		if db != nil {
 			check(db.Close())
 		}
-		db, err = sql.Open("sqlite3", path)
+		db, err = sql.Open("sqlite", path)
 		check(err)
 		db.SetMaxOpenConns(1)
-		check(seed(db, "sqlite3"))
+		check(seed(db, "sqlite"))
 		store, err = newObjects(d)
 		check(err)
 		check(store.bind(db, d))

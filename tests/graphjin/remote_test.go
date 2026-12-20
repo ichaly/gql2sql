@@ -245,7 +245,7 @@ func checkOpenAPI(t *testing.T, db *sql.DB, d catalog.Dialect, s sample) {
 	}}
 	if timeout {
 		source.Timeout = 40 * time.Millisecond
-		db, err = sql.Open("sqlite3", ":memory:")
+		db, err = sql.Open("sqlite", ":memory:")
 		if err != nil {
 			t.Fatal(err)
 		}

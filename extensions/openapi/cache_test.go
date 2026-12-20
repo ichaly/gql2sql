@@ -26,7 +26,7 @@ import (
 // and file roots. Every new request observes the downstream service directly.
 func TestRemoteReads(t *testing.T) {
 	ctx := t.Context()
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

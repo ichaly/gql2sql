@@ -8,14 +8,14 @@
 
 ## 本机体验
 
-从仓库根目录运行以下命令，打开 [本机工作台](http://127.0.0.1:18670/)。
+准备 Go 1.27.4 或更高版本、Node.js 和 pnpm。SQLite 与工作流脚本均使用纯 Go 实现，构建 CMS 无需 C 编译器。从仓库根目录运行以下命令，打开 [本机工作台](http://127.0.0.1:18670/)。
 
 ```sh
 (cd examples/cms/ui && pnpm install --frozen-lockfile && pnpm build)
-go -C examples/cms run -tags sqlite_fts5 .
+go -C examples/cms run .
 ```
 
-示例宿主有独立的 Go 模块，从宿主目录加载 `ui/dist`。从仓库根目录使用上述命令即可。默认使用内存 SQLite，重启恢复示例数据。SQLite 每连接由驱动复用最多 16 条预编译语句，每次执行重新绑定参数和读取当前权限。需要保留更改时，传入 `-db /path/to/new-demo.db` 指定独立的新文件。示例只初始化空库，不迁移旧示例库。多个进程共用同一数据库时，先由一个进程完成初始化，再启动其他进程。三库均通过现有 `app_store` 识别已初始化的示例。PostgreSQL 和 MySQL 仍限隔离测试库 `cms_e2e`。不要指向业务库。
+示例宿主有独立的 Go 模块，从宿主目录加载 `ui/dist`。从仓库根目录使用上述命令即可。默认使用内存 SQLite，重启恢复示例数据。SQLite 连接开启外键约束和 5 秒锁等待。写事务从开始时就申请写锁。需要保留更改时，传入 `-db /path/to/new-demo.db` 指定独立的新文件。示例只初始化空库，不迁移旧示例库。多个进程共用同一数据库时，先由一个进程完成初始化，再启动其他进程。三库均通过现有 `app_store` 识别已初始化的示例。PostgreSQL 和 MySQL 仍限隔离测试库 `cms_e2e`。不要指向业务库。
 
 **示例仅供本机测试。** 未配置任何令牌时，回环地址上的访客具有租户 A 示例管理员权限，能修改账号状态和发布内容。设置下列任意环境变量后，匿名用户可以使用自省、登录和已配置的邀请激活、自助注册与密码找回，访客还可按[公开策略](#访问策略)明确授予的字段和操作读写数据，其他业务读写需要 Bearer 令牌。各固定身份使用不同的随机值，未配置的固定身份不可用。
 
@@ -696,7 +696,9 @@ query Panels {
 
 #### 沙箱流程操作
 
-宿主通过 QuickJS 加载清单中声明为 `operation`、开启 `sandbox.enabled` 且没有申请权限的模块。安装时会执行入口初始化，请只使用可信来源。宿主构建需要 CGO。入口是 `path.api` 指向的单个 ES 模块，最大 1 MiB，默认导出 `id` 和 `handler(options)`。同租户操作标识唯一，只能使用 1 至 100 个英文字母、数字、下划线和短横线。处理器可以异步返回 JSON。不提供网络、文件、数据库、其他模块或宿主 SDK。当前在宿主进程内运行，不能作为不可信代码的进程隔离边界。
+宿主使用 [go-quickjs](https://github.com/go-quickjs/go-quickjs) 加载清单中声明为 `operation`、开启 `sandbox.enabled` 且没有申请权限的模块。安装时会执行入口初始化，请只使用可信来源。入口是 `path.api` 指向的单个 ES 模块，最大 1 MiB，默认导出 `id` 和 `handler(options)`。同租户操作标识唯一，只能使用 1 至 100 个英文字母、数字、下划线和短横线。处理器可以异步返回 JSON。不提供网络、文件、数据库、其他模块或宿主 SDK。当前在宿主进程内运行，不能作为不可信代码的进程隔离边界。
+
+每次调用创建独立的 JavaScript 运行时，执行限时 1 秒，脚本内存预算为 32 MiB，返回的 JSON 最大 64 KiB。内存预算约束运行时估算的脚本活跃数据，进程总内存还包括 Go 堆和宿主开销。
 
 在「流程操作」选择已安装的标识，在「操作参数」填写 JSON。比如第一步输出键为 `subtotal`，返回 `{"sum":19}`，下一步可填写以下参数。独立占位符保留 JSON 类型，文本中的占位符转为字符串。找不到的路径返回字符串 `undefined`。
 
@@ -723,7 +725,7 @@ mutation SetOutputKey($id: ID!, $key: String) {
 
 只读取本次执行已返回的结果。不同流程、不同执行不共享结果。环境变量、请求头、完整账号和文章正文不进入这些参数。
 
-处理器拒绝时可沿「条件不满足时步骤」继续，未指定目标则撤销提交。停用或卸载后再执行也会回滚。执行路径中的 `result` 是 JSON 文本，单步最大 64 KiB，每条流程的结果总计最大 1 MiB。单次运行使用新的运行时，堆上限 32 MiB，栈上限 512 KiB，超时设置为 1 秒，检查精度为秒。
+处理器拒绝时可沿「条件不满足时步骤」继续，未指定目标则撤销提交。停用或卸载后再执行也会回滚。执行路径中的 `result` 是 JSON 文本，单步最大 64 KiB，每条流程的结果总计最大 1 MiB。
 
 已有库需要迁移 `app_extensions.operation_key` 并创建租户内唯一约束，为内置操作回填名称。按 `examples/cms/flows.go` 更新 `app_operations.kind` 的长度和约束，增加 JSON 列 `options`、可空的 `output_key VARCHAR(64)` 和唯一约束 `(tenant_id, flow_id, output_key)`。MySQL 操作标识和输出键使用大小写敏感排序规则。
 
@@ -1613,7 +1615,7 @@ MySQL 示例默认将 CMS 连接的 `sort_buffer_size` 上限设为 4 MiB。显�
 从上一版 8 MiB 示例库升级前，停止写入，等待上传结束并备份数据库。SQLite 预留重建表和事务日志所需的磁盘空间。仅对使用原始长度约束的 SQLite 示例文件运行以下命令。升级会在事务内复制数据，恢复索引与触发器并校验外键，不重放审计或配额增量。成功后按原命令启动。
 
 ```sh
-go -C examples/cms run -tags sqlite_fts5 . -db /path/to/demo.db -upgrade-assets
+go -C examples/cms run . -db /path/to/demo.db -upgrade-assets
 ```
 
 PostgreSQL 和 MySQL 仅用于隔离的 `cms_e2e` 测试库。若要保留旧数据，先核对原约束名及 11,184,972 的旧长度上限，再按所用数据库执行对应语句。
@@ -1683,7 +1685,7 @@ mutation ReplaceFile($id: ID!, $version: String!, $sha256: String!) {
 
 ### S3 原件存储
 
-不配置 S3 时，示例把原件存入数据库。使用已有私有桶时，启动前设置以下环境变量，并用 `go -C examples/cms run -tags sqlite_fts5 . -db /path/to/new-demo.db` 指向独立的持久化示例库。两种部署均支持 GraphQL 分段读取，授权调用方也可显式选择 `assets.fileData` 获取完整 data URL，单文件上限为 50 MiB。
+不配置 S3 时，示例把原件存入数据库。使用已有私有桶时，启动前设置以下环境变量，并用 `go -C examples/cms run . -db /path/to/new-demo.db` 指向独立的持久化示例库。两种部署均支持 GraphQL 分段读取，授权调用方也可显式选择 `assets.fileData` 获取完整 data URL，单文件上限为 50 MiB。
 
 | 环境变量 | 用途 |
 |---|---|

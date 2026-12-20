@@ -26,7 +26,7 @@ import (
 	"gitee.com/ichaly/gql2sql/examples/runs"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 func query(t *testing.T, w *Workspace, doc string) (map[string]any, []map[string]any) {
@@ -323,7 +323,7 @@ func checkPublicationGuards(t *testing.T, source *Workspace) {
 var stores = []struct {
 	name, driver, env string
 	d                 catalog.Dialect
-}{{"sqlite", "sqlite3", "", sqlite.Dialect{}}, {"file", "sqlite3", "", sqlite.Dialect{}}, {"postgres", "pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}}}
+}{{"sqlite", "sqlite", "", sqlite.Dialect{}}, {"file", "sqlite", "", sqlite.Dialect{}}, {"postgres", "pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}}}
 
 func TestWorkspaceVersions(t *testing.T) {
 	for _, tc := range stores {
@@ -332,7 +332,7 @@ func TestWorkspaceVersions(t *testing.T) {
 			dsn := os.Getenv(tc.env)
 			tmp := t.TempDir()
 			if tc.env == "" {
-				dsn = filepath.Join(tmp, "business.db") + "?_busy_timeout=5000"
+				dsn = filepath.Join(tmp, "business.db") + "?_pragma=busy_timeout(5000)"
 			} else if dsn == "" {
 				t.Skip("disposable database required")
 			}
@@ -576,7 +576,7 @@ func TestWorkspaceVersions(t *testing.T) {
 					t.Fatal("missing table")
 					return nil
 				}
-				if tc.driver == "sqlite3" {
+				if tc.driver == "sqlite" {
 					if n := estimate(); n != nil {
 						t.Fatal("missing statistics must be null", n)
 					}
@@ -914,7 +914,7 @@ func TestHostRelationKeys(t *testing.T) {
 }
 
 func TestWorkspaceRecovery(t *testing.T) {
-	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "recovery.db"))
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "recovery.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -956,7 +956,7 @@ func TestWorkspaceRecovery(t *testing.T) {
 
 func BenchmarkWorkspaceRead(b *testing.B) {
 	ctx := b.Context()
-	db, err := sql.Open("sqlite3", filepath.Join(b.TempDir(), "bench.db"))
+	db, err := sql.Open("sqlite", filepath.Join(b.TempDir(), "bench.db"))
 	if err != nil {
 		b.Fatal(err)
 	}

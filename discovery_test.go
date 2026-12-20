@@ -19,7 +19,7 @@ func TestDiscovery(t *testing.T) {
 		driver, env string
 		dialect     catalog.Dialect
 	}{
-		{"sqlite3", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}},
+		{"sqlite", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}},
 	} {
 		t.Run(d.driver, func(t *testing.T) {
 			dsn := os.Getenv(d.env)
@@ -38,7 +38,7 @@ func TestDiscovery(t *testing.T) {
 			table("categories", "id INTEGER PRIMARY KEY,label VARCHAR(20)")
 			table("products", "id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,category_id INTEGER,reviewer_id INTEGER,price SMALLINT,secret VARCHAR(40), FOREIGN KEY(category_id) REFERENCES categories(id)")
 			table("private_notes", "id INTEGER PRIMARY KEY, note VARCHAR(50)")
-			key := map[string]string{"pgx": "serial primary key", "mysql": "integer primary key auto_increment", "sqlite3": "integer primary key"}[d.driver]
+			key := map[string]string{"pgx": "serial primary key", "mysql": "integer primary key auto_increment", "sqlite": "integer primary key"}[d.driver]
 			table("tickets", "id "+key)
 			table("ledger", "part INTEGER,seq INTEGER, PRIMARY KEY(part,seq)")
 			exec(t, db, "INSERT INTO categories VALUES(1,'visible')")

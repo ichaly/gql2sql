@@ -261,7 +261,7 @@ func TestServiceMutationReopen(t *testing.T) {
 	for i := range stores {
 		s := &stores[i]
 		s.source = gatewayDatabases()[0]
-		s.source.dsn = "file:" + filepath.Join(dir, s.name+".db") + "?cache=shared&_busy_timeout=5000"
+		s.source.dsn = "file:" + filepath.Join(dir, s.name+".db") + "?cache=shared&_pragma=busy_timeout(5000)"
 		s.db = s.source.open(t)
 		if _, err := s.db.Exec("CREATE TABLE " + s.table + "(id INTEGER PRIMARY KEY," + s.column + " TEXT NOT NULL)"); err != nil {
 			t.Fatal(err)

@@ -66,7 +66,7 @@ func TestMediaScope(t *testing.T) {
 }
 
 func TestArchiveLimits(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestArchiveLimits(t *testing.T) {
 // Time the folder query and ZIP encoding. The fixture is already encoded,
 // as it would be after upload. ZIP Store copies bytes without recompression.
 func BenchmarkAssetArchive(b *testing.B) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		b.Fatal(err)
 	}

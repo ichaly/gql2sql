@@ -3,13 +3,15 @@ package extended
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"math"
 	"regexp"
+	"strings"
 
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
-	"github.com/hashicorp/golang-lru/v2/simplelru"
-	"github.com/mattn/go-sqlite3"
+	lru "github.com/hashicorp/golang-lru/v2"
+	db "modernc.org/sqlite"
 )
 
 // Driver registers the functions on every connection.
@@ -26,57 +28,57 @@ func (my Dialect) Regexp(column, param string, fold bool) string {
 }
 
 func init() {
-	sql.Register(Driver, &sqlite3.SQLiteDriver{ConnectHook: register})
+	// Keep the extended functions off the ordinary SQLite driver.
+	d := new(db.Driver)
+	d.MustRegisterDeterministicScalarFunction("gql_polygon", 4, polygon)
+	d.MustRegisterDeterministicScalarFunction("gql_wgs84_distance", 4, func(_ *db.FunctionContext, args []driver.Value) (driver.Value, error) {
+		var v [4]float64
+		for i, arg := range args {
+			n, ok := arg.(float64)
+			if !ok {
+				return nil, nil
+			}
+			v[i] = n
+		}
+		return distance(v[0], v[1], v[2], v[3]), nil
+	})
+	d.MustRegisterDeterministicScalarFunction("gql_sqrt", 1, func(_ *db.FunctionContext, args []driver.Value) (driver.Value, error) {
+		if v, ok := args[0].(float64); ok {
+			return math.Sqrt(v), nil
+		}
+		return nil, nil
+	})
+	d.MustRegisterFunction("gql_m2", &db.FunctionImpl{NArgs: 1, Deterministic: true,
+		MakeAggregate: func(db.FunctionContext) (db.AggregateFunction, error) { return new(variance), nil },
+	})
+	d.MustRegisterFunction("gql_regexp", &db.FunctionImpl{NArgs: 2, Deterministic: true, VolatileArgs: true, Scalar: match})
+	sql.Register(Driver, d)
 }
 
-func register(conn *sqlite3.SQLiteConn) error {
-	// database/sql serializes use of a connection. Keep alternating predicates
-	// compiled across rows without sharing user patterns across pools.
-	cache, err := simplelru.NewLRU[string, *regexp.Regexp](8, nil)
-	if err != nil {
-		return err
+var patterns, _ = lru.New[string, *regexp.Regexp](8)
+
+func match(_ *db.FunctionContext, args []driver.Value) (driver.Value, error) {
+	if args[0] == nil || args[1] == nil {
+		return nil, nil
 	}
-	if err := conn.RegisterFunc("gql_wgs84_distance", distance, true); err != nil {
-		return err
+	pattern, ok := args[0].(string)
+	text, valid := args[1].(string)
+	if !ok || !valid {
+		return nil, errors.New("expected text")
 	}
-	if err := conn.RegisterAggregator("gql_m2", func() *variance { return new(variance) }, true); err != nil {
-		return err
+	if len(pattern) > 4096 {
+		return nil, errors.New("pattern too long")
 	}
-	if err := conn.RegisterFunc("gql_sqrt", func(value any) any {
-		if v, ok := value.(float64); ok {
-			return math.Sqrt(v)
+	re, ok := patterns.Get(pattern)
+	if !ok {
+		// Volatile arguments belong to SQLite. Only a cached pattern outlives this call.
+		pattern = strings.Clone(pattern)
+		var err error
+		re, err = regexp.Compile(pattern)
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	}, true); err != nil {
-		return err
+		patterns.Add(pattern, re)
 	}
-	if err := registerPolygon(conn); err != nil {
-		return err
-	}
-	return conn.RegisterFunc("gql_regexp", func(expr, value any) (any, error) {
-		pattern, exprOK := expr.(string)
-		text, valueOK := value.(string)
-		if !exprOK || !valueOK {
-			// Either column can be NULL. go-sqlite3 passes a nil byte slice.
-			for _, arg := range [...]any{expr, value} {
-				if v, ok := arg.([]byte); ok && v == nil {
-					return nil, nil
-				}
-			}
-			return nil, errors.New("expected text")
-		}
-		re, ok := cache.Get(pattern)
-		if !ok {
-			if len(pattern) > 4096 {
-				return nil, errors.New("pattern too long")
-			}
-			var err error
-			re, err = regexp.Compile(pattern)
-			if err != nil {
-				return nil, err
-			}
-			cache.Add(pattern, re)
-		}
-		return re.MatchString(text), nil
-	}, true)
+	return re.MatchString(text), nil
 }

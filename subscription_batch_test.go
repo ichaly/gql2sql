@@ -60,7 +60,7 @@ func TestSubscriptionBatch(t *testing.T) {
 	testDatabases(t, func(t *testing.T, base *sql.DB, d catalog.Dialect) {
 		driverName := t.Name()[strings.LastIndex(t.Name(), "/")+1:]
 		synctest.Test(t, func(t *testing.T) {
-			counter := &pollConnector{d: base.Driver(), dsn: map[string]string{"sqlite3": ":memory:", "pgx": os.Getenv("GQL2SQL_TEST_POSTGRES"), "mysql": os.Getenv("GQL2SQL_TEST_MYSQL")}[driverName], started: make(chan int, 1), release: make(chan struct{})}
+			counter := &pollConnector{d: base.Driver(), dsn: map[string]string{"sqlite": ":memory:", "pgx": os.Getenv("GQL2SQL_TEST_POSTGRES"), "mysql": os.Getenv("GQL2SQL_TEST_MYSQL")}[driverName], started: make(chan int, 1), release: make(chan struct{})}
 			db := sql.OpenDB(counter)
 			db.SetMaxOpenConns(1)
 			defer db.Close()
@@ -178,7 +178,7 @@ func TestSubscriptionBatch(t *testing.T) {
 
 func TestSubscriptionFollowPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		counter := &pollConnector{d: database(t, "sqlite3", ":memory:").Driver(), dsn: ":memory:", started: make(chan int, 1), release: make(chan struct{})}
+		counter := &pollConnector{d: database(t, "sqlite", ":memory:").Driver(), dsn: ":memory:", started: make(chan int, 1), release: make(chan struct{})}
 		close(counter.release)
 		db := sql.OpenDB(counter)
 		db.SetMaxOpenConns(1)

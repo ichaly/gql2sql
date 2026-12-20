@@ -3,6 +3,7 @@ package graphjintest
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -13,7 +14,7 @@ import (
 	"gitee.com/ichaly/gql2sql/dialect/mysql"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	gql "github.com/gql-go/graphql"
-	"github.com/mattn/go-sqlite3"
+	driverdb "modernc.org/sqlite"
 )
 
 const dataCase = "Example_queryFunctionWithJsonbParam"
@@ -47,9 +48,16 @@ func (my dataSource) TableFunction(_ context.Context, _ *sql.DB, table, name str
 	return catalog.Function{Columns: []catalog.Column{{Name: "id", Type: "bigint", View: true}, {Name: "result_data", Type: "json", View: true}}, Call: my.call}, nil
 }
 
+func init() {
+	driverdb.MustRegisterDeterministicScalarFunction("process_user_data", 2, func(_ *driverdb.FunctionContext, args []driver.Value) (driver.Value, error) {
+		b, err := json.Marshal([]map[string]any{{"id": args[0], "result_data": json.RawMessage(args[1].(string))}})
+		return string(b), err
+	})
+}
+
 func checkPortableData(t *testing.T, d database, cases inventory, dsn string) {
 	ctx := t.Context()
-	db, err := sql.Open(d.driver, dsn)
+	db, err := openCaseDB(d.driver, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,20 +77,6 @@ func checkPortableData(t *testing.T, d database, cases inventory, dsn string) {
 			return "JSON_TABLE(process_user_data(" + args[0] + "," + args[1] + "),'$[*]' COLUMNS (id BIGINT PATH '$.id',result_data JSON PATH '$.result_data'))"
 		}}}
 	case "sqlite":
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = conn.Raw(func(c any) error {
-			return c.(*sqlite3.SQLiteConn).RegisterFunc("process_user_data", func(id int64, data string) (string, error) {
-				b, err := json.Marshal([]map[string]any{{"id": id, "result_data": json.RawMessage(data)}})
-				return string(b), err
-			}, true)
-		})
-		conn.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
 		d.dialect = sqliteData{dataSource: dataSource{func(args []string) string {
 			return "(SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.result_data') AS result_data FROM json_each(process_user_data(CAST(" + args[0] + " AS INTEGER)," + args[1] + ")))"
 		}}}

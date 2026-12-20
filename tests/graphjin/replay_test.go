@@ -34,7 +34,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	gql "github.com/gql-go/graphql"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 type database struct {
@@ -42,7 +42,7 @@ type database struct {
 	dialect      catalog.Dialect
 }
 
-var replayDatabases = []database{{"sqlite", "sqlite3", sqlite.Dialect{}}, {"postgres", "pgx", postgres.Dialect{}}, {"mysql", "mysql", mysql.Dialect{}}}
+var replayDatabases = []database{{"sqlite", "sqlite", sqlite.Dialect{}}, {"postgres", "pgx", postgres.Dialect{}}, {"mysql", "mysql", mysql.Dialect{}}}
 
 type fixture struct {
 	db     *sql.DB
@@ -52,7 +52,7 @@ type fixture struct {
 
 func openFixture(t *testing.T, d database, dsn string) fixture {
 	t.Helper()
-	db, err := sql.Open(d.driver, dsn)
+	db, err := openCaseDB(d.driver, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,19 +257,12 @@ func TestResponseComparison(t *testing.T) {
 // Exercise GraphJin's search_headline_<column> convention separately from
 // upstream assertion counts. The translator must use actual introspection.
 func TestExplicitSearchHeadline(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	var fts bool
-	if err := db.QueryRow("SELECT sqlite_compileoption_used('ENABLE_FTS5')").Scan(&fts); err != nil {
-		t.Fatal(err)
-	}
-	if !fts {
-		t.Skip("requires -tags sqlite_fts5")
-	}
 	if _, err = db.Exec(`CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE notes(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id),title TEXT,body_text TEXT);
 INSERT INTO users VALUES(1,'A'),(2,'B');
@@ -305,7 +298,7 @@ INSERT INTO notes_fts(notes_fts) VALUES('rebuild')`); err != nil {
 }
 
 func TestExplicitNestedLinks(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +367,7 @@ func checkNestedLinks(t *testing.T, db *sql.DB, dialect catalog.Dialect) {
 }
 
 func TestExplicitOperations(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2643,7 +2636,7 @@ func checkSamples(t *testing.T, f fixture, d database, cases inventory, out stri
 }
 
 func TestAnonymousReadPolicy(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

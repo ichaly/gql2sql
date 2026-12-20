@@ -10,7 +10,7 @@ import (
 
 func TestBookmarkBatch(t *testing.T) {
 	db, d := storageDB(t)
-	if driver := os.Getenv("CMS_QUOTA_TEST_DRIVER"); driver != "" && driver != "sqlite3" {
+	if driver := os.Getenv("CMS_QUOTA_TEST_DRIVER"); driver != "" && driver != "sqlite" {
 		if err := seed(db, driver); err != nil {
 			t.Fatal(err)
 		}

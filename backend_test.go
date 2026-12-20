@@ -32,7 +32,7 @@ func testDatabases(t *testing.T, run func(*testing.T, *sql.DB, catalog.Dialect))
 		driver, env string
 		dialect     catalog.Dialect
 	}{
-		{"sqlite3", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}},
+		{"sqlite", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}},
 	} {
 		t.Run(tc.driver, func(t *testing.T) {
 			dsn := os.Getenv(tc.env)

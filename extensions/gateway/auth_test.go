@@ -52,7 +52,7 @@ func TestCasbinPolicy(t *testing.T) {
 	ctx := context.WithValue(t.Context(), subject{}, auth.Identity{User: "alice", Tenant: "A"})
 	build := func(module, ddl string, r engine.Resource) *engine.Engine {
 		t.Helper()
-		db, err := sql.Open("sqlite3", ":memory:")
+		db, err := sql.Open("sqlite", ":memory:")
 		if err != nil {
 			t.Fatal(err)
 		}

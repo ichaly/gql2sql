@@ -953,7 +953,9 @@ Chromium 双浏览器验证草稿冲突、发布与事件。独立临时实例�
 | [目录](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/catalog_control_plane_test.go)按类型搜索 users，检查正分及详情引用 | 表目录属于控制台。通过 [engineCatalog](../../extensions/console/workspace_test.go) 按模块授权，子字段按需读取详情，三库对照实际表。按完全匹配、前缀、包含分组，分页后读取列与键。工作流目录及能力说明仍待核对。 |
 | [工作流](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/workflows_test.go)经 REST POST、GET 传入 2、3，脚本返回嵌套商品对象 | [对照模块](../../tests/graphjin/workflow_test.go)运行原脚本，将已知查询绑定到具名文档，变量按 ID 传递。统一 GraphQL POST，GET 必须返回 405。每库独立 SQL 核对 2、3、999 及受限身份的 2、3，命中为单元素列表，缺失或不可见为 []。脚本桥仅用于测试。 |
 
-QuickJS 虚拟机绑定操作系统线程并启用线程检查后，三库各连续通过三轮。严格对照还发现本地测试和上游同名导致额外调度，已改名并增加名称冲突检查，原用例全部保留。
+2026-12-20，工作流对照改用纯 Go 的 `go-quickjs`，取消操作系统线程绑定。保留上游脚本、参数和结果断言，复测见[迁移实测](sqlite-drivers.md#迁移后验证)。
+
+2026-12-17，原 QuickJS 虚拟机绑定操作系统线程并启用线程检查后，三库各连续通过三轮。严格对照还发现本地测试和上游同名导致额外调度，已改名并增加名称冲突检查，原用例全部保留。
 
 三库工作流竞态专项通过。严格对照完成后逐项比较原文与显式通道的 1008 条状态，另核对 AdventureWorks 的 44 条结果，以及 332 个声明、59 组差异和 215 条契约追踪，均与上次一致。SQL 集成原文 27/526，显式 339/526，项目契约 PostgreSQL 202/202、MySQL 162/162、SQLite 162/162，新增 0、回退 0。编译器未新增位置。未完成的其他来源和服务层能力继续单列。
 

@@ -12,7 +12,7 @@ gql2sql 从已有数据库生成 GraphQL schema。对于有单列主键的普通
 
 第一次使用可以跟着[入门教程](index.md)运行商品查询，继续练习[筛选](docs/guide/read.md)、[分页](docs/guide/page.md)和[写入](docs/guide/write.md)。
 
-使用 Go 1.27.4 或更新版本，启用 CGO 并安装本机 C 编译器。以下样例会创建临时 SQLite 库，查询租户 A 的商品、分类、标签和价格合计。
+安装 Go 1.27.4 或更新版本。商品示例使用纯 Go SQLite 驱动，无需 C 编译器。运行时会创建临时 SQLite 库，查询租户 A 的商品、分类、标签和价格合计。
 
 ```sh
 go run ./examples

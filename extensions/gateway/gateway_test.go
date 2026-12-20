@@ -16,14 +16,14 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/extensions/gateway"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 func TestTwoServices(t *testing.T) {
 	certs := x509.NewCertPool()
 	var services []gateway.Service
 	for _, name := range []string{"Book", "Product"} {
-		db, err := sql.Open("sqlite3", ":memory:")
+		db, err := sql.Open("sqlite", ":memory:")
 		if err != nil {
 			t.Fatal(err)
 		}

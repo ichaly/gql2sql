@@ -94,8 +94,6 @@ def build(upstream, dest):
             "go",
             "test",
             "-mod=mod",
-            "-tags",
-            "sqlite_fts5",
             "-c",
             "-o",
             str(dest / "suite"),

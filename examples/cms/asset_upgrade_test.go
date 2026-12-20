@@ -7,7 +7,7 @@ import (
 )
 
 func TestUpgradeAssets(t *testing.T) {
-	db, err := sql.Open("sqlite3", sqliteDSN(":memory:"))
+	db, err := sql.Open("sqlite", sqliteDSN(":memory:"))
 	if err != nil {
 		t.Fatal(err)
 	}

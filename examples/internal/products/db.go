@@ -3,11 +3,11 @@ package products
 
 import (
 	"database/sql"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 func Open() (*sql.DB, error) {
-	db, err := sql.Open("sqlite3", "file:catalog?mode=memory&cache=shared&_busy_timeout=5000")
+	db, err := sql.Open("sqlite", "file:catalog?mode=memory&cache=shared&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}

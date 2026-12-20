@@ -62,6 +62,36 @@ func TestSQLiteRegex(t *testing.T) {
 	}
 }
 
+func TestSQLiteFunctionIsolation(t *testing.T) {
+	const functions = "SELECT count(*) FROM pragma_function_list WHERE name GLOB 'gql_*'"
+	var n int
+	if err := sqliteDB(t).QueryRow(functions).Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	db := database(t, extended.Driver, ":memory:")
+	db.SetMaxOpenConns(4)
+	for range 4 {
+		t.Run("worker", func(t *testing.T) {
+			t.Parallel()
+			conn, err := db.Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			for i := range 16 {
+				text := fmt.Sprint(i)
+				var matches, inside bool
+				err := conn.QueryRowContext(t.Context(), `SELECT gql_regexp(?,?),gql_polygon('Polygon','Covers',
+      '{"type":"Polygon","coordinates":[[[0,0],[6,0],[6,6],[0,6],[0,0]]]}',?)`,
+					"^"+text+"$", text, "POINT ("+text+" 2)").Scan(&matches, &inside)
+				if err != nil || !matches || inside != (i <= 6) {
+					t.Fatal(i, err, matches, inside)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkSQLiteRegex(b *testing.B) {
 	benchmarkTextFilter(b, `iRegex:"^product 1000$"`)
 }

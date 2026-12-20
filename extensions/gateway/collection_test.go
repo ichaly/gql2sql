@@ -106,7 +106,7 @@ func TestJoinedCollection(t *testing.T) {
  }}`
 			// A caller filtering the foreign key cannot replace the per-parent predicate.
 			var key any = 10
-			if tc.driver == "sqlite3" {
+			if tc.driver == "sqlite" {
 				key = "10"
 			} // SQLite INTEGER uses a lossless String comparison.
 			scoped := request(t, h, "staff", `query Scoped($where:OrdersWhere!){customers(orderBy:{id:asc}){orders(where:$where,orderBy:{id:asc}){id}}}`, map[string]any{"where": map[string]any{"customerId": map[string]any{"eq": key}}})

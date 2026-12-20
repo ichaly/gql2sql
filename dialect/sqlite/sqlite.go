@@ -95,42 +95,70 @@ func (my Dialect) JSONList(page string) string {
 	return "(SELECT json_group_array(json(_value) ORDER BY _key) FROM (" + page + ") _page)"
 }
 
-// Tag a constant with the declared date type without reading a business row.
-// Its distinctive fixed offset distinguishes the default from a DSN location.
-func (my Dialect) DateProbe(table string, column catalog.Column) string {
-	return "(SELECT x FROM (SELECT '2001-01-01T00:00:00+02:34' AS x UNION ALL SELECT " + my.Quote(column.Name) + " FROM " + my.Quote(table) + " WHERE 0))"
+// The driver independently configures time zones and integer timestamps.
+// Use typed constants so a single statement detects both without reading a row.
+func (my Dialect) DateProbe(table string, column catalog.Column) []string {
+	suffix := " AS x UNION ALL SELECT " + my.Quote(column.Name) + " FROM " + my.Quote(table) + " WHERE 0))"
+	return []string{"(SELECT x FROM (SELECT '2001-01-01T00:00:00+02:34'" + suffix, "(SELECT x FROM (SELECT 1234567890123" + suffix}
 }
 
-// DecodeDate mirrors the SQLite driver's handling of DATE,
-// DATETIME and TIMESTAMP stored as ISO text or Unix seconds/milliseconds.
-func (my Dialect) DecodeDate(kind string, v, probe any) any {
-	if v == nil || (kind != "date" && kind != "datetime" && kind != "timestamp") {
+func (my Dialect) DecodeDate(kind string, v any, probe []any) any {
+	if len(probe) != 2 || v == nil || (kind != "date" && kind != "datetime" && kind != "timestamp") {
 		return v
+	}
+	var loc *time.Location
+	if marker, ok := probe[0].(time.Time); ok && marker.Location().String() != "" {
+		loc = marker.Location()
 	}
 	var t time.Time
 	switch value := v.(type) {
 	case json.Number:
+		marker, ok := probe[1].(time.Time)
 		n, err := value.Int64()
-		if err != nil {
+		if !ok || err != nil {
 			return v
 		}
-		if n > 1e12 || n < -1e12 {
+		switch {
+		case marker.UnixNano() == 1234567890123:
+			t = time.Unix(0, n)
+		case marker.UnixMicro() == 1234567890123:
+			t = time.UnixMicro(n)
+		case n > 1e12 || n < -1e12:
 			t = time.UnixMilli(n)
-		} else {
+		default:
 			t = time.Unix(n, 0)
 		}
 		t = t.UTC()
 	case string:
-		s := strings.Replace(strings.TrimSuffix(value, "Z"), " ", "T", 1)
-		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02"} {
-			if parsed, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+		// The default time.Time.String encoding may include a monotonic suffix.
+		if len(value) > 24 && strings.Contains(value, " ") {
+			text, _, _ := strings.Cut(value, " m=")
+			parsed, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", text)
+			if err == nil {
 				t = parsed
 				break
 			}
 		}
+		s, zulu := strings.CutSuffix(value, "Z")
+		zone := loc
+		if zone == nil || zulu {
+			zone = time.UTC
+		}
+		s = strings.Replace(s, " ", "T", 1)
+		var err error
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02"} {
+			if t, err = time.ParseInLocation(layout, s, zone); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			return v
+		}
+	default:
+		return v
 	}
-	if marker, ok := probe.(time.Time); ok && marker.Location().String() != "" {
-		t = t.In(marker.Location())
+	if loc != nil {
+		t = t.In(loc)
 	}
 	return t.Format(time.RFC3339Nano)
 }

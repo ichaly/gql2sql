@@ -51,7 +51,7 @@ type tableCompiler struct {
 	engine       *Engine
 	statement
 	json        catalog.NestedSQL
-	probe       string
+	probe       []string
 	unsafeCache bool
 }
 type rootSelection struct {
@@ -132,10 +132,10 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 	r := my.roots[0]
 	single := len(my.roots) == 1 && r.flat
 	cache := my.cache
-	if !cache.eligible(c.engine) || c.probe != "" || c.unsafeCache || single && r.point && !c.related && len(cache.deps) == 1 {
+	if !cache.eligible(c.engine) || c.probe != nil || c.unsafeCache || single && r.point && !c.related && len(cache.deps) == 1 {
 		cache = nil
 	}
-	group := my.rebind != nil && len(my.roots) == 1 && c.probe == "" && !c.unsafeCache
+	group := my.rebind != nil && len(my.roots) == 1 && c.probe == nil && !c.unsafeCache
 	if single && cache == nil && !group {
 		keys := mapSlice(r.projection.slots, func(slot querySlot) string { return slot.name })
 		if len(keys) == 0 {
@@ -155,17 +155,17 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 		r.projection.rows = rows
 		return r.projection.complete(c.engine, ctx, runner)
 	}
-	var probe any
+	var probe []any
 	var raw []string
 	var err error
 	if group {
 		raw, err = c.engine.polls.read(ctx, c.engine, r.render(false), c.args, my.rebind)
 	} else {
 		expressions := mapSlice(my.roots, func(root rootSelection) string { return root.render(false) })
-		var dest *any
-		if c.probe != "" {
-			dest = &probe
-			expressions = append(expressions, c.probe)
+		var dest []any
+		if c.probe != nil {
+			probe, dest = scanDestinations[any](len(c.probe))
+			expressions = append(expressions, c.probe...)
 		}
 		query := "SELECT " + strings.Join(expressions, ",")
 		if my.rebind != nil {
@@ -202,11 +202,9 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 	return nil
 }
 
-func readResults(ctx context.Context, runner Runner, query string, args []any, width int, probe *any) ([]string, error) {
+func readResults(ctx context.Context, runner Runner, query string, args []any, width int, probe []any) ([]string, error) {
 	raw, dest := scanDestinations[string](width)
-	if probe != nil {
-		dest = append(dest, probe)
-	}
+	dest = append(dest, probe...)
 	found, err := scanOne(ctx, runner, query, args, dest...)
 	if err == nil && !found {
 		return nil, errors.New("missing compiled result")
@@ -214,7 +212,7 @@ func readResults(ctx context.Context, runner Runner, query string, args []any, w
 	return raw, err
 }
 
-func (my *tableProjection) unpack(c *tableCompiler, row []any, probe any) (map[string]any, error) {
+func (my *tableProjection) unpack(c *tableCompiler, row, probe []any) (map[string]any, error) {
 	out := make(map[string]any, len(my.slots)-int(my.extraBranches))
 	if len(row) != len(my.slots) {
 		return nil, errors.New("invalid compiled row")
@@ -398,7 +396,7 @@ func (my *rowPlan) columnJoins(ctx context.Context, withCursor bool) (string, ma
 }
 
 func (my *tableCompiler) dateProbe(m *model, def catalog.Column) {
-	if my.probe == "" && temporalColumn(def.Type) {
+	if my.probe == nil && temporalColumn(def.Type) {
 		if d, ok := my.json.(catalog.JSONDates); ok {
 			my.probe = d.DateProbe(m.Table, def)
 		}

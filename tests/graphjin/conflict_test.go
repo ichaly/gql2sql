@@ -14,7 +14,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 	gql "github.com/gql-go/graphql"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/mattn/go-sqlite3"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 func checkConflictConstraints(t *testing.T, f fixture, d database, cases inventory) {
@@ -49,7 +50,7 @@ func checkConflictConstraints(t *testing.T, f fixture, d database, cases invento
 			t.Fatal(cause)
 		}
 	case "sqlite":
-		if e, ok := errors.AsType[sqlite3.Error](cause); !ok || e.ExtendedCode != sqlite3.ErrConstraintCheck || !strings.Contains(e.Error(), "length(name) < 100") {
+		if e, ok := errors.AsType[*sqlite.Error](cause); !ok || e.Code() != sqlite3.SQLITE_CONSTRAINT_CHECK || !strings.Contains(e.Error(), "length(name) < 100") {
 			t.Fatal(cause)
 		}
 	default:
@@ -209,20 +210,19 @@ func checkConflictWinners(t *testing.T, f fixture, d database, cases inventory) 
 		observed = "SELECT EXISTS(SELECT 1 FROM performance_schema.data_lock_waits w JOIN information_schema.innodb_trx t ON t.trx_id=w.blocking_engine_transaction_id WHERE t.trx_mysql_thread_id=connection_id())"
 	case "sqlite":
 		if err = loser.Raw(func(conn any) error {
-			conn.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(op int, a, b, c string) int {
-				if op == sqlite3.SQLITE_INSERT && a == table {
+			return conn.(sqlite.AuthorizerRegisterer).RegisterAuthorizer(func(op sqlite.AuthorizerActionCode, a, _, _, _ string) sqlite.AuthorizerReturnCode {
+				if op == sqlite.AuthInsert && a == table {
 					select {
 					case prepared <- struct{}{}:
 					default:
 					}
 				}
-				return sqlite3.SQLITE_OK
+				return sqlite.AuthorizerOK
 			})
-			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		defer loser.Raw(func(conn any) error { conn.(*sqlite3.SQLiteConn).RegisterAuthorizer(nil); return nil })
+		defer loser.Raw(func(conn any) error { return conn.(sqlite.AuthorizerRegisterer).RegisterAuthorizer(nil) })
 	}
 	done := make(chan *gql.Result, 1)
 	go func() { done <- f.api.ExecuteOn(ctx, loser, q.doc, "", q.vars) }()

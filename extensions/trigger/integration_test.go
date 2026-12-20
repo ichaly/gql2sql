@@ -23,7 +23,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	gql "github.com/gql-go/graphql"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 type identity struct{}
@@ -48,7 +48,7 @@ func database(t testing.TB, driver, dsn string) *sql.DB {
 	return db
 }
 func sqliteDB(t testing.TB) *sql.DB {
-	return database(t, "sqlite3", filepath.Join(t.TempDir(), "test.db")+"?_journal_mode=WAL&_busy_timeout=5000")
+	return database(t, "sqlite", filepath.Join(t.TempDir(), "test.db")+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 }
 func exec(t testing.TB, db *sql.DB, s string) {
 	t.Helper()
@@ -76,7 +76,7 @@ func testDatabases(t *testing.T, run func(*testing.T, *sql.DB, catalog.Dialect))
 		driver, env string
 		dialect     catalog.Dialect
 	}{
-		{"sqlite3", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}},
+		{"sqlite", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}},
 	} {
 		t.Run(tc.driver, func(t *testing.T) {
 			dsn := os.Getenv(tc.env)

@@ -60,7 +60,7 @@ type gatewayDB struct {
 
 func gatewayDatabases() []gatewayDB {
 	return []gatewayDB{
-		{"sqlite3", ":memory:", sqlite.Dialect{}},
+		{"sqlite", ":memory:", sqlite.Dialect{}},
 		{"pgx", os.Getenv("GQL2SQL_TEST_POSTGRES"), postgres.Dialect{}},
 		{"mysql", os.Getenv("GQL2SQL_TEST_MYSQL"), mysql.Dialect{}},
 	}

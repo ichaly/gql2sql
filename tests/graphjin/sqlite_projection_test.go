@@ -15,7 +15,7 @@ import (
 // data, including an empty relation and a selection with no visible columns.
 func TestCompilerSQLiteProjection(t *testing.T) {
 	docs := compilerDocuments(t, checkedInventory(t), "core/internal/psql/sqlite_test.go", 2)
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

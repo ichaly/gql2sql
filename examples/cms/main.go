@@ -52,7 +52,7 @@ func sqliteDSN(path string) string {
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	return path + sep + "_foreign_keys=on&_txlock=immediate&_stmt_cache_size=16"
+	return path + sep + "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
 }
 
 func sampleDialect(driver string) catalog.Dialect {
@@ -109,14 +109,14 @@ func main() {
 	path := flag.String("db", ":memory:", "SQLite 示例数据库")
 	upgrade := flag.Bool("upgrade-assets", false, "离线升级 SQLite 示例库的 8 MiB 媒体表")
 	flag.Parse()
-	driver, dsn := "sqlite3", sqliteDSN(*path)
+	driver, dsn := "sqlite", sqliteDSN(*path)
 	switch os.Getenv("CMS_TEST_DRIVER") {
 	case "pgx":
 		driver, dsn = "pgx", os.Getenv("GQL2SQL_TEST_POSTGRES")
 	case "mysql":
 		driver, dsn = "mysql", os.Getenv("GQL2SQL_TEST_MYSQL")
 	}
-	if *upgrade && (driver != "sqlite3" || *path == ":memory:") {
+	if *upgrade && (driver != "sqlite" || *path == ":memory:") {
 		log.Fatal("请指定已有 SQLite 示例库 -db")
 	}
 	dialect := sampleDialect(driver)
@@ -141,7 +141,7 @@ func main() {
 		dsn = cfg.FormatDSN()
 	}
 	connector := driver
-	if driver == "sqlite3" {
+	if driver == "sqlite" {
 		connector = extended.Driver
 	}
 	db, err := sql.Open(connector, dsn)
@@ -167,7 +167,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if store != nil && driver == "sqlite3" && *path == ":memory:" {
+	if store != nil && driver == "sqlite" && *path == ":memory:" {
 		log.Fatal("S3 存储需指定持久化 -db")
 	}
 	if err = store.bind(db, dialect); err != nil {
@@ -187,7 +187,7 @@ func main() {
 	switch driver {
 	case "pgx":
 		index = "simple"
-	case "sqlite3":
+	case "sqlite":
 		if err := db.QueryRow("SELECT coalesce((SELECT name FROM sqlite_schema WHERE type='table' AND name='app_tags_search'),'')").Scan(&index); err != nil {
 			log.Fatal(err)
 		}
@@ -710,7 +710,7 @@ func uuidDefault(driver string) string {
 	switch driver {
 	case "pgx":
 		identity = "gen_random_uuid()::text"
-	case "sqlite3":
+	case "sqlite":
 		identity = "lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||substr('89ab',1+(random() & 3),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))"
 	}
 	return identity
@@ -718,7 +718,7 @@ func uuidDefault(driver string) string {
 
 func seed(db *sql.DB, driver string) error {
 	existsSQL := "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('app_store','app_registrations') ORDER BY name LIMIT 1"
-	if driver == "sqlite3" {
+	if driver == "sqlite" {
 		if _, err := db.Exec("PRAGMA foreign_keys=ON"); err != nil {
 			return err
 		}
@@ -791,7 +791,7 @@ func seed(db *sql.DB, driver string) error {
 			if err := db.QueryRow("SELECT count(w.last_data_at)+count(w.absence_at)+count(w.absence_count)+count(e.is_absence)+count(w.failure_count)+count(w.retry_at)+count(w.flow_preview)+count(e.delivery_status) FROM app_stock_watches w,app_stock_events e WHERE 1=0").Scan(&id); err != nil {
 				return fmt.Errorf("请先迁移补货提醒和投递表: %w", err)
 			}
-			if driver == "sqlite3" {
+			if driver == "sqlite" {
 				var ddl string
 				if err := db.QueryRow(assetDDL).Scan(&ddl); err != nil {
 					return err
@@ -921,7 +921,7 @@ INSERT INTO app_articles(id,tenant_id,title,category_id,author_id,status,date) V
 (12,'A','山野之间的独立建筑',2,3,'draft','2026-04-12'),
 (13,'B','第二工作区的摄影展',4,4,'draft','2026-04-12');`
 	// 保留历史和执行记录的对象不能在删除后复用自动编号。
-	if driver == "sqlite3" {
+	if driver == "sqlite" {
 		for _, table := range []string{"app_comments", "app_notifications"} {
 			prefix := table + "(id INTEGER PRIMARY KEY"
 			ddl = strings.Replace(ddl, prefix, prefix+" AUTOINCREMENT", 1)
@@ -976,7 +976,7 @@ INSERT INTO app_articles(id,tenant_id,title,category_id,author_id,status,date) V
 	if _, err = tx.Exec("INSERT INTO app_registration_settings VALUES(1,'A',1,"+params+",1)", pattern, role); err != nil {
 		return err
 	}
-	if driver == "sqlite3" {
+	if driver == "sqlite" {
 		var fts bool
 		if err := tx.QueryRow("SELECT sqlite_compileoption_used('ENABLE_FTS5')").Scan(&fts); err != nil {
 			return err

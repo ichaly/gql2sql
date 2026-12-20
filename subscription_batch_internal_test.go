@@ -24,7 +24,7 @@ func TestPollBindings(t *testing.T) {
 
 func TestPollErrorIsolation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		db, err := sql.Open("sqlite3", ":memory:")
+		db, err := sql.Open("sqlite", ":memory:")
 		if err != nil {
 			t.Fatal(err)
 		}

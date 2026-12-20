@@ -38,13 +38,6 @@ func TestMultiColumnSearch(t *testing.T) {
 			r.Search.Config = "simple"
 			oracle = `SELECT id,ts_rank(to_tsvector('simple',coalesce(name,'')||' '||coalesce(description,'')),plainto_tsquery('simple','green tea')) score FROM products WHERE tenant='A' AND id IN (1,2,5,6) ORDER BY score DESC,id`
 		case sqlite.Dialect:
-			var fts bool
-			if err := db.QueryRow("SELECT sqlite_compileoption_used('ENABLE_FTS5')").Scan(&fts); err != nil {
-				t.Fatal(err)
-			}
-			if !fts {
-				t.Skip("requires -tags sqlite_fts5")
-			}
 			r.Search.Config = "products_fts"
 			exec(t, db, `CREATE VIRTUAL TABLE products_fts USING fts5(name,description,content='products',content_rowid='id');
  INSERT INTO products_fts(products_fts) VALUES('rebuild');

@@ -78,7 +78,7 @@ export GRAPHJIN_TEST_POSTGRES="postgres://postgres@$(docker port "$pg" 5432/tcp)
 export GRAPHJIN_TEST_MYSQL="root@tcp($(docker port "$mysql" 3306/tcp))/db?parseTime=true"
 export GRAPHJIN_TEST_SQLITE="$work/seed.sqlite"
 cd "$module"
-go test -tags sqlite_fts5 -count=1 .
+go test -count=1 .
 python3 suite.py "$GRAPHJIN_UPSTREAM" "$work/original"
 for dialect in sqlite postgres mysql; do
   python3 assertions.py "$GRAPHJIN_UPSTREAM" "$work" "$GRAPHJIN_REPORT" "$dialect"

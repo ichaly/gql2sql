@@ -19,7 +19,7 @@ import (
 	"gitee.com/ichaly/gql2sql/extensions/migrate"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 type database struct {
@@ -29,7 +29,7 @@ type database struct {
 
 func databases() []database {
 	return []database{
-		{"sqlite3", ":memory:?_foreign_keys=on", "sqlite", "main", sqlite.Dialect{}},
+		{"sqlite", ":memory:?_pragma=foreign_keys(1)", "sqlite", "main", sqlite.Dialect{}},
 		{"pgx", os.Getenv("GQL2SQL_TEST_POSTGRES"), "postgres", "public", postgres.Dialect{}},
 		{"mysql", os.Getenv("GQL2SQL_TEST_MYSQL"), "mysql", "engine", mysql.Dialect{}},
 	}

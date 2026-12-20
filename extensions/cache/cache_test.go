@@ -16,8 +16,8 @@ import (
 	"github.com/eko/gocache/lib/v4/store"
 	redisstore "github.com/eko/gocache/store/redis/v4"
 	memstore "github.com/eko/gocache/store/ristretto/v4"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/redis/go-redis/v9"
+	_ "modernc.org/sqlite"
 )
 
 func check(t *testing.T, c engine.Cache) {
@@ -75,7 +75,7 @@ func TestRedis(t *testing.T) {
 
 func testInstances(t *testing.T, addr string) {
 	ctx := t.Context()
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func testInstances(t *testing.T, addr string) {
 // Use the same schema and authorization for all stores. The reference query
 // bypasses GraphQL, and each benchmark gets its own namespace.
 func BenchmarkDistinct(b *testing.B) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		b.Fatal(err)
 	}

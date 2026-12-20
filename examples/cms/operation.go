@@ -1,25 +1,24 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"regexp"
-	"runtime"
 	"strings"
+	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
-	js "github.com/buke/quickjs-go"
+	js "github.com/go-quickjs/go-quickjs"
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
-// Cache only bytecode compiled here, never bytecode supplied by a package.
-// Each invocation owns a new runtime, including all module state.
+// Cache validated source only. Each invocation owns its module state.
 type operationModule struct {
-	id   string
-	code []byte
+	id, source string
 }
 
 var operationID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
@@ -31,91 +30,47 @@ func (my *operationModule) invoke(ctx context.Context, src, options string, data
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	rt := js.NewRuntime(js.WithMemoryLimit(32<<20), js.WithMaxStackSize(512<<10), js.WithCanBlock(false), js.WithModuleImport(false), js.WithExecuteTimeout(1))
-	if rt == nil {
-		return "", unavailable
-	}
-	defer rt.Close()
-	vm := rt.NewBareContext()
-	if vm == nil {
-		return "", unavailable
-	}
+	run, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	vm := js.New(js.WithMemoryLimit(32<<20), js.WithStackSize(32<<10))
 	defer vm.Close()
-	if src != "" {
-		code, err := vm.Compile(src, js.EvalFlagModule(true), js.EvalFileName("operation"))
-		if err != nil {
-			return "", unavailable
-		}
-		my.code = code
+	vm.SetCanBlock(false)
+	module, err := vm.EvalModuleContext(run, "operation", cmp.Or(src, my.source))
+	if err != nil {
+		return "", cmp.Or(ctx.Err(), unavailable)
 	}
-	loaded := vm.LoadModuleBytecode(my.code)
-	defer loaded.Free()
-	if loaded.IsException() {
-		return "", unavailable
+	fn, err := vm.RunProgramContext(run, operationRunner)
+	if err != nil {
+		return "", cmp.Or(ctx.Err(), unavailable)
 	}
-	register := vm.Eval(`import op from 'operation'
- if (!op || typeof op.id!=='string'||typeof op.handler!=='function') throw Error()
- globalThis.operationID=op.id
- globalThis.runOperation=async options=>{
- let result
- try{result=await op.handler(options)}catch{return null}
- return JSON.stringify(result??null)
- }`, js.EvalFlagModule(true), js.EvalAwait(true))
-	defer register.Free()
-	if register.IsException() {
-		return "", unavailable
-	}
-	key := vm.Globals().Get("operationID")
-	defer key.Free()
-	if !key.IsString() || !operationID.MatchString(key.String()) {
-		return "", unavailable
-	}
-	if src != "" {
-		my.id = key.String()
-		return "", ctx.Err()
-	}
-	if key.String() != my.id {
-		return "", unavailable
-	}
-	arg := vm.ParseJSON(options)
-	if arg.IsException() {
-		arg.Free()
-		return "", unavailable
-	}
-	vm.Globals().Set("options", arg)
+	var scope map[string]json.RawMessage
 	if strings.Contains(options, "{{") {
-		// Only transfer referenced steps. Never interpolate values into JS source.
-		scope := vm.NewObject()
-
-		seen := map[string]bool{}
+		scope = map[string]json.RawMessage{}
 		for _, match := range operationRef.FindAllStringSubmatch(options, -1) {
 			name := match[1]
-			raw := data[name]
-			if raw == "" || seen[name] {
-				continue
+			if raw := data[name]; raw != "" && scope[name] == nil {
+				scope[name] = json.RawMessage(raw)
 			}
-			seen[name] = true
-			value := vm.ParseJSON(raw)
-			if value.IsException() {
-				scope.Free()
-				value.Free()
-				return "", unavailable
-			}
-			scope.Set(name, value)
-		}
-		vm.Globals().Set("scope", scope)
-		mapped := vm.Eval(renderOptions)
-		defer mapped.Free()
-		if mapped.IsException() {
-			return "", unavailable
 		}
 	}
-	result := vm.Eval("runOperation(options)", js.EvalAwait(true))
-	defer result.Free()
-	if err := ctx.Err(); err != nil {
-		return "", err
+	input, err := json.Marshal(scope)
+	if err != nil {
+		return "", cmp.Or(ctx.Err(), unavailable)
+	}
+	promise, err := fn.CallContext(run, module, my.id, options, string(input))
+	if err != nil {
+		return "", cmp.Or(ctx.Err(), unavailable)
+	}
+	result, err := promise.Await(run)
+	if err != nil || ctx.Err() != nil {
+		return "", cmp.Or(ctx.Err(), unavailable)
+	}
+	if src != "" {
+		if !result.IsString() || !operationID.MatchString(result.String()) {
+			return "", unavailable
+		}
+		my.id, my.source = result.String(), src
+		return "", nil
 	}
 	if result.IsNull() {
 		return "", rejectedOperation
@@ -188,24 +143,39 @@ func loadOperation(ctx context.Context, r engine.Runner, d catalog.Dialect, tena
 }
 
 // A whole placeholder preserves JSON types. Embedded placeholders produce text.
-const renderOptions = `{
- const read = path => path.replace(/\[(\d+)\]/g, '.$1').split('.').reduce(
-   (item,key) => item != null && Object.hasOwn(item,key) ? item[key] : undefined, scope)
- function render(v) {
-   if (typeof v === 'string') {
-     const raw = v.match(/^\{\{\s*([^}\s]+)\s*\}\}$/)
-     if (raw) {
-       const value = read(raw[1])
-       return value === undefined ? 'undefined' : value
+var operationRunner = func() *js.Program {
+	p, err := js.Compile("handler", `(async ({default: op},id,raw,input) => {
+ if (!op || typeof op.id !== "string" || typeof op.handler !== "function") throw Error()
+ if (!id) return op.id
+ if (id !== op.id) throw Error()
+ let options = JSON.parse(raw)
+ const scope = JSON.parse(input)
+ if (scope) {
+   const read = path => path.replace(/\[(\d+)\]/g, '.$1').split('.').reduce(
+     (item,key) => item != null && Object.hasOwn(item,key) ? item[key] : undefined, scope)
+   function render(v) {
+     if (typeof v === 'string') {
+       const raw = v.match(/^\{\{\s*([^}\s]+)\s*\}\}$/)
+       if (raw) {
+         const value = read(raw[1])
+         return value === undefined ? 'undefined' : value
+       }
+       return v.replace(/\{\{\s*([^}\s]+)\s*\}\}/g, (_,path) => {
+         const value = read(path)
+         return typeof value === 'object' ? JSON.stringify(value) : String(value)
+       })
      }
-     return v.replace(/\{\{\s*([^}\s]+)\s*\}\}/g, (_,path) => {
-       const value = read(path)
-       return typeof value === 'object' ? JSON.stringify(value) : String(value)
-     })
+     if (v && typeof v === 'object') for (const k of Object.keys(v)) v[k] = render(v[k])
+     return v
    }
-   if (v && typeof v === 'object') for (const k of Object.keys(v)) v[k] = render(v[k])
-   return v
+   options = render(options)
  }
- options = render(options)
- delete globalThis.scope
-}`
+ let result
+ try {result = await op.handler(options)} catch {return null}
+ return JSON.stringify(result ?? null)
+})`, js.WithStrict())
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()

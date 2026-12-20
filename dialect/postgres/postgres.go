@@ -270,8 +270,8 @@ func (my Dialect) JSONList(page string) string {
 	return "(SELECT COALESCE(json_agg(_value ORDER BY _key),'[]') FROM (" + page + ") _page)"
 }
 
-func (my Dialect) DateProbe(string, catalog.Column) string { return "" }
-func (my Dialect) DecodeDate(kind string, v, probe any) any {
+func (my Dialect) DateProbe(string, catalog.Column) []string { return nil }
+func (my Dialect) DecodeDate(kind string, v any, _ []any) any {
 	if kind == "date" || kind == "timestamp" || kind == "timestamptz" {
 		if text, ok := v.(string); ok {
 			if t, err := time.Parse(time.RFC3339Nano, text); err == nil {

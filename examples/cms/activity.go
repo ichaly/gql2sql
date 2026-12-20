@@ -40,7 +40,7 @@ func actorSlot(driver string) string {
 }
 
 func dialectSlot(d catalog.Dialect) string {
-	driver := "sqlite3"
+	driver := "sqlite"
 	switch d.(type) {
 	case postgres.Dialect:
 		driver = "pgx"
@@ -74,7 +74,7 @@ func activityScope(d catalog.Dialect) engine.MutationScope {
 func installTrigger(tx *sql.Tx, driver, name, table, timing, event, guard, body string) error {
 	ddl := "CREATE TRIGGER " + name + " " + timing + " " + event + " ON " + table + " FOR EACH ROW "
 	if guard != "" {
-		if driver == "sqlite3" {
+		if driver == "sqlite" {
 			ddl += "WHEN " + guard + " "
 		} else {
 			body = "IF " + guard + " THEN " + body + "; END IF"
@@ -180,7 +180,7 @@ func (my eventSource) snapshot(driver, event, kind string) string {
 				field, aggregate, target, source = "products", byID+"(t.id,t.category_id)", "product", "tag"
 			}
 			members := "(SELECT " + aggregate + " FROM app_product_tags j JOIN app_" + field + " t ON t.id=j." + target + "_id AND t.tenant_id=" + exact + "j.tenant_id WHERE j." + source + "_id=OLD.id AND j.tenant_id=" + exact + "OLD.tenant_id)"
-			if driver == "sqlite3" {
+			if driver == "sqlite" {
 				members = "json(" + members + ")"
 			}
 			pairs = append(pairs, "'"+field+"'", members)

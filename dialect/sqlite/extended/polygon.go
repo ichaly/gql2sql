@@ -3,12 +3,14 @@ package extended
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
+	"sync"
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	"github.com/hashicorp/golang-lru/v2/simplelru"
-	"github.com/mattn/go-sqlite3"
 	"github.com/peterstace/simplefeatures/geom"
+	db "modernc.org/sqlite"
 )
 
 func (my Dialect) PolygonFilter(ctx context.Context, db *sql.DB, table, column string) (catalog.PolygonPredicate, error) {
@@ -61,44 +63,54 @@ func preparePolygon(op, param string) (polygonTest, error) {
 	return nil, fmt.Errorf("unknown polygon operation %q", op)
 }
 
-func registerPolygon(conn *sqlite3.SQLiteConn) error {
-	type key struct{ op, param string }
-	cache, err := simplelru.NewLRU[key, polygonTest](8, nil)
-	if err != nil {
-		return err
+type polygonKey struct{ op, param string }
+
+// A prepared geometry builds indexes lazily. Lend each caller a private
+// cache so unrelated connections never wait for a geometry operation.
+var polygonCaches = sync.Pool{New: func() any {
+	c, _ := simplelru.NewLRU[polygonKey, polygonTest](8, nil)
+	return c
+}}
+
+func polygon(_ *db.FunctionContext, args []driver.Value) (driver.Value, error) {
+	kind, _ := args[0].(string)
+	op, _ := args[1].(string)
+	param, ok := args[3].(string)
+	if !ok {
+		return nil, nil
 	}
-	return conn.RegisterFunc("gql_polygon", func(kind, op string, v any, param string) (any, error) {
-		var raw []byte
-		switch x := v.(type) {
-		case []byte:
-			raw = x
-		case string:
-			raw = []byte(x)
-		default:
-			return nil, nil
+	var raw []byte
+	switch x := args[2].(type) {
+	case []byte:
+		raw = x
+	case string:
+		raw = []byte(x)
+	default:
+		return nil, nil
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	shape, err := geom.UnmarshalGeoJSON(raw)
+	if err != nil || shape.Type().String() != kind || shape.IsEmpty() || shape.CoordinatesType() != geom.DimXY {
+		return nil, nil
+	}
+	min, max, valid := shape.Envelope().MinMaxXYs()
+	if !valid || min.X < -180 || max.X > 180 || min.Y < -90 || max.Y > 90 {
+		return nil, nil
+	}
+	polygons := polygonCaches.Get().(*simplelru.LRU[polygonKey, polygonTest])
+	defer polygonCaches.Put(polygons)
+	k := polygonKey{op, param}
+	test, ok := polygons.Get(k)
+	if !ok {
+		test, err = preparePolygon(op, param)
+		if err != nil {
+			return nil, err
 		}
-		if len(raw) == 0 {
-			return nil, nil
+		if len(param) <= 65536 {
+			polygons.Add(k, test)
 		}
-		shape, err := geom.UnmarshalGeoJSON(raw)
-		if err != nil || shape.Type().String() != kind || shape.IsEmpty() || shape.CoordinatesType() != geom.DimXY {
-			return nil, nil
-		}
-		min, max, valid := shape.Envelope().MinMaxXYs()
-		if !valid || min.X < -180 || max.X > 180 || min.Y < -90 || max.Y > 90 {
-			return nil, nil
-		}
-		k := key{op, param}
-		test, ok := cache.Get(k)
-		if !ok {
-			test, err = preparePolygon(op, param)
-			if err != nil {
-				return nil, err
-			}
-			if len(param) <= 65536 {
-				cache.Add(k, test)
-			}
-		}
-		return test(shape)
-	}, true)
+	}
+	return test(shape)
 }

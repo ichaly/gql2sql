@@ -18,7 +18,7 @@ go work init . ../gql2sql
 
 ## 运行只读查询
 
-在 `catalog` 目录中，将下面的代码保存为 `main.go`。程序只公开 `products` 的两个字段，只允许按主键读取。内存 SQLite 需要 CGO 和 C 编译器。
+在 `catalog` 目录中，将下面的代码保存为 `main.go`。程序只公开 `products` 的两个字段，只允许按主键读取。示例通过 `modernc.org/sqlite` 打开内存数据库，可以关闭 CGO。
 
 ```go
 package main
@@ -33,12 +33,12 @@ import (
 
     "gitee.com/ichaly/gql2sql"
     "gitee.com/ichaly/gql2sql/dialect/sqlite"
-    _ "github.com/mattn/go-sqlite3"
+    _ "modernc.org/sqlite"
 )
 
 func main() {
     ctx := context.Background()
-    db, err := sql.Open("sqlite3", ":memory:")
+    db, err := sql.Open("sqlite", ":memory:")
     if err != nil {
         log.Fatal(err)
     }

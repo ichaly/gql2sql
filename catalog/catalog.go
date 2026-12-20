@@ -346,11 +346,11 @@ type NestedSQL interface {
 }
 
 // JSONDates handles drivers that normally convert a native date column to
-// time.Time. Probe returns an optional constant typed expression to scan on the
-// same connection; it recovers driver options such as parseTime and location.
+// time.Time. Scan typed constants together with JSON on the
+// same connection to recover driver options such as parseTime and location.
 type JSONDates interface {
-	DateProbe(table string, column Column) string
-	DecodeDate(kind string, value any, probe any) any
+	DateProbe(table string, column Column) []string
+	DecodeDate(kind string, value any, probe []any) any
 }
 
 // JSONObjects reads validated, dot-separated schema paths. Patches use only

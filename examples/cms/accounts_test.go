@@ -29,13 +29,13 @@ func testRecoveryBoundary(t *testing.T, inactive string) {
 	t.Setenv("CMS_ADMIN_TOKEN", rand.Text())
 	t.Setenv("CMS_INVITE_URLS", "https://studio.example.invalid/")
 	t.Setenv("CMS_SMTP_PORT", "2525")
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if err = seed(db, "sqlite3"); err != nil {
+	if err = seed(db, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
 	sec, err := newSecurity(":memory:")
@@ -628,7 +628,7 @@ func TestAccountLanguage(t *testing.T) {
 }
 
 func TestLegacyPolicyScope(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestLegacyPolicyScope(t *testing.T) {
 	if _, err = db.Exec("CREATE TABLE app_store(id INTEGER PRIMARY KEY); CREATE TABLE app_permissions(category_id INTEGER); INSERT INTO app_permissions VALUES(3)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "app_permissions") {
+	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_permissions") {
 		t.Fatal("missing scope migration", err)
 	}
 	var id int
@@ -646,7 +646,7 @@ func TestLegacyPolicyScope(t *testing.T) {
 }
 
 func TestLegacyPolicyBindings(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,7 +658,7 @@ CREATE TABLE app_account_policies(account_id TEXT,policy_id INTEGER,PRIMARY KEY(
 INSERT INTO app_role_policies VALUES(1,1)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "独立主键") {
+	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "独立主键") {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"app_role_policies", "app_account_policies"} {
@@ -666,7 +666,7 @@ INSERT INTO app_role_policies VALUES(1,1)`); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "app_access_rules") {
+	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_access_rules") {
 		t.Fatal(err)
 	}
 	var policy int
@@ -676,24 +676,24 @@ INSERT INTO app_role_policies VALUES(1,1)`); err != nil {
 }
 
 func TestLegacyLanguageDirection(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err = seed(db, "sqlite3"); err != nil {
+	if err = seed(db, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.Exec("ALTER TABLE app_languages DROP COLUMN direction"); err != nil {
 		t.Fatal(err)
 	}
-	if err = seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "app_languages.direction") {
+	if err = seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_languages.direction") {
 		t.Fatal(err)
 	}
 	if _, err = db.Exec("ALTER TABLE app_languages ADD COLUMN direction VARCHAR(4) NOT NULL DEFAULT 'auto' CHECK(direction IN ('auto','ltr','rtl'))"); err != nil {
 		t.Fatal(err)
 	}
-	if err = seed(db, "sqlite3"); err != nil {
+	if err = seed(db, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
 	var n int
@@ -704,7 +704,7 @@ func TestLegacyLanguageDirection(t *testing.T) {
 		if _, err = db.Exec("ALTER TABLE app_translation_settings DROP COLUMN " + column); err != nil {
 			t.Fatal(err)
 		}
-		if err = seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "app_translation_settings") {
+		if err = seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_translation_settings") {
 			t.Fatal(column, err)
 		}
 		if _, err = db.Exec("ALTER TABLE app_translation_settings ADD COLUMN " + column + " VARCHAR(32)"); err != nil {
@@ -714,7 +714,7 @@ func TestLegacyLanguageDirection(t *testing.T) {
 	if _, err = db.Exec("ALTER TABLE app_languages DROP COLUMN position"); err != nil {
 		t.Fatal(err)
 	}
-	if err = seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "app_languages.position") {
+	if err = seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_languages.position") {
 		t.Fatal(err)
 	}
 	if _, err = db.Exec("ALTER TABLE app_languages ADD COLUMN position INT4"); err != nil {
@@ -723,25 +723,25 @@ func TestLegacyLanguageDirection(t *testing.T) {
 	if _, err = db.Exec("ALTER TABLE app_languages DROP COLUMN name"); err != nil {
 		t.Fatal(err)
 	}
-	if err = seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "app_languages.name") {
+	if err = seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_languages.name") {
 		t.Fatal(err)
 	}
 	if _, err = db.Exec("ALTER TABLE app_languages ADD COLUMN name VARCHAR(120)"); err != nil {
 		t.Fatal(err)
 	}
-	if err = seed(db, "sqlite3"); err != nil {
+	if err = seed(db, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.Exec("DROP TABLE app_translation_settings"); err != nil {
 		t.Fatal(err)
 	}
-	if err = seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "app_translation_settings") {
+	if err = seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "app_translation_settings") {
 		t.Fatal(err)
 	}
 }
 
 func TestLegacyRegistration(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -749,24 +749,24 @@ func TestLegacyRegistration(t *testing.T) {
 	if _, err := db.Exec("CREATE TABLE app_store(id INTEGER PRIMARY KEY);CREATE TABLE app_registrations(password_hash TEXT)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := seed(db, "sqlite3"); err == nil || !strings.Contains(err.Error(), "旧注册表") {
+	if err := seed(db, "sqlite"); err == nil || !strings.Contains(err.Error(), "旧注册表") {
 		t.Fatal("legacy registration must block discovery", err)
 	}
 }
 
 func TestRegistrationSeed(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	t.Setenv("CMS_REGISTER_ROLE", "admin")
-	if seed(db, "sqlite3") == nil {
+	if seed(db, "sqlite") == nil {
 		t.Fatal("accepted admin role")
 	}
 	for _, role := range []string{"publisher", "reader"} {
 		t.Setenv("CMS_REGISTER_ROLE", role)
-		if err := seed(db, "sqlite3"); err != nil {
+		if err := seed(db, "sqlite"); err != nil {
 			t.Fatal(err)
 		}
 		var got string
@@ -777,14 +777,14 @@ func TestRegistrationSeed(t *testing.T) {
 }
 
 func TestRegistrationNoRole(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	for _, role := range []string{"", "reader"} {
 		t.Setenv("CMS_REGISTER_ROLE", role)
-		if err := seed(db, "sqlite3"); err != nil {
+		if err := seed(db, "sqlite"); err != nil {
 			t.Fatal(err)
 		}
 		var id int

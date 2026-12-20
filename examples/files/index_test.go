@@ -16,7 +16,7 @@ import (
 )
 
 func TestFileIndex(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func BenchmarkFilePage(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			db, err := sql.Open("sqlite3", ":memory:")
+			db, err := sql.Open("sqlite", ":memory:")
 			if err != nil {
 				b.Fatal(err)
 			}

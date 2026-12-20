@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +20,7 @@ import (
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
 	"gitee.com/ichaly/gql2sql/examples/watch"
-	js "github.com/buke/quickjs-go"
+	js "github.com/go-quickjs/go-quickjs"
 	gql "github.com/gql-go/graphql"
 )
 
@@ -72,29 +71,18 @@ func TestWorkflowVariables(t *testing.T) {
 				t.Fatal(w.Code, w.Header())
 			}
 
-			// QuickJS computes its native stack limit relative to the owner thread.
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			rt := workflowRuntime()
-			if rt == nil {
-				t.Fatal("runtime unavailable")
-			}
-			defer rt.Close()
-			vm := rt.NewBareContext()
-			if vm == nil {
-				t.Fatal("context unavailable")
-			}
+			vm := workflowRuntime()
 			defer vm.Close()
 			ctx := t.Context()
 			calls := 0
-			vm.Globals().Set("executeGraphql", vm.NewFunction(func(vm *js.Context, _ *js.Value, args []*js.Value) *js.Value {
+			if err := vm.Set("executeGraphql", func(args ...js.Value) (any, error) {
 				calls++
 				var op struct {
-					Query     string
-					Variables map[string]any
+					Query     string         `json:"query"`
+					Variables map[string]any `json:"variables"`
 				}
-				if len(args) != 1 || json.Unmarshal([]byte(args[0].JSONStringify()), &op) != nil || op.Query != doc {
-					return vm.ThrowInternalError("unexpected operation")
+				if len(args) != 1 || args[0].Decode(&op) != nil || op.Query != doc {
+					return nil, errors.New("unexpected operation")
 				}
 				payload, _ := json.Marshal(map[string]any{"operationName": "ProductById", "variables": op.Variables})
 				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(payload))
@@ -102,14 +90,18 @@ func TestWorkflowVariables(t *testing.T) {
 				w := httptest.NewRecorder()
 				api.ServeHTTP(w, r)
 				if w.Code != 200 {
-					return vm.ThrowInternalError("status %d", w.Code)
+					return nil, fmt.Errorf("status %d", w.Code)
 				}
-				return vm.ParseJSON(w.Body.String())
-			}))
-			init := vm.Eval("const gj={tools:{executeGraphql}};" + script)
-			defer init.Free()
-			if init.IsException() {
-				t.Fatal(vm.Exception())
+				var body any
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+					return nil, err
+				}
+				return body, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := workflowEval(t.Context(), vm, "const gj={tools:{executeGraphql}};"+script); err != nil {
+				t.Fatal(err)
 			}
 			for _, tc := range []struct {
 				id      int
@@ -131,13 +123,11 @@ func TestWorkflowVariables(t *testing.T) {
 				}
 				want, _ := json.Marshal(map[string]any{"data": map[string]any{"products": rows}})
 				calls = 0
-				out := vm.Eval(fmt.Sprintf("main({id:%d})", tc.id))
-				if out.IsException() {
-					out.Free()
-					t.Fatal(vm.Exception())
+				out, err := workflowEval(ctx, vm, fmt.Sprintf("JSON.stringify(main({id:%d}))", tc.id))
+				if err != nil {
+					t.Fatal(err)
 				}
-				got := out.JSONStringify()
-				out.Free()
+				got := out.String()
 				if v := result([]byte(got), nil, want); calls != 1 || v.status != "matched" {
 					t.Fatal(tc, calls, v, got, string(want))
 				}
@@ -147,7 +137,15 @@ func TestWorkflowVariables(t *testing.T) {
 }
 
 func workflowRuntime() *js.Runtime {
-	return js.NewRuntime(js.WithStrictOSThread(true), js.WithMemoryLimit(8<<20), js.WithMaxStackSize(512<<10), js.WithCanBlock(false), js.WithModuleImport(false), js.WithExecuteTimeout(2))
+	vm := js.New(js.WithMemoryLimit(8<<20), js.WithStackSize(32<<10))
+	vm.SetCanBlock(false)
+	return vm
+}
+
+func workflowEval(ctx context.Context, vm *js.Runtime, src string) (js.Value, error) {
+	run, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return vm.EvalContext(run, src)
 }
 
 // Pin the upstream workflow body, not a replacement JS function that can
@@ -222,29 +220,20 @@ func TestWatchWorkflow(t *testing.T) {
 				if len(ids) != 1 || ids[0] != item.ID || g.Tenant != item.Owner {
 					return nil, errors.New("event changed")
 				}
-				runtime.LockOSThread()
-				defer runtime.UnlockOSThread()
-				rt := workflowRuntime()
-				if rt == nil {
-					return nil, errors.New("runtime unavailable")
-				}
-				defer rt.Close()
-				vm := rt.NewBareContext()
-				if vm == nil {
-					return nil, errors.New("context unavailable")
-				}
+				vm := workflowRuntime()
 				defer vm.Close()
-				identity, _ := json.Marshal(row{"user_id": g.Tenant, "user_role": roles[item.Owner]})
-				input, _ := json.Marshal(row{"event": row{"id": item.ID, "data": item.Data}})
-				vm.Globals().Set("ctx", vm.ParseJSON(string(identity)))
-				vm.Globals().Set("input", vm.ParseJSON(string(input)))
-				out := vm.Eval(script + "\nmain(input)")
-				defer out.Free()
-				if out.IsException() {
-					return nil, vm.Exception()
+				if err := vm.Set("ctx", row{"user_id": g.Tenant, "user_role": roles[item.Owner]}); err != nil {
+					return nil, err
+				}
+				if err := vm.Set("input", row{"event": row{"id": item.ID, "data": item.Data}}); err != nil {
+					return nil, err
+				}
+				out, err := workflowEval(ctx, vm, script+"\nJSON.stringify(main(input))")
+				if err != nil {
+					return nil, err
 				}
 				var receipt row
-				if err := json.Unmarshal([]byte(out.JSONStringify()), &receipt); err != nil {
+				if err := json.Unmarshal([]byte(out.String()), &receipt); err != nil {
 					return nil, err
 				}
 				if _, err := r.ExecContext(ctx, "INSERT INTO workflow_log VALUES"+catalog.BindRows(d.dialect, 1, 2, 0), item.ID, g.Tenant); err != nil {

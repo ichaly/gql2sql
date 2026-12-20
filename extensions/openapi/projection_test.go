@@ -71,7 +71,7 @@ paths:
 		driver, dsn string
 		dialect     catalog.Dialect
 	}{
-		{"sqlite3", ":memory:", sqlite.Dialect{}},
+		{"sqlite", ":memory:", sqlite.Dialect{}},
 		{"pgx", os.Getenv("GQL2SQL_TEST_POSTGRES"), postgres.Dialect{}},
 		{"mysql", os.Getenv("GQL2SQL_TEST_MYSQL"), mysql.Dialect{}},
 	} {
@@ -170,7 +170,7 @@ paths:
           content:
             %s
 `
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

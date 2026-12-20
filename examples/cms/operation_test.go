@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
 )
@@ -33,7 +34,7 @@ func TestOperationModule(t *testing.T) {
 	if _, err := module.invoke(ctx, "", "{}", nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	for _, code := range []string{`export default {}`, `export default {id:"x !",handler(){}}`, `import 'other';export default {id:"x",handler(){}}`} {
+	for _, code := range []string{`export default {}`, `export default {id:"x !",handler(){}}`, `export default {id:Promise.resolve("x"),handler(){}}`, `import 'other';export default {id:"x",handler(){}}`} {
 		if _, err := new(operationModule).invoke(t.Context(), code, "", nil); err == nil {
 			t.Fatal("accepted", code)
 		}
@@ -224,5 +225,54 @@ func TestOperationModuleLimits(t *testing.T) {
 	manifest.Extension.Sandbox.RequestedScopes = map[string]json.RawMessage{"log": json.RawMessage("true")}
 	if op, err := operationFromPackage(ctx, manifest, raw, digest(raw)); op != nil || !errors.Is(err, unavailable) {
 		t.Fatal("unsupported scope accepted", err)
+	}
+}
+
+func TestOperationRuntime(t *testing.T) {
+	var m operationModule
+	_, err := m.invoke(t.Context(), `let calls=0;export default {id:"runtime",async handler(mode){
+  if(mode==="wait") return Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1)
+  if(mode==="cancel") {while(true){}}
+  if(mode==="budget") return new ArrayBuffer(48*1024*1024).byteLength
+  return {calls:++calls,value:await Promise.resolve(mode)}
+ }}`, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{`"wait"`, `"budget"`} {
+		if out, err := m.invoke(t.Context(), "", mode, nil); err == nil || out != "" {
+			t.Fatal(mode, err, out)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if out, err := m.invoke(ctx, "", `"cancel"`, nil); !errors.Is(err, context.DeadlineExceeded) || out != "" {
+		t.Fatal(err, out)
+	}
+	for range 4 {
+		t.Run("isolated", func(t *testing.T) {
+			t.Parallel()
+			if out, err := m.invoke(t.Context(), "", `42`, nil); err != nil || out != `{"calls":1,"value":42}` {
+				t.Fatal(err, out)
+			}
+		})
+	}
+}
+
+func BenchmarkOperationModule(b *testing.B) {
+	const source = `let calls=0; export default {id:"calc",async handler(options){return {calls:++calls,n:await Promise.resolve(options.n*2)}}}`
+	var m operationModule
+	if _, err := m.invoke(b.Context(), source, "", nil); err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, raw string }{{"Simple", `{"n":4}`}, {"Template", `{"n":"{{ $last.value }}"}`}} {
+		b.Run(tc.kind, func(b *testing.B) {
+			data := map[string]string{"$last": `{"value":4}`}
+			for b.Loop() {
+				if out, err := m.invoke(b.Context(), "", tc.raw, data); err != nil || out != `{"calls":1,"n":8}` {
+					b.Fatal(err, out)
+				}
+			}
+		})
 	}
 }

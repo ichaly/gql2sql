@@ -24,7 +24,7 @@ func TestMany(t *testing.T) {
 	for _, d := range []struct {
 		driver, env string
 		dialect     catalog.Dialect
-	}{{"sqlite3", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}}} {
+	}{{"sqlite", "", sqlite.Dialect{}}, {"pgx", "GQL2SQL_TEST_POSTGRES", postgres.Dialect{}}, {"mysql", "GQL2SQL_TEST_MYSQL", mysql.Dialect{}}} {
 		t.Run(d.driver, func(t *testing.T) {
 			dsn := os.Getenv(d.env)
 			if d.env != "" && dsn == "" {
@@ -316,8 +316,8 @@ func TestNestedScalarProjection(t *testing.T) {
 		driver, env, options string
 		dialect              catalog.Dialect
 	}{
-		{"sqlite3", "", "", sqlite.Dialect{}},
-		{"sqlite3", "", "_loc=America%2FNew_York", sqlite.Dialect{}},
+		{"sqlite", "", "", sqlite.Dialect{}},
+		{"sqlite", "", "_timezone=America%2FNew_York&_inttotime=1", sqlite.Dialect{}},
 		{"mysql", "GQL2SQL_TEST_MYSQL", "", mysql.Dialect{}},
 		{"mysql", "GQL2SQL_TEST_MYSQL", "parseTime=true&loc=America%2FNew_York", mysql.Dialect{}},
 		{"pgx", "GQL2SQL_TEST_POSTGRES", "", postgres.Dialect{}},
@@ -356,6 +356,41 @@ func TestNestedScalarProjection(t *testing.T) {
 			got := success(t, e.ExecuteOn(ctx, counter, "{entries{sample{"+fields+"}}}", "", nil))["entries"].([]any)
 			if !reflect.DeepEqual(want, got[0].(map[string]any)["sample"]) || got[1].(map[string]any)["sample"] != nil || counter.queries.Load() != 1 {
 				t.Fatalf("direct=%v nested=%v queries=%d", want, got, counter.queries.Load())
+			}
+		})
+	}
+}
+
+func TestSQLiteDates(t *testing.T) {
+	const zone = "_timezone=America%2FNew_York"
+	for _, tc := range []struct{ dsn, plain, utc, integer string }{
+		{"", "2020-02-03T04:05:06Z", "2020-02-03T04:05:06Z", "1580702706123"},
+		{zone, "2020-02-03T04:05:06-05:00", "2020-02-02T23:05:06-05:00", "1580702706123"},
+		{zone + "&_inttotime=1", "2020-02-03T04:05:06-05:00", "2020-02-02T23:05:06-05:00", "2020-02-02T23:05:06.123-05:00"},
+		{"_inttotime=1&_time_integer_format=unix_micro", "2020-02-03T04:05:06Z", "2020-02-03T04:05:06Z", "1970-01-19T07:05:02.706123Z"},
+		{"_inttotime=1&_time_integer_format=unix_nano", "2020-02-03T04:05:06Z", "2020-02-03T04:05:06Z", "1970-01-01T00:26:20.702706123Z"},
+	} {
+		t.Run(tc.dsn, func(t *testing.T) {
+			db := database(t, "sqlite", "file::memory:?"+tc.dsn)
+			db.SetMaxOpenConns(1)
+			exec(t, db, `CREATE TABLE samples(id INTEGER PRIMARY KEY, moment TIMESTAMP);
+    CREATE TABLE entries(id INTEGER PRIMARY KEY,sample_id INTEGER REFERENCES samples(id));
+    INSERT INTO samples VALUES(1,'2020-02-03 04:05:06'),(2,'2020-02-03T04:05:06Z'),(3,1580702706123),(4,'invalid'),(5,NULL),(6,'2020-02-03 04:05:06 +0000 UTC m=+0.001');
+    INSERT INTO entries SELECT id,id FROM samples`)
+			e := setup(t, db, sqlite.Dialect{}, &engine.Config{Policy: policy})
+			ctx := context.WithValue(t.Context(), identity{}, "A")
+			const list = "samples(orderBy:{id:asc}){moment}"
+			direct := success(t, e.Execute(ctx, "{"+list+"}", "", nil))["samples"].([]any)
+			c := &counting{Runner: db}
+			page := success(t, e.ExecuteOn(ctx, c, "{"+list+" entries(orderBy:{id:asc}){sample{moment}}}", "", nil))
+			nested := page["entries"].([]any)
+			if c.queries.Load() != 1 || len(direct) != 6 || len(nested) != 6 || !reflect.DeepEqual(direct, page["samples"]) {
+				t.Fatal(direct, page, c.queries.Load())
+			}
+			for i, want := range []any{tc.plain, tc.utc, tc.integer, "invalid", nil, tc.utc} {
+				if direct[i].(map[string]any)["moment"] != want || !reflect.DeepEqual(direct[i], nested[i].(map[string]any)["sample"]) {
+					t.Fatal(i, want, direct, nested)
+				}
 			}
 		})
 	}

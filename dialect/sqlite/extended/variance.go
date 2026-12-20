@@ -1,8 +1,11 @@
 package extended
 
 import (
+	"database/sql/driver"
 	"errors"
 	"strings"
+
+	db "modernc.org/sqlite"
 )
 
 // Welford's recurrence avoids subtracting two large sums of squares.
@@ -11,18 +14,16 @@ type variance struct {
 	mean, m2 float64
 }
 
-func (my *variance) Step(value any) error {
+func (my *variance) Step(_ *db.FunctionContext, args []driver.Value) error {
 	var x float64
-	switch v := value.(type) {
+	switch v := args[0].(type) {
+	case nil:
+		return nil
 	case int64:
 		x = float64(v)
 	case float64:
 		x = v
 	default:
-		// go-sqlite3 represents NULL as a nil byte slice.
-		if b, ok := v.([]byte); ok && b == nil {
-			return nil
-		}
 		return errors.New("expected a numeric value")
 	}
 	my.n++
@@ -32,15 +33,22 @@ func (my *variance) Step(value any) error {
 	return nil
 }
 
-func (my *variance) Done() any {
+func (my *variance) WindowValue(_ *db.FunctionContext) (driver.Value, error) {
 	if my.n == 0 {
-		return nil
+		return nil, nil
 	}
-	return my.m2
+	return my.m2, nil
+}
+
+func (my *variance) Final(_ *db.FunctionContext) {}
+
+// gql_m2 is an ordinary aggregate. Moving frames are not emitted by the dialect.
+func (my *variance) WindowInverse(_ *db.FunctionContext, _ []driver.Value) error {
+	return errors.New("gql_m2 does not support sliding windows")
 }
 
 // SQLite shares identical aggregates across projections and sort keys.
-// NULLIF handles a single sample. Done handles groups without values.
+// NULLIF handles a single sample. WindowValue handles groups without values.
 func (my Dialect) Statistic(fn, column string) (string, int) {
 	count := "COUNT(" + column + ")"
 	if strings.HasSuffix(fn, "_SAMP") {

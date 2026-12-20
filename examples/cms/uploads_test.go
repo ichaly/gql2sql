@@ -20,7 +20,7 @@ import (
 // Time just the transactional assembly, integrity check and cleanup. Reuse the
 // same realistic PNG and staged rows, excluding network and thumbnail encoding.
 func BenchmarkUploadResolve(b *testing.B) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func storageDB(t testing.TB) (*sql.DB, catalog.Dialect) {
 	t.Helper()
 	driver, dsn := os.Getenv("CMS_QUOTA_TEST_DRIVER"), os.Getenv("CMS_QUOTA_TEST_DSN")
 	if driver == "" {
-		driver, dsn = "sqlite3", sqliteDSN(filepath.Join(t.TempDir(), "quota.db"))
+		driver, dsn = "sqlite", sqliteDSN(filepath.Join(t.TempDir(), "quota.db"))
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
@@ -87,7 +87,7 @@ func storageDB(t testing.TB) (*sql.DB, catalog.Dialect) {
 	}
 	t.Cleanup(func() { db.Close() })
 	d := sampleDialect(driver)
-	if driver == "sqlite3" {
+	if driver == "sqlite" {
 		if err := seed(db, driver); err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +157,7 @@ func TestStorageQuota(t *testing.T) {
 }
 
 func BenchmarkUploadStatus(b *testing.B) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		b.Fatal(err)
 	}

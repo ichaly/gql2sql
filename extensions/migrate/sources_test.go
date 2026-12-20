@@ -33,8 +33,8 @@ func TestMigrateSources(t *testing.T) {
 		t.Cleanup(func() { db.Exec("DROP TABLE IF EXISTS reports") })
 		sources[name] = migrate.Config{DB: db, Dialect: dialect, Schema: namespace, Tables: []string{"reports"}, Versions: map[string]migrate.Version{}, Authorize: func(context.Context, string, string) error { return nil }, Report: func(_ context.Context, err error) { t.Log(err) }}
 	}
-	add("local", "sqlite3", ":memory:", "sqlite", "main", "label")
-	add("other", "sqlite3", ":memory:", "sqlite", "main", "label")
+	add("local", "sqlite", ":memory:", "sqlite", "main", "label")
+	add("other", "sqlite", ":memory:", "sqlite", "main", "label")
 	if pg := os.Getenv("GQL2SQL_TEST_POSTGRES"); pg != "" {
 		add("warehouse", "pgx", pg, "postgres", "public", "title")
 	}

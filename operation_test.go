@@ -183,7 +183,7 @@ mutation CreateUser { users(insert: { id: 1 }) { id } }`, "mutation"},
 }
 
 func TestRepeatedFieldError(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestRepeatedFieldError(t *testing.T) {
 }
 
 func TestInputChoices(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestInputChoices(t *testing.T) {
 // A socket selects the operation before deciding how to send its result.
 // Evicting the shared cache between these steps must not trigger a second lookup.
 func TestSelectedOperationDispatch(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

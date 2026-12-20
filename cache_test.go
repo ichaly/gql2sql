@@ -15,7 +15,7 @@ import (
 
 func TestCacheTTL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		db := database(t, "sqlite3", ":memory:")
+		db := database(t, "sqlite", ":memory:")
 		db.SetMaxOpenConns(1)
 		d := sqlite.Dialect{}
 		exec(t, db, "CREATE TABLE brands(id INTEGER PRIMARY KEY, name TEXT);CREATE TABLE products(id INTEGER PRIMARY KEY,brand_id INTEGER REFERENCES brands(id),name TEXT); INSERT INTO brands VALUES (1,'before'); INSERT INTO products VALUES(1,1,'one')")

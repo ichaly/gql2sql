@@ -48,7 +48,8 @@ const development = [
     'spec/01-naming': '命名与类型', 'spec/schema': '校验模型', 'spec/core-review': '核心审查'
   }),
   group('测试与验收', {
-    '/tests/README': '运行测试', verification: '验证记录', 'spec/v1': 'v1.0 验收', 'spec/v1-performance': '性能基准'
+    '/tests/README': '运行测试', verification: '验证记录', 'spec/v1': 'v1.0 验收', 'spec/v1-performance': '性能基准',
+    'spec/sqlite-drivers': '纯 Go 迁移实测'
   }),
   group('能力对照', {
     'spec/graphjin-core': 'GraphJin 核心', 'graphjin-compatibility': '三库用例对照',

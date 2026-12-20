@@ -36,7 +36,7 @@ func (my *measuredCatalog) UniqueKeys(ctx context.Context, db *sql.DB, names []s
 
 func catalogFixture(t testing.TB) (*directory, *measuredCatalog) {
 	t.Helper()
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

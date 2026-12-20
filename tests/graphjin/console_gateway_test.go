@@ -16,13 +16,13 @@ import (
 	"gitee.com/ichaly/gql2sql/extensions/console"
 	"gitee.com/ichaly/gql2sql/extensions/gateway"
 	gql "github.com/gql-go/graphql"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 func TestWorkspaceComposition(t *testing.T) {
 	ctx := t.Context()
 	pool := func(table string) *sql.DB {
-		db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "data.db"))
+		db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "data.db"))
 		if err != nil {
 			t.Fatal(err)
 		}

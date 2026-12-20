@@ -70,7 +70,7 @@ var policyActions = []string{"read", "create", "update", "delete"}
 func policyDDL(driver string) string {
 	// SQLite reports no view column type for untyped literal expressions.
 	kind := func(name string) string {
-		if driver == "sqlite3" {
+		if driver == "sqlite" {
 			return "CAST('" + name + "' AS TEXT)"
 		}
 		return "'" + name + "'"

@@ -114,7 +114,7 @@ query LiteralPrefix {
 
 文本比较变量的类型取决于当前列的自省。PostgreSQL 使用 `SimilarTextComparison`，MySQL 和启用正则的 SQLite 使用 `RegexTextComparison`，普通 SQLite 使用 `TextComparison`。在支持正则的实例上，原先直接声明 `$filter: TextComparison` 的客户端须按自省更新变量类型。整表 `where` 变量及内联条件不受影响。见[跨数据库组合](gateway.md#组合不同数据库)。
 
-SQLite 默认不公开正则。需要时导入 `gitee.com/ichaly/gql2sql/dialect/sqlite/extended`，用 `sql.Open(extended.Driver, dsn)` 创建连接池，构建引擎时传入 `extended.Dialect{}`。这一组合使用 go-sqlite3 的连接钩子，要求 CGO。语法同 Go regexp，每个连接缓存最近 8 个模式，编译输入最多 4096 字节，忽略大小写时包含自动添加的 `(?i)`。列值为 NULL 时匹配结果为 NULL。正则逐行计算，大表先用索引条件缩小范围。
+SQLite 默认不公开正则。需要时导入 `gitee.com/ichaly/gql2sql/dialect/sqlite/extended`，用 `sql.Open(extended.Driver, dsn)` 创建连接池，构建引擎时传入 `extended.Dialect{}`。扩展函数只注册在这个驱动上。语法同 Go regexp，驱动缓存最近 8 个编译好的模式，编译输入最多 4096 字节，忽略大小写时包含自动添加的 `(?i)`。列值为 NULL 时匹配结果为 NULL。正则逐行计算，大表先用索引条件缩小范围。
 
 ```graphql
 query Match($pattern: String!) {
@@ -627,7 +627,7 @@ USING gin (to_tsvector('pg_catalog.english'::regconfig, coalesce(description,'')
 
 ### SQLite FTS5
 
-go-sqlite3 构建时使用 `-tags sqlite_fts5`。配置 `engine.Search{Columns: []string{"name", "description"}, Config: "products_fts"}`，配置名是外部内容索引表名。只接受下面这种列顺序和选项形式，`content_rowid` 必须对应单个整型主键。引擎在构建时核对定义，防止未授权列参与匹配。安装索引及同步触发器由宿主负责。
+项目使用的 `modernc.org/sqlite` 内置 FTS5，无需额外的构建标签。配置 `engine.Search{Columns: []string{"name", "description"}, Config: "products_fts"}`，配置名是外部内容索引表名。只接受下面这种列顺序和选项形式，`content_rowid` 必须对应单个整型主键。引擎在构建时核对定义，防止未授权列参与匹配。安装索引及同步触发器由宿主负责。
 
 ```sql
 CREATE VIRTUAL TABLE products_fts USING fts5(name, description, content='products', content_rowid='id');

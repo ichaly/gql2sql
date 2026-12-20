@@ -214,7 +214,7 @@ func TestHeldFlow(t *testing.T) {
 func TestReviewInbox(t *testing.T) {
 	db, d := storageDB(t)
 	ctx := t.Context()
-	driver := cmp.Or(os.Getenv("CMS_QUOTA_TEST_DRIVER"), "sqlite3")
+	driver := cmp.Or(os.Getenv("CMS_QUOTA_TEST_DRIVER"), "sqlite")
 	if driver == "pgx" {
 		t.Cleanup(func() {
 			if _, err := db.Exec("DROP FUNCTION log_settle_review()"); err != nil {

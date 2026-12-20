@@ -59,12 +59,21 @@ func auditEvent(event string) {
 	}
 }
 
+// Each SQLite case has its own file. Readers and subscription writers use
+// separate connections, so apply the lock wait to every connection.
+func openCaseDB(driver, dsn string) (*sql.DB, error) {
+	if driver == "sqlite" || driver == extended.Driver {
+		dsn += "?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	}
+	return sql.Open(driver, dsn)
+}
+
 func TestMain(m *testing.M) {
 	dbType = os.Getenv("GRAPHJIN_CASE_DIALECT")
 	if dbType != "" {
 		driver := map[string]string{"sqlite": extended.Driver, "postgres": "pgx", "mysql": "mysql"}[dbType]
 		var err error
-		db, err = sql.Open(driver, os.Getenv("GRAPHJIN_CASE_DSN"))
+		db, err = openCaseDB(driver, os.Getenv("GRAPHJIN_CASE_DSN"))
 		if err != nil {
 			panic(err)
 		}

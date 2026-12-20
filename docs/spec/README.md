@@ -38,6 +38,8 @@
 
 ## 当前交接
 
+2026-12-20，SQLite 统一使用 `modernc.org/sqlite`，CMS 工作流脚本切换到纯 Go 的 `go-quickjs`。接入与时区设置见 [SQLite 方言](../sqlite.md)。[选型与复测](sqlite-drivers.md)记录三个 SQLite 驱动的 15 个场景、覆盖索引复测、脚本耗时和构建边界。聚合、并发和脚本耗时超过原 5% 性能目标，单独记录取舍。
+
 2026-12-20，[中文指南](../../index.md)以商品查询为入口，按指南、[API 参考](../reference.md)、[示例](../../examples/README.md)和开发分栏。使用 VitePress 官方主题，顶栏、代码块和语法高亮随明暗模式切换。开发记录只索引标题，原有用例和参考页保留。验证通过 `node_modules/.bin/vitepress build .`、站内链接与锚点检查、`sh scripts/test-client.sh`、商品示例 14 条命令与 9 份 JSON 结果对照、独立 Go 工作区接入，以及 Chromium 六种宽度下九个页面的布局与导航抽查。未改动引擎接口。直接 `go get` 时公共模块校验服务无法读取 Gitee 当前版本，指南采用本地工作区。后续发布前复核模块获取与校验。
 
 2026-12-19 晚，[资源字段和 Schema 构建](22-compatibility.md#resource-schema)合并公开字段定义，修复 JSON 单列排序和返回类型说明。三库专项、真实自省和同机对照通过。当前处理目录按表重复读取，下一阶段核对 GraphJin 核心语义。

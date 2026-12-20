@@ -10,13 +10,13 @@ import (
 )
 
 func TestReadOnlyWorkspace(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if err = seed(db, "sqlite3"); err != nil {
+	if err = seed(db, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
 	d := sqlite.Dialect{}

@@ -11,7 +11,7 @@ description: 用内存 SQLite 跑通第一条 GraphQL 查询，读取商品、�
 
 ## 准备环境
 
-安装 Go 1.27.4 或更高版本和 C 编译器，确认 `go env CGO_ENABLED` 输出 `1`。
+安装 Go 1.27.4 或更高版本。示例使用纯 Go 的 SQLite 驱动，无需安装 C 编译器。
 
 ```sh
 git clone --depth 1 https://github.com/ichaly/gql2sql.git

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -106,24 +105,13 @@ func checkWorkflowCatalog(t *testing.T, db *sql.DB, d database, docs map[int]str
 			if !rows.Next() || rows.Scan(&code) != nil || code != scripts[91] && code != scripts[195] {
 				return nil, errors.New("unexpected source")
 			}
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			rt := workflowRuntime()
-			if rt == nil {
-				return nil, errors.New("runtime unavailable")
-			}
-			defer rt.Close()
-			vm := rt.NewBareContext()
-			if vm == nil {
-				return nil, errors.New("context unavailable")
-			}
+			vm := workflowRuntime()
 			defer vm.Close()
-			out := vm.Eval(fmt.Sprintf("%s\nmain({customer_id:%d})", code, args["customerId"]))
-			defer out.Free()
-			if out.IsException() {
-				return nil, vm.Exception()
+			out, err := workflowEval(ctx, vm, fmt.Sprintf("%s\nJSON.stringify(main({customer_id:%d}))", code, args["customerId"]))
+			if err != nil {
+				return nil, err
 			}
-			return out.JSONStringify(), nil
+			return out.String(), nil
 		},
 	}}
 	api := exampleEngine(t, db, d, cfg)
