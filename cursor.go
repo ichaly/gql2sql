@@ -68,7 +68,7 @@ func newCursor(cipher *subtle.AESSIV, scope any) (Cursor, error) {
 }
 
 // Stable ciphertext keeps identical subscription snapshots byte-for-byte equal.
-func (my *pageCursor) fill(rows []map[string]any) error {
+func (my *pageCursor) fill(rows []*resultRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -80,7 +80,7 @@ func (my *pageCursor) fill(rows []map[string]any) error {
 	for _, row := range rows {
 		for i, f := range my.fields {
 			values[i] = nil
-			if v := row[f]; v != nil {
+			if v := row.get(f); v != nil {
 				text[i] = loaderKey(v)
 				values[i] = &text[i]
 			}
@@ -89,7 +89,7 @@ func (my *pageCursor) fill(rows []map[string]any) error {
 		if err != nil {
 			return err
 		}
-		row["cursor"] = token
+		row.set("cursor", token)
 	}
 	return nil
 }

@@ -103,7 +103,7 @@ func (my *KeyReader) ReadKeys(p gql.ResolveParams, r Runner, ids []any) ([]map[s
 	}
 	index := make(map[string]map[string]any, len(rows))
 	for _, row := range rows {
-		index[loaderKey(row[my.column])] = row
+		index[loaderKey(row.get(my.column))] = row.asMap()
 	}
 	return mapSlice(ids, func(id any) map[string]any { return index[loaderKey(id)] }), nil
 }

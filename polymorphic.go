@@ -70,8 +70,7 @@ func (my *tableSchema) linkUnions(tables map[string]*tableSchema) error {
 			types = append(types, target.row)
 		}
 		u.typ = gql.NewUnion(gql.UnionConfig{Name: m.typeName + strcase.ToPascal(name), Types: types, ResolveType: func(p gql.ResolveTypeParams) *gql.Object {
-			row, _ := p.Value.(map[string]any)
-			typ, _ := row["\x00type"].(*gql.Object)
+			typ, _ := sourceValue(p.Value, "\x00type").(*gql.Object)
 			return typ
 		}})
 		my.unions[name] = u
@@ -120,6 +119,7 @@ func (my *rowPlan) selectUnion(u unionField, name string, p gql.ResolveParams, d
 		if err != nil {
 			return err
 		}
+		child.projection.rowLayout().reserve("\x00type")
 		my.add(querySlot{name: "\x00" + name, kind: "union", child: child.projection}, "CASE WHEN "+test+" THEN "+child.render(false)+" END")
 	}
 	return nil

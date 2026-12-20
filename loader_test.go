@@ -53,8 +53,9 @@ func TestPrivateLoaderKey(t *testing.T) {
 				t.Fatal(q, r)
 			}
 		}
+		const want = `{"documents":[{"other":"public","summary":"public"},{"other":"public","summary":"public"},{"other":null,"summary":null}]}`
 		got, _ := json.Marshal(success(t, api.ExecuteOn(ctx, counter, doc, "", nil)))
-		if string(got) != `{"documents":[{"other":"public","summary":"public"},{"other":"public","summary":"public"},{"other":null,"summary":null}]}` || calls != 1 || counter.queries.Load() != 1 {
+		if string(got) != want || calls != 1 || counter.queries.Load() != 1 {
 			t.Fatal(string(got), calls, counter.queries.Load())
 		}
 		// The SQL revision cache may reuse private inputs, never the output
@@ -77,6 +78,16 @@ func TestPrivateLoaderKey(t *testing.T) {
 		got, _ = json.Marshal(success(t, api.ExecuteOn(ctx, record, `{documents(orderBy:{id:asc}){preview summary}}`, "", nil)))
 		if string(got) != `{"documents":[{"preview":"public","summary":"public"},{"preview":"public","summary":"public"},{"preview":null,"summary":null}]}` || calls != 5 || counter.queries.Load() != 2 || strings.Count(record.query, d.Quote("private_data")) != 1 {
 			t.Fatal(string(got), calls, counter.queries.Load(), record.query)
+		}
+		// The default GraphQL field resolver evaluates func() any values per alias.
+		resolved := 0
+		lazy := context.WithValue(t.Context(), access{}, func() any {
+			resolved++
+			return "public"
+		})
+		got, _ = json.Marshal(success(t, api.ExecuteOn(lazy, counter, doc, "", nil)))
+		if string(got) != want || calls != 6 || counter.queries.Load() != 3 || resolved != 4 {
+			t.Fatal(string(got), calls, counter.queries.Load(), resolved)
 		}
 		for _, key := range []string{"tenant_id", "missing", "private_data.id"} {
 			loader.Key = key

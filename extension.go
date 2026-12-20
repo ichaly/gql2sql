@@ -257,7 +257,7 @@ func (my Loader) field(name string) *gql.Field {
 	field.Description = cmp.Or(field.Description, "通过宿主加载器批量获取。")
 	if my.Project != nil {
 		field.Resolve = func(p gql.ResolveParams) (any, error) {
-			value := p.Source.(map[string]any)[name]
+			value := sourceValue(p.Source, name)
 			if value == nil {
 				return nil, nil
 			}

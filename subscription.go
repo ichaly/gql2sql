@@ -111,7 +111,7 @@ type PreparedSubscription struct {
 	Args    map[string]any
 	engine  *Engine
 	name    string
-	doc     *ast.Document
+	doc     *preparedDocument
 	vars    map[string]any
 	control bool
 }
@@ -138,11 +138,11 @@ func (my *Engine) planSubscription(req *operationRequest) (*PreparedSubscription
 	if err := my.validateVariables(op, vars); err != nil {
 		return nil, err
 	}
-	return &PreparedSubscription{engine: my, name: req.Operation, doc: variableDefaults(parsed, vars), vars: vars, control: req.control()}, nil
+	return &PreparedSubscription{engine: my, name: req.Operation, doc: parsed.variableDefaults(vars), vars: vars, control: req.control()}, nil
 }
 
 // Use graphql-go's subscription source step to coerce arguments without
-// resolving a single event. Normal polling uses Execute, not ExecuteSubscription.
+// resolving a single event. Polling reuses the selected operation plan.
 func inspectSource(p gql.ResolveParams) (any, error) {
 	root := p.Source.(*PreparedSubscription)
 	root.Field, root.Args = p.Info.FieldName, p.Args
@@ -158,7 +158,7 @@ func (my *Engine) PrepareSubscription(ctx context.Context, doc, name string, var
 	if err != nil {
 		return nil, err
 	}
-	for result := range gql.ExecuteSubscription(gql.ExecuteParams{Context: ctx, Schema: my.schema, AST: plan.doc, OperationName: name, Args: plan.vars, Root: plan}) {
+	for result := range gql.ExecuteSubscription(gql.ExecuteParams{Context: ctx, Schema: my.schema, AST: plan.doc.Document, OperationName: name, Args: plan.vars, Root: plan}) {
 		if len(result.Errors) > 0 {
 			return nil, result.Errors[0]
 		}

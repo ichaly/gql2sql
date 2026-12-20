@@ -64,7 +64,7 @@ func (my *Engine) writeOrder(ctx context.Context, m *model) (Grant, error) {
 
 // Lock in primary key order, then sort the locked values. A waiter may
 // observe newer positions than those used for an SQL ORDER BY.
-func (my *tableSchema) moveTo(e *Engine, p gql.ResolveParams, r Runner) ([]map[string]any, error) {
+func (my *tableSchema) moveTo(e *Engine, p gql.ResolveParams, r Runner) ([]*resultRow, error) {
 	m, ctx := my.model, p.Context
 	from, to := p.Args["id"], p.Args["moveTo"]
 	if from == nil || to == nil || p.Args["where"] != nil {

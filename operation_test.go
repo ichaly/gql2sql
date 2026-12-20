@@ -330,3 +330,75 @@ func TestSelectedOperationDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestOperationPlanIsolation(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO items VALUES(1,'A'),(2,'B')"); err != nil {
+		t.Fatal(err)
+	}
+	type identity struct{}
+	const doc = `query Read($show:Boolean!){items{id value:label @include(if:$show)}}
+	query Other($id:ID=1){matched:items(id:$id){id}}`
+	api, err := New(t.Context(), db, sqlite.Dialect{}, Config{
+		Documents: []string{doc},
+		Policy: func(ctx context.Context, a Access) (Grant, error) {
+			return Grant{Match: map[string]any{"label": ctx.Value(identity{})}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Retire()
+	var wg sync.WaitGroup
+	for i := range 24 {
+		wg.Go(func() {
+			tenant := []string{"A", "B"}[i%2]
+			ctx := context.WithValue(t.Context(), identity{}, tenant)
+			id := fmt.Sprint(1 + i%2)
+			show := i%4 < 2
+			want := `{"items":[{"id":"` + id + `"`
+			if show {
+				want += `,"value":"` + tenant + `"`
+			}
+			for _, tc := range []struct {
+				name string
+				vars map[string]any
+				want string
+			}{
+				{"Read", map[string]any{"show": show}, want + `}]}`},
+				{"Other", map[string]any{"id": id}, `{"matched":[{"id":"` + id + `"}]}`},
+			} {
+				got := api.Execute(ctx, "", tc.name, tc.vars)
+				data, err := json.Marshal(got.Data)
+				if err != nil || len(got.Errors) > 0 || string(data) != tc.want {
+					t.Errorf("%s: %s want %s, %v %v", tc.name, data, tc.want, err, got.Errors)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	cached, ok := api.parsed.Get(doc)
+	if !ok {
+		t.Fatal("document not cached")
+	}
+	first, ok := cached.plans.Load("Read")
+	second, exists := cached.plans.Load("Other")
+	if !ok || !exists || first == second {
+		t.Fatal("operation plan not isolated")
+	}
+	ctx := context.WithValue(t.Context(), identity{}, "A")
+	if len(api.Execute(ctx, "", "Other", map[string]any{"id": nil}).Errors) == 0 {
+		t.Fatal("explicit null used the cached default")
+	}
+	got := api.Execute(ctx, "", "Other", nil)
+	data, err := json.Marshal(got.Data)
+	again, _ := cached.plans.Load("Other")
+	if err != nil || len(got.Errors) != 0 || string(data) != `{"matched":[{"id":"1"}]}` || again != second {
+		t.Fatal(string(data), got.Errors, err, again == second)
+	}
+}

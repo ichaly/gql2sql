@@ -191,7 +191,7 @@ func (my *tableSchema) mutation(e *Engine) gql.Field {
 	}}
 }
 
-func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]any, error) {
+func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]*resultRow, error) {
 	m := my.model
 	runner := executionFrom(p.Context).runner
 	var op string
@@ -328,7 +328,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 				return nil, errors.New("change target unavailable")
 			}
 			if len(ids) == 0 {
-				return []map[string]any{}, nil
+				return []*resultRow{}, nil
 			}
 		}
 		if op == "update" && (len(my.objects) > 0 || len(my.rowWrites) > 0 || len(my.writeKeys) > 0 || len(m.TextInputs) > 0) {
@@ -353,11 +353,11 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]map[string]
 					return nil, err
 				}
 				if len(ids) == 0 {
-					return []map[string]any{}, nil
+					return []*resultRow{}, nil
 				}
 			}
 		}
-		var before []map[string]any
+		var before []*resultRow
 		if op == "delete" && !discard {
 			before, err = my.returnRows(e, p, runner, ids)
 			if err != nil {
@@ -466,13 +466,13 @@ func (my *tableSchema) updateExisting(e *Engine, ctx context.Context, runner Run
 	return ids, err
 }
 
-func (my *tableSchema) returnRows(e *Engine, p gql.ResolveParams, r Runner, ids []any, scopes ...Grant) ([]map[string]any, error) {
+func (my *tableSchema) returnRows(e *Engine, p gql.ResolveParams, r Runner, ids []any, scopes ...Grant) ([]*resultRow, error) {
 	return my.returnSelection(e, p, r, ids, nil, false, scopes...)
 }
 
-func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner, ids []any, conflict *insertBatch, keyed bool, scopes ...Grant) ([]map[string]any, error) {
+func (my *tableSchema) returnSelection(e *Engine, p gql.ResolveParams, r Runner, ids []any, conflict *insertBatch, keyed bool, scopes ...Grant) ([]*resultRow, error) {
 	if p.Args["returnRows"] == false {
-		return []map[string]any{}, nil
+		return []*resultRow{}, nil
 	}
 	b := e.newReadBatch()
 	c := &b.compiler
@@ -581,7 +581,7 @@ func (my *tableSchema) changeSQL(ctx context.Context, s *statement, op string, p
 
 // A native RETURNING can deliver scalar rows directly if the write already
 // enforces the read scope. Otherwise perform the authorized transactional read.
-func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op string, patch map[string]any, grant Grant, s statement, locked []any) ([]map[string]any, bool, error) {
+func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op string, patch map[string]any, grant Grant, s statement, locked []any) ([]*resultRow, bool, error) {
 	m := my.model
 	if op == "update" && m.checksPatch(patch) {
 		return nil, false, nil
@@ -632,14 +632,14 @@ func (my *tableSchema) directChange(e *Engine, p gql.ResolveParams, r Runner, op
 		if _, err := r.ExecContext(p.Context, query+s.where(), s.args...); err != nil {
 			return nil, true, e.failed(p.Context, err)
 		}
-		return []map[string]any{}, true, nil
+		return []*resultRow{}, true, nil
 	}
 	names := mapSlice(keys, func(f string) string { return my.value(e.dialect, "", f) })
 	if len(names) == 0 {
 		names = []string{"1"}
 		keys = []string{"_unit"}
 	}
-	rows, err := readRows(p.Context, r, query+s.where()+" RETURNING "+strings.Join(names, ","), s.args, keys)
+	rows, err := newRowLayout(keys).readRows(p.Context, r, query+s.where()+" RETURNING "+strings.Join(names, ","), s.args)
 	if err != nil {
 		return nil, true, e.failed(p.Context, err)
 	}

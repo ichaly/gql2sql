@@ -3,6 +3,7 @@ package gql2sql_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -235,5 +236,66 @@ func TestReservedEnumValues(t *testing.T) {
 		} else if err == nil {
 			t.Error("reserved extension value accepted", value)
 		}
+	}
+}
+
+func TestKeyReaderNestedProjection(t *testing.T) {
+	db := sqliteDB(t)
+	exec(t, db, `CREATE TABLE shops(id INTEGER PRIMARY KEY, name TEXT);
+	CREATE TABLE products(id INTEGER PRIMARY KEY, shop_id INTEGER REFERENCES shops(id), name TEXT);
+	INSERT INTO shops VALUES(1,'north'),(2,'south');
+	INSERT INTO products VALUES(10,1,'pen'),(11,1,'book');`)
+	loader := engine.Loader{Key: "id", Load: func(context.Context, engine.Runner, []string) (map[string]any, error) {
+		return map[string]any{"1": nil}, nil
+	}}
+	cfg := engine.Config{Policy: policy, Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "shops", Loaders: map[string]engine.Loader{"note": loader}}}}, Extensions: []engine.Extension{func(s *engine.Schema) error {
+		readers, err := s.KeyReaders(map[string]string{"shops": ""})
+		if err != nil {
+			return err
+		}
+		reader := readers["shops"]
+		return s.Query("findShops", gql.Field{Type: gql.NewList(reader.Object())}, func(p gql.ResolveParams, r engine.Runner) (any, error) {
+			rows, err := reader.ReadKeys(p, r, []any{2, 1, 3, 1})
+			if err != nil {
+				return nil, err
+			}
+			if len(rows) != 4 || rows[2] != nil {
+				return nil, errors.New("missing key order changed")
+			}
+			_, missing := rows[0]["note"]
+			v, present := rows[1]["note"]
+			if missing || !present || v != nil {
+				return nil, errors.New("missing and null loader results conflated")
+			}
+			children, ok := rows[1]["\x00goods"].([]any)
+			if !ok || len(children) != 2 {
+				return nil, errors.New("missing aliased collection")
+			}
+			first, ok := children[0].(map[string]any)
+			if !ok || first["name"] != "pen" {
+				return nil, errors.New("expected named child row")
+			}
+			owner, ok := first["\x00owner"].(map[string]any)
+			if !ok || owner["name"] != "north" {
+				return nil, errors.New("expected named single relation")
+			}
+			// Match the gateway's nullable list entries: a missing entity is a nil interface.
+			entities := make([]any, len(rows))
+			for i, row := range rows {
+				if row != nil {
+					entities[i] = row
+				}
+			}
+			return entities, nil
+		})
+	}}}
+	e := setup(t, db, sqlite.Dialect{}, &cfg)
+	ctx := context.WithValue(t.Context(), identity{}, "A")
+	r := &counting{Runner: db}
+	data := success(t, e.ExecuteOn(ctx, r, `{findShops {id note goods: products {name owner: shop {name}}}}`, "", nil))
+	raw, err := json.Marshal(data)
+	const north = `{"goods":[{"name":"pen","owner":{"name":"north"}},{"name":"book","owner":{"name":"north"}}],"id":"1","note":null}`
+	if err != nil || string(raw) != `{"findShops":[{"goods":[],"id":"2","note":null},`+north+`,null,`+north+`]}` || r.queries.Load() != 1 {
+		t.Fatal(string(raw), r.queries.Load(), err)
 	}
 }

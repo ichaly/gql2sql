@@ -33,13 +33,13 @@ type querySlot struct {
 type tableProjection struct {
 	page             *observedPage
 	uniqueViewLookup bool
-	extraBranches    int16
+	layout           *rowLayout
 	cursor           *pageCursor
 	slots            []querySlot
 	*tableSchema
 	selected map[string][]*ast.Field
 	loaders  []string
-	rows     []map[string]any
+	rows     []*resultRow
 }
 type tableCompiler struct {
 	targets      *Grant
@@ -108,14 +108,14 @@ func (my *readBatch) resolve(t *tableSchema, p gql.ResolveParams) (any, error) {
 		}
 		rows := projection.rows
 		if pos != nil && len(rows) > 0 {
-			pos.advance(rows[len(rows)-1]["cursor"].(string))
+			pos.advance(rows[len(rows)-1].get("cursor").(string))
 		}
 		return rows, nil
 	}, nil
 }
 
 // Key readers and mutation readbacks each run exactly one root on their caller's runner.
-func (my *readBatch) read(t *tableSchema, p gql.ResolveParams, runner Runner, args map[string]any, where joinCondition) ([]map[string]any, error) {
+func (my *readBatch) read(t *tableSchema, p gql.ResolveParams, runner Runner, args map[string]any, where joinCondition) ([]*resultRow, error) {
 	root, err := my.compiler.selectRows(t, p, args, 0, "", where)
 	if err != nil {
 		return nil, err
@@ -137,15 +137,11 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 	}
 	group := my.rebind != nil && len(my.roots) == 1 && c.probe == nil && !c.unsafeCache
 	if single && cache == nil && !group {
-		keys := mapSlice(r.projection.slots, func(slot querySlot) string { return slot.name })
-		if len(keys) == 0 {
-			keys = []string{"_unit"}
-		}
 		query := r.render(true)
 		if my.rebind != nil {
 			query = my.rebind(query, 0)
 		}
-		rows, err := readRows(ctx, runner, query, c.args, keys)
+		rows, err := r.projection.rowLayout().readRows(ctx, runner, query, c.args)
 		if err != nil {
 			return c.engine.failed(ctx, err)
 		}
@@ -189,7 +185,7 @@ func (my *readBatch) fetch(ctx context.Context, runner Runner) error {
 			return c.engine.failed(ctx, err)
 		}
 		projection := my.roots[i].projection
-		projection.rows = make([]map[string]any, 0, len(values))
+		projection.rows = make([]*resultRow, 0, len(values))
 		for _, v := range values {
 			if _, err := projection.unpack(c, v, probe); err != nil {
 				return c.engine.failed(ctx, err)
@@ -212,15 +208,16 @@ func readResults(ctx context.Context, runner Runner, query string, args []any, w
 	return raw, err
 }
 
-func (my *tableProjection) unpack(c *tableCompiler, row, probe []any) (map[string]any, error) {
-	out := make(map[string]any, len(my.slots)-int(my.extraBranches))
+func (my *tableProjection) unpack(c *tableCompiler, row, probe []any) (*resultRow, error) {
 	if len(row) != len(my.slots) {
 		return nil, errors.New("invalid compiled row")
 	}
+	out := my.rowLayout().row(row)
 	for i, s := range my.slots {
 		v := row[i]
 		if s.child != nil {
 			if s.kind == "union" && v == nil {
+				out.values[i] = absentSlot{}
 				continue
 			}
 			collection, ok := v.([]any)
@@ -247,7 +244,7 @@ func (my *tableProjection) unpack(c *tableCompiler, row, probe []any) (map[strin
 					collection[j] = child
 				} else {
 					if s.kind == "union" {
-						child["\x00type"] = s.child.row
+						child.set("\x00type", s.child.row)
 					}
 					v = child
 				}
@@ -264,7 +261,11 @@ func (my *tableProjection) unpack(c *tableCompiler, row, probe []any) (map[strin
 				}
 			}
 		}
-		out[s.name] = v
+		if s.kind == "union" {
+			out.set(s.name, v)
+		} else {
+			out.values[i] = v
+		}
 	}
 	// Parent collections already own child rows. A second slice only
 	// serves roots, cursor filling and batch loaders.
@@ -795,7 +796,6 @@ func (my *rowPlan) selectRelated(p gql.ResolveParams, f string, rel tableRelatio
 		childParams := p
 		childParams.Info.FieldASTs = fields
 		if polymorphic {
-			my.extraBranches += int16(len(union.branches) - 1)
 			if err := my.selectUnion(union, name, childParams, my.depth); err != nil {
 				return err
 			}

@@ -10,9 +10,11 @@ go run ./examples -query '{ products(limit: 2) { name category { name } tags { n
 
 1. [engine.go](../engine.go) 从数据库读取列、键、关系和资源配置。
 2. [table_schema.go](../table_schema.go) 将列、比较符、聚合指标及关系声明为 GraphQL 类型。校验和 SQL 编译共用这些声明。
-3. [table_query.go](../table_query.go) 将每个根字段编译为参数化选择，在根字段解析结束后一次发往数据库。关联在目标表权限范围内独立排序、分页。多根结果或关联通过数据库的 JSON 函数装配，简单的单根查询可直接读取行。
-4. [table_mutation.go](../table_mutation.go) 生成写入。引擎应方言和权限需求使用 RETURNING 或事务内回读。
-5. [subscription.go](../subscription.go) 定时用同一套查询编译器刷新并比较快照。
+3. [operation.go](../operation.go) 按文档和操作名复用 GraphQL 执行计划。每次执行都会重新绑定变量并检查权限。
+4. [table_query.go](../table_query.go) 将每个根字段编译为参数化选择，在根字段解析结束后一次发往数据库。关联在目标表权限范围内独立排序、分页。多根结果或关联通过数据库的 JSON 函数装配，简单的单根查询可直接读取行。
+5. [result_row.go](../result_row.go) 为选中的列建立一份字段名到位置的索引。每行按位置保存值，GraphQL 执行器按字段取值，组装最终响应。
+
+写入由 [table_mutation.go](../table_mutation.go) 按方言和权限使用 `RETURNING` 或事务内回读。订阅由 [subscription.go](../subscription.go) 定时用同一套查询编译器刷新并比较快照。
 
 ## 按职责定位
 

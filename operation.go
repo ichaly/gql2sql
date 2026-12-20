@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"gitee.com/ichaly/gql2sql/internal/querylimit"
 	gql "github.com/gql-go/graphql"
@@ -24,6 +25,28 @@ func failure(message string) *gql.Result {
 	return &gql.Result{Errors: []gqlerrors.FormattedError{{Message: message}}}
 }
 
+// The validated document and its plans share the engine's bounded AST cache.
+// Only names selected from this document can reach plan.
+type preparedDocument struct {
+	*ast.Document
+	defaults *preparedDocument // validated variant with no variables supplied
+	plans    sync.Map          // operation name -> *gql.Plan
+}
+
+func (my *preparedDocument) plan(schema *gql.Schema, name string) (*gql.Plan, error) {
+	if cached, ok := my.plans.Load(name); ok {
+		return cached.(*gql.Plan), nil
+	}
+	// Retain the schema alone, not the WithDocuments view that planned it.
+	snapshot := *schema
+	plan, err := gql.PlanQuery(&snapshot, my.Document, name)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := my.plans.LoadOrStore(name, plan)
+	return actual.(*gql.Plan), nil
+}
+
 // The selected operation belongs to this request, never to the document cache.
 // WebSocket selects it before dispatch. Go and HTTP select it on execution.
 type operationRequest struct {
@@ -31,7 +54,7 @@ type operationRequest struct {
 	Operation string         `json:"operationName"`
 	Variables map[string]any `json:"variables"`
 
-	doc                  *ast.Document
+	doc                  *preparedDocument
 	op                   *ast.OperationDefinition
 	unregistered         bool
 	management, business int
@@ -58,13 +81,13 @@ func (my *Engine) selectOperation(req *operationRequest, expected string) *gql.R
 	if len(errs) > 0 {
 		return &gql.Result{Errors: errs}
 	}
-	op, err := operation(parsed, req.Operation)
+	op, err := operation(parsed.Document, req.Operation)
 	if err != nil {
 		return failure(cmp.Or(expected, err.Error()))
 	}
 	req.doc, req.op = parsed, op
 	if my.managed && (req.unregistered || op.Operation != ast.OperationTypeQuery) {
-		req.management, req.business = rootKinds(parsed, op, ManagementField)
+		req.management, req.business = rootKinds(parsed.Document, op, ManagementField)
 	}
 	return nil
 }
@@ -178,8 +201,12 @@ func budget(doc *ast.Document) error {
 // gql-go rejects T! with a default and applies nullable defaults even to an
 // explicit null. For missing values its validator treats T = value as T!.
 // Copy only the affected branch, keeping cached documents request-independent.
-func variableDefaults(doc *ast.Document, vars map[string]any) *ast.Document {
-	out := doc
+func (my *preparedDocument) variableDefaults(vars map[string]any) *preparedDocument {
+	if len(vars) == 0 && my.defaults != nil {
+		return my.defaults
+	}
+	doc := my.Document
+	out := my
 	for i, def := range doc.Definitions {
 		op, ok := def.(*ast.OperationDefinition)
 		if !ok {
@@ -202,8 +229,8 @@ func variableDefaults(doc *ast.Document, vars map[string]any) *ast.Document {
 			default:
 				continue
 			}
-			if out == doc {
-				out = new(*doc)
+			if out == my {
+				out = &preparedDocument{Document: new(*doc)}
 				out.Definitions = slices.Clone(doc.Definitions)
 			}
 			if next == op {
@@ -337,7 +364,7 @@ func (my *Engine) validateDocument(doc string, parsed *ast.Document) []gqlerrors
 			return []gqlerrors.FormattedError{r}
 		}
 	}
-	issues := gql.ValidateDocument(&my.schema, variableDefaults(parsed, nil), nil).Errors
+	issues := gql.ValidateDocument(&my.schema, parsed, nil).Errors
 	if len(issues) == 0 {
 		return nil
 	}

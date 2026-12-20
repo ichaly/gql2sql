@@ -72,7 +72,7 @@ func (my *changeSet) validate(t *tableSchema, g Grant) error {
 
 // Validate one set of permissions for the complete patch, then lock the
 // permitted keys and apply all changes in one statement.
-func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, filter map[string]any, source *Grant) ([]map[string]any, error) {
+func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, filter map[string]any, source *Grant) ([]*resultRow, error) {
 	items, _ := p.Args["changes"].([]any)
 	batch, err := my.parseChanges(items, source != nil, false)
 	if err != nil {
@@ -146,7 +146,7 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 			}
 		}
 		if len(keys) == 0 {
-			return []map[string]any{}, nil
+			return []*resultRow{}, nil
 		}
 		batch.retain(func(i int) bool { return keys[fmt.Sprint(ids[i])] })
 		if len(batch.ids) != len(keys) {

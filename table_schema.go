@@ -196,7 +196,7 @@ func (my *Schema) addColumns(t *tableSchema, fields []string, filter gql.InputOb
 			description = m.Table + "." + f + "（" + column.Type + "）。"
 		}
 		t.output[name] = &gql.Field{Type: typ, Description: description, Resolve: func(p gql.ResolveParams) (any, error) {
-			v := p.Source.(map[string]any)[f]
+			v := sourceValue(p.Source, f)
 			if arr.Type != nil {
 				return arr.decode(v)
 			}
@@ -383,7 +383,7 @@ func (my *Schema) readTable(m *model, comments map[string]string) (*tableSchema,
 		}
 	}
 	resolve := func(p gql.ResolveParams) (any, error) {
-		return p.Source.(map[string]any)["\x00"+p.Info.Path.Key.(string)], nil
+		return sourceValue(p.Source, "\x00"+p.Info.Path.Key.(string)), nil
 	}
 	if t.expr = t.expressionArgs(my, stats); t.expr != nil {
 		if output["aggregate"] != nil {
@@ -451,7 +451,7 @@ func (my *Schema) readTable(m *model, comments map[string]string) (*tableSchema,
 			if len(p.Info.FieldASTs[0].Arguments) != 0 {
 				return resolve(p)
 			}
-			return p.Source.(map[string]any)[col], nil
+			return sourceValue(p.Source, col), nil
 		}
 	}
 	t.args = gql.FieldConfigArgument{

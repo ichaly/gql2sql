@@ -136,20 +136,20 @@ func (my *Engine) action(name string, t *tableSchema, a Action) *gql.Field {
 	}}
 }
 
-func (my *tableSchema) actionRows(e *Engine, p gql.ResolveParams, runner Runner, grant Grant, ids []any, discard bool) ([]map[string]any, error) {
+func (my *tableSchema) actionRows(e *Engine, p gql.ResolveParams, runner Runner, grant Grant, ids []any, discard bool) ([]*resultRow, error) {
 	if len(ids) == 0 {
-		return []map[string]any{}, nil
+		return []*resultRow{}, nil
 	}
 	positions, err := actionPositions(ids)
 	if err != nil {
 		return nil, err
 	}
 	if discard {
-		return []map[string]any{}, nil
+		return []*resultRow{}, nil
 	}
 	// Business arguments must not act as table filters or ordering.
 	p.Args = nil
-	ordered := make([]map[string]any, len(ids))
+	ordered := make([]*resultRow, len(ids))
 	for batch := range slices.Chunk(ids, actionBatch) {
 		rows, err := my.returnSelection(e, p, runner, batch, nil, true, grant)
 		if err != nil {
@@ -159,7 +159,7 @@ func (my *tableSchema) actionRows(e *Engine, p gql.ResolveParams, runner Runner,
 			return nil, errors.New("action result does not match its keys")
 		}
 		for _, row := range rows {
-			i, ok := positions[loaderKey(row[my.model.key])]
+			i, ok := positions[loaderKey(row.get(my.model.key))]
 			if !ok || ordered[i] != nil {
 				return nil, errors.New("action result does not match its keys")
 			}

@@ -140,7 +140,7 @@ func benchmarkProducts(b *testing.B, cfg *engine.Config, doc string) {
 	}
 	e := setup(b, db, sqlite.Dialect{}, cfg)
 	ctx := context.WithValue(b.Context(), identity{}, "A")
-	page, queries := benchmarkRead(b, ctx, e, db, doc, "products")
+	page, queries := benchmarkRead(b, ctx, e, db, doc, "products", nil)
 	if doc == listPage {
 		checkProductPage(b, db, page, "SELECT id,name FROM products WHERE tenant='A' ORDER BY id LIMIT 50")
 	}

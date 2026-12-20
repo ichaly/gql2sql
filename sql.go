@@ -76,7 +76,7 @@ func loaderKey(v any) string {
 	return fmt.Sprint(v)
 }
 
-func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, records []map[string]any, loaders []string) error {
+func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, records []*resultRow, loaders []string) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -87,7 +87,7 @@ func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, recor
 		}
 		keys := map[string]bool{}
 		for _, row := range records {
-			if v := row[loader.Key]; v != nil {
+			if v := row.get(loader.Key); v != nil {
 				keys[loaderKey(v)] = true
 			}
 		}
@@ -96,9 +96,9 @@ func (my *Engine) loadFields(ctx context.Context, m *model, runner Runner, recor
 			return my.failed(ctx, err)
 		}
 		for _, row := range records {
-			if v := row[loader.Key]; v != nil {
+			if v := row.get(loader.Key); v != nil {
 				if value, ok := values[loaderKey(v)]; ok {
-					row[f] = value
+					row.set(f, value)
 				} else if loader.Key == f {
 					return fmt.Errorf("missing external text for %s", f)
 				}
@@ -166,17 +166,17 @@ func databaseValue(v any) any {
 	}
 }
 
-func readRows(ctx context.Context, db Runner, query string, args []any, columns []string, extraDest ...any) ([]map[string]any, error) {
-	records := make([]map[string]any, 0)
-	values, dest := scanDestinations[any](len(columns))
-	dest = append(dest, extraDest...)
+func (my *rowLayout) readRows(ctx context.Context, db Runner, query string, args []any) ([]*resultRow, error) {
+	records := make([]*resultRow, 0)
+	// A typename-only selection still scans a constant for each row.
+	values, dest := scanDestinations[any](max(1, my.columns))
 	for err := range scanRows(ctx, db, query, args, dest...) {
 		if err != nil {
 			return nil, err
 		}
-		row := make(map[string]any, len(columns))
-		for i, f := range columns {
-			row[f] = databaseValue(values[i])
+		row := my.row(make([]any, my.columns, my.width))
+		for i, v := range values[:my.columns] {
+			row.values[i] = databaseValue(v)
 		}
 		records = append(records, row)
 	}

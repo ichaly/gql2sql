@@ -84,14 +84,14 @@ func (my *Schema) Restore(table, history, owner string, columns ...string) error
 		s.match(owner, values["id"])
 		s.restrict(g.Match)
 		r := executionFrom(p.Context).runner
-		rows, err := readRows(p.Context, r, prefix+s.where(), s.args, names)
+		rows, err := newRowLayout(names).readRows(p.Context, r, prefix+s.where(), s.args)
 		if err != nil {
 			return nil, e.failed(p.Context, err)
 		}
 		if len(rows) != 1 {
 			return nil, errors.New("snapshot unavailable")
 		}
-		patch := rows[0]
+		patch := rows[0].asMap()
 		for _, link := range links {
 			if v := patch[link]; v != nil {
 				patch[link] = map[string]any{"connect": v}

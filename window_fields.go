@@ -15,11 +15,11 @@ import (
 func windowObject(p gql.ResolveParams) (any, error) { return p.Source, nil }
 func windowResult(p gql.ResolveParams) (any, error) {
 	key := p.Info.Path
-	return p.Source.(map[string]any)["\x00"+key.Prev.Key.(string)+"."+key.Key.(string)], nil
+	return sourceValue(p.Source, "\x00"+key.Prev.Key.(string)+"."+key.Key.(string)), nil
 }
 func windowValue(p gql.ResolveParams) (any, error) {
 	key := p.Info.Path
-	return p.Source.(map[string]any)["\x00"+key.Prev.Prev.Key.(string)+"."+key.Prev.Key.(string)+"."+key.Key.(string)], nil
+	return sourceValue(p.Source, "\x00"+key.Prev.Prev.Key.(string)+"."+key.Prev.Key.(string)+"."+key.Key.(string)), nil
 }
 
 var movingRows = gql.FieldConfigArgument{"rows": inputArg(gql.Int, "含当前行的最近行数，省略时从分区起点累计。")}

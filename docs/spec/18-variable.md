@@ -17,6 +17,7 @@ query Detail($id: ID! = "1") { products(id: $id) { name } }
 - 变量 `{}`
 - 预期结果　默认得茶，传 2 得咖啡。删掉定义保留变量引用时标准校验失败。
 - 执行检查　复用已校验结构，变量每次独立绑定，禁止把首次参数写入缓存。
+- [执行计划复测](core-review.md#execution)　`TestVariableDefaultIsolation` 和 `TestOperationPlanIsolation` 核对省略、显式空值和覆盖。两种身份并发执行同一文档的两个操作，字段别名和 `@include` 只影响当前响应。
 - 原文与断言　[Example_queryWithVariables](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1041) · [Example_queryWithVariablesDefaultValue](https://github.com/dosco/deeporg/blob/555f86664021dddbe0a325486127c8ff4c97d71e/tests/query_test.go#L1069)
 
 [嵌套默认值](../../tests/graphjin/literals_test.go)将编号列表绑定到 in 条件，另用自省获得的 where 类型声明包含 or 分支的非空输入对象。每份文档按省略、覆盖、再次省略的顺序执行。结果须与独立 SQL 按主键排序后的完整列表相同，覆盖时输入顺序 4、2 应返回 2、4。

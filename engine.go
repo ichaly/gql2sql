@@ -266,7 +266,7 @@ type Engine struct {
 	revision                 Revision
 	schema                   gql.Schema
 	persisted                *lru.Cache[[sha256.Size]byte, string]
-	parsed                   *lru.Cache[string, *ast.Document]
+	parsed                   *lru.Cache[string, *preparedDocument]
 	rejected                 *lru.Cache[[sha256.Size]byte, fieldIssue]
 	results                  *resultCache
 	maxRegisteredDefinitions int
@@ -357,7 +357,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	if c.DefaultLimit < 0 || c.DefaultLimit > c.MaxLimit {
 		return nil, errors.New("default limit must be positive and within maximum limit")
 	}
-	parsed, _ := lru.New[string, *ast.Document](256)
+	parsed, _ := lru.New[string, *preparedDocument](256)
 
 	e := &Engine{rules: make(MutationRules), maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed}
 	e.rejected, _ = lru.New[[sha256.Size]byte, fieldIssue](64)
@@ -1161,17 +1161,18 @@ func scalar(name string) *gql.Scalar {
 	}
 	return nil
 }
-func (my *Engine) prepare(doc string) (*ast.Document, []gqlerrors.FormattedError) {
+func (my *Engine) prepare(doc string) (*preparedDocument, []gqlerrors.FormattedError) {
 	if len(doc) > querylimit.Bytes {
 		return nil, []gqlerrors.FormattedError{{Message: "document too large"}}
 	}
 	if cached, ok := my.parsed.Get(doc); ok {
 		return cached, nil
 	}
-	parsed, err := parseDocument(doc)
+	tree, err := parseDocument(doc)
 	if err != nil {
 		return nil, gqlerrors.FormatErrors(err)
 	}
+	parsed := &preparedDocument{Document: tree}
 	if my.readOnly {
 		for _, def := range parsed.Definitions {
 			op, ok := def.(*ast.OperationDefinition)
@@ -1179,14 +1180,18 @@ func (my *Engine) prepare(doc string) (*ast.Document, []gqlerrors.FormattedError
 				continue
 			}
 			if my.managed {
-				if admin, other := rootKinds(parsed, op, ManagementField); admin > 0 && other == 0 {
+				if admin, other := rootKinds(parsed.Document, op, ManagementField); admin > 0 && other == 0 {
 					continue
 				}
 			}
 			return nil, gqlerrors.FormatErrors(errors.New("mutation blocked on read-only data source"))
 		}
 	}
-	if issues := my.validateDocument(doc, parsed); len(issues) != 0 {
+	defaults := parsed.variableDefaults(nil)
+	if defaults != parsed {
+		parsed.defaults = defaults
+	}
+	if issues := my.validateDocument(doc, defaults.Document); len(issues) != 0 {
 		return nil, issues
 	}
 	my.parsed.Add(doc, parsed)
@@ -1234,7 +1239,7 @@ func (my *Engine) run(ctx context.Context, scope execution, req *operationReques
 	if req.unregistered && !req.control() {
 		return failure("unregistered document")
 	}
-	external, err := my.rules.check(parsed, op, scope.pooled)
+	external, err := my.rules.check(parsed.Document, op, scope.pooled)
 	if err != nil {
 		return failure(err.Error())
 	}
@@ -1252,7 +1257,7 @@ func (my *Engine) run(ctx context.Context, scope execution, req *operationReques
 		scope.runner, scope.owned, scope.pooled = tx, true, false
 	}
 	scope.columns = op.Operation == ast.OperationTypeQuery && slices.ContainsFunc(op.Directives, func(d *ast.Directive) bool { return d.Name.Value == columnsDirective.Name })
-	result := my.execute(ctx, &scope, variableDefaults(parsed, variables), req.Operation, variables)
+	result := my.execute(ctx, &scope, parsed.variableDefaults(variables), req.Operation, variables)
 	if tx != nil {
 		scope.owned = false
 		if len(result.Errors) > 0 {
@@ -1268,7 +1273,7 @@ func (my *Engine) run(ctx context.Context, scope execution, req *operationReques
 	return result
 }
 
-func (my *Engine) execute(ctx context.Context, scope *execution, doc *ast.Document, name string, vars map[string]any) (result *gql.Result) {
+func (my *Engine) execute(ctx context.Context, scope *execution, doc *preparedDocument, name string, vars map[string]any) (result *gql.Result) {
 	var observe QueryObserver
 	if !scope.mutation && scope.position == nil {
 		observe, _ = ctx.Value(observerKey{}).(QueryObserver)
@@ -1313,7 +1318,11 @@ func (my *Engine) execute(ctx context.Context, scope *execution, doc *ast.Docume
 	}
 	scope.batch = batch
 	ctx = context.WithValue(ctx, executionKey{}, scope)
-	result = gql.Execute(gql.ExecuteParams{Schema: my.schema, AST: doc, OperationName: name, Args: vars, Context: ctx})
+	plan, err := doc.plan(&my.schema, name)
+	if err != nil {
+		return &gql.Result{Errors: gqlerrors.FormatErrors(err)}
+	}
+	result = gql.ExecutePlan(plan, gql.ExecuteParams{AST: doc.Document, OperationName: name, Args: vars, Context: ctx})
 	if len(result.Errors) > 0 {
 		return result
 	}
