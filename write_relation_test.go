@@ -949,12 +949,12 @@ func TestInsertInputPath(t *testing.T) {
 		exec(t, db, "INSERT INTO writers VALUES(1,'original')")
 		ctx := context.WithValue(t.Context(), identity{}, "A")
 		validate := func(s *engine.Schema) error {
-			return s.ValidateInput("stories", "Reject invalid titles.", func(_ context.Context, in engine.WriteInput) error {
+			return s.OnWrite("stories", "Reject invalid titles.", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 				if title, _ := in.Value("title"); title == "invalid" {
 					return invalidStory{}
 				}
 				return nil
-			})
+			}})
 		}
 		api := setup(t, db, d, &engine.Config{Policy: policy, Extensions: []engine.Extension{validate}})
 		check := func(doc string, path string) {
@@ -1270,7 +1270,7 @@ func TestNestedRelatedCommit(t *testing.T) {
 				defer cancel()
 				var checked, notified int
 				api := relatedTree(t, db, d, n, func(s *engine.Schema) error {
-					return s.ValidateRows("nodes", "Notify after the entire tree commits.", func(ctx context.Context, _ engine.Runner, ids []any) error {
+					return s.OnWrite("nodes", "Notify after the entire tree commits.", engine.WriteHooks{ValidateRows: func(ctx context.Context, _ engine.Runner, ids []any) error {
 						checked++
 						if len(ids) != 2*n+1 {
 							t.Fatal(ids)
@@ -1282,7 +1282,7 @@ func TestNestedRelatedCommit(t *testing.T) {
 							cancel()
 						}
 						return nil
-					})
+					}})
 				})
 				verify := func(want string, checks, events int) {
 					t.Helper()
@@ -1365,12 +1365,12 @@ func benchmarkTree(b *testing.B, doc string, individual bool) {
 func TestRelatedChanges(t *testing.T) {
 	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
 		api := relatedTree(t, db, d, 3, func(s *engine.Schema) error {
-			return s.ValidateInput("nodes", "Reject invalid names.", func(_ context.Context, in engine.WriteInput) error {
+			return s.OnWrite("nodes", "Reject invalid names.", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 				if name, _ := in.Value("name"); name == "bad" {
 					return errors.New("invalid name")
 				}
 				return nil
-			})
+			}})
 		})
 		ctx := context.WithValue(t.Context(), identity{}, "A")
 		const doc = `mutation{nodes(id:1,update:{name:"root"},returnRows:false,related:{nodes:{
@@ -1446,7 +1446,7 @@ func TestValidateRows(t *testing.T) {
 		ctx := context.WithValue(t.Context(), identity{}, "A")
 		var checked [][]any
 		register := func(s *engine.Schema) error {
-			return s.ValidateRows("entries", "Titles must be distinct per folder.", func(ctx context.Context, r engine.Runner, ids []any) error {
+			return s.OnWrite("entries", "Titles must be distinct per folder.", engine.WriteHooks{ValidateRows: func(ctx context.Context, r engine.Runner, ids []any) error {
 				checked = append(checked, slices.Clone(ids))
 				rows, err := r.QueryContext(ctx, "SELECT 1 FROM entries WHERE tenant_id="+d.Bind(1)+" GROUP BY folder_id,title HAVING count(*)>1", ctx.Value(identity{}))
 				if err != nil {
@@ -1457,7 +1457,7 @@ func TestValidateRows(t *testing.T) {
 					return errors.New("duplicate title")
 				}
 				return rows.Err()
-			})
+			}})
 		}
 		cfg := engine.Config{Policy: policy, Extensions: []engine.Extension{register}}
 		api := setup(t, db, d, &cfg)
@@ -1503,15 +1503,15 @@ func TestGuardedIntermediateRows(t *testing.T) {
 		ctx := context.WithValue(t.Context(), identity{}, "A")
 		var written []any
 		api := relatedTree(t, db, d, 2, func(s *engine.Schema) error {
-			if err := s.ValidateInput("nodes", "Reject invalid names.", func(_ context.Context, in engine.WriteInput) error {
+			if err := s.OnWrite("nodes", "Reject invalid names.", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 				if v, ok := in.Value("name"); !ok || v == "bad" {
 					return errors.New("invalid name")
 				}
 				return nil
-			}); err != nil {
+			}}); err != nil {
 				return err
 			}
-			return s.ValidateRows("nodes", "Only written keys.", func(_ context.Context, _ engine.Runner, ids []any) error { written = slices.Clone(ids); return nil })
+			return s.OnWrite("nodes", "Only written keys.", engine.WriteHooks{ValidateRows: func(_ context.Context, _ engine.Runner, ids []any) error { written = slices.Clone(ids); return nil }})
 		})
 		const doc = `mutation{nodes(id:1,update:{name:"root"},returnRows:false,related:{nodes:{
     changes:[{id:3,patch:{},expected:{parentId:{eq:1}}},{id:2,patch:{name:"two"},expected:{name:{eq:"old"}}}]
@@ -1571,7 +1571,7 @@ func TestAfterInsert(t *testing.T) {
 		const desc = "Record newly inserted keys."
 		register := func(s *engine.Schema) error {
 			entries = s.Table("entries")
-			return s.AfterInsert("entries", desc, func(ctx context.Context, r engine.Runner, ids []any) error {
+			return s.OnWrite("entries", desc, engine.WriteHooks{AfterInsert: func(ctx context.Context, r engine.Runner, ids []any) error {
 				batches = append(batches, len(ids))
 				res, err := r.ExecContext(ctx, "INSERT INTO deliveries SELECT id FROM entries WHERE tenant_id="+d.Bind(1)+" AND id IN "+catalog.BindRows(d, 1, len(ids), 1), append([]any{ctx.Value(identity{})}, ids...)...)
 				if err != nil {
@@ -1584,7 +1584,7 @@ func TestAfterInsert(t *testing.T) {
 					return errors.New("private failure")
 				}
 				return nil
-			})
+			}})
 		}
 		cfg := engine.Config{Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if ctx.Value(identity{}) == "limited" {

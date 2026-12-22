@@ -33,6 +33,7 @@ type Runner interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
+
 type Join struct {
 	Column string `json:"column"`
 	Table  string `json:"table"`
@@ -189,12 +190,15 @@ type Authenticate func(context.Context, Runner) (context.Context, error)
 type MutationScope func(context.Context, Runner) (cleanup func() error, err error)
 
 type Config struct {
+	// Writes optionally binds guarded table writes and their transaction lifecycle.
+	Writes WritePlugin `json:"-" yaml:"-"`
 	// ReadOnly omits all business mutations. Independently authorized management operations remain available.
 	ReadOnly bool
 	// CursorKey is a dedicated 64-byte random secret shared only by replicas of
 	// the same deployment. Nil creates an ephemeral per-engine key.
-	CursorKey     []byte `json:"-" yaml:"-"`
-	Authenticate  Authenticate
+	CursorKey    []byte `json:"-" yaml:"-"`
+	Authenticate Authenticate
+	// MutationScope enters the authenticated write and cleans up before commit.
 	MutationScope MutationScope
 	// Queries exposes host reads under the same policy as named mutations.
 	Queries    map[string]Action
@@ -249,6 +253,7 @@ type Engine struct {
 	lifetime                 context.Context
 	retire                   context.CancelFunc
 	authenticate             Authenticate
+	writes                   WritePlugin
 	mutationScope            MutationScope
 	cursors                  *subtle.AESSIV
 	resources                []PublicResource
@@ -283,11 +288,9 @@ type rowField struct {
 }
 
 type model struct {
-	transitions    map[string]transition
-	insertDefaults func(context.Context) map[string]any
-	validateInput  func(context.Context, WriteInput) error
-	validateRows   func(context.Context, Runner, []any) error
-	afterInsert    func(context.Context, Runner, []any) error
+	transitions map[string]transition
+	write       WriteHooks
+	guard       *WriteGuard
 	Resource
 	analytics, implicitPartition bool
 	polygon                      catalog.PolygonPredicate
@@ -307,13 +310,14 @@ type model struct {
 	foreign                      []catalog.Relation
 }
 type execution struct {
-	runner                   Runner
-	pooled                   bool
-	mutation, owned, columns bool
-	position                 *streamPosition
-	batch                    *readBatch
-	committed                []func()
-	checks                   []rowCheck
+	runner            Runner
+	pooled            bool
+	mutation, columns bool
+	position          *streamPosition
+	batch             *readBatch
+	checks            []rowCheck
+	lifecycle         CommitHooks
+	notifications     callbacks
 }
 type executionKey struct{}
 
@@ -358,7 +362,7 @@ func New(ctx context.Context, db *sql.DB, dialect catalog.Dialect, c Config) (*E
 	}
 	parsed, _ := lru.New2Q[uint64, *preparedDocument](256)
 
-	e := &Engine{rules: make(MutationRules), maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed}
+	e := &Engine{rules: make(MutationRules), maxRegisteredDefinitions: c.MaxRegisteredDefinitions, readOnly: c.ReadOnly, authenticate: c.Authenticate, mutationScope: c.MutationScope, writes: c.Writes, streams: make(chan struct{}, 128), refresh: c.Refresh, db: db, dialect: dialect, policy: c.Policy, report: c.OnError, revision: c.Revision, parsed: parsed}
 	e.rejected, _ = lru.New[[sha256.Size]byte, fieldIssue](64)
 	key := slices.Clone(c.CursorKey)
 	if key == nil {
@@ -609,6 +613,13 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 	if err != nil {
 		return nil, nil, err
 	}
+	var guards map[string]WriteGuard
+	if c.Writes != nil {
+		guards, err = c.Writes.Guards()
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	models := make(map[string]*model, len(resources))
 	tables := make(map[string]*model, len(resources))
 	public := make(map[string]string, len(resources))
@@ -640,7 +651,7 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 				}
 				continue
 			}
-			if err := infer(&r, cols, hidden[r.Table]); err != nil {
+			if err := infer(&r, cols, hidden[r.Table], guards[r.Table].Managed); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -658,6 +669,11 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 		if err != nil {
 			return nil, nil, err
 		}
+		if guard, ok := guards[r.Table]; ok {
+			if err := m.bindGuard(guard); err != nil {
+				return nil, nil, err
+			}
+		}
 		if err := my.bindSources(ctx, m, hidden[r.Table]); err != nil {
 			return nil, nil, err
 		}
@@ -672,6 +688,11 @@ func (my *Engine) buildModels(ctx context.Context, metadata catalog.ColumnReader
 		tables[r.Table] = m
 		if m.discovered || len(m.Relations) > 0 {
 			linked = append(linked, r.Table)
+		}
+	}
+	for table := range guards {
+		if tables[table] == nil {
+			return nil, nil, fmt.Errorf("unknown guarded table %q", table)
 		}
 	}
 	for _, table := range c.CacheTables {
@@ -738,7 +759,7 @@ func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader
 	}
 	for _, m := range models {
 		for _, op := range m.Operations {
-			if !slices.Contains(standardOperations, op) {
+			if !slices.Contains(standardOperations, op) && !(m.guard != nil && m.guard.Hidden != "" && (op == "restore" || op == "purge")) {
 				return fmt.Errorf("unknown operation %s.%s", m.Name, op)
 			}
 		}
@@ -932,7 +953,7 @@ func (my *Schema) registerActions(c Config, models map[string]*model) error {
 				action.Args = t.queryActionArgs(&action)
 				if action.UpdateTargets && action.Args != nil && !my.ReadOnly() {
 					patch := t.write.Args["update"]
-					if len(action.targets) == 0 || patch == nil {
+					if len(action.targets) == 0 || patch == nil || t.model.guard != nil {
 						return fmt.Errorf("invalid update targets for %q", name)
 					}
 					action.Args["patch"] = inputArg(patch.Type, "仅按条件选择且指定 expectedCount 时可用。按普通更新权限修改同一批目标，再执行动作，失败一起回滚。")
@@ -1279,20 +1300,32 @@ func (my *Engine) run(ctx context.Context, scope execution, req *operationReques
 			return failure(my.failed(ctx, err).Error())
 		}
 		defer tx.Rollback()
-		scope.runner, scope.owned, scope.pooled = tx, true, false
+		scope.runner, scope.pooled = tx, false
+	}
+	if my.writes != nil {
+		var runner Runner
+		if scope.mutation {
+			runner = scope.runner
+		}
+		ctx, scope.lifecycle = my.writes.Begin(ctx, runner, tx != nil)
+	} else if tx != nil {
+		scope.lifecycle = &scope.notifications
 	}
 	scope.columns = op.Operation == ast.OperationTypeQuery && slices.ContainsFunc(op.Directives, func(d *ast.Directive) bool { return d.Name.Value == columnsDirective.Name })
 	result := my.execute(ctx, &scope, parsed.variableDefaults(variables), req.Operation, variables)
 	if tx != nil {
-		scope.owned = false
 		if len(result.Errors) > 0 {
 			result.Data = nil
 		} else if err := tx.Commit(); err != nil {
-			return failure(my.failed(ctx, err).Error())
-		} else {
-			for _, notify := range scope.committed {
-				my.notifyCommitted(ctx, notify)
+			result = failure(my.failed(ctx, err).Error())
+		}
+		if owner := scope.lifecycle; owner != nil {
+			scope.lifecycle = nil
+			var report func(error)
+			if my.report != nil {
+				report = func(err error) { my.report(ctx, err) }
 			}
+			owner.Finish(len(result.Errors) == 0, report)
 		}
 	}
 	return result

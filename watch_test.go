@@ -26,7 +26,7 @@ func TestWatchDependencies(t *testing.T) {
 		const doc = `subscription Watch($source:String!){result:watchEvents(where:{watchId:{eq:$source}}){id}}`
 		var api *engine.Engine
 		cfg := engine.Config{Policy: policy, Refresh: 20 * time.Millisecond, DefaultLimit: 2, Extensions: []engine.Extension{func(s *engine.Schema) error {
-			return s.ValidateRows("watch_rules", "Check event dependencies.", func(ctx context.Context, r engine.Runner, _ []any) error {
+			return s.OnWrite("watch_rules", "Check event dependencies.", engine.WriteHooks{ValidateRows: func(ctx context.Context, r engine.Runner, _ []any) error {
 				rows, err := r.QueryContext(ctx, "SELECT id,source_id FROM watch_rules WHERE tenant_id="+d.Bind(1)+" AND state='on' ORDER BY id", ctx.Value(identity{}))
 				if err != nil {
 					return err
@@ -46,7 +46,7 @@ func TestWatchDependencies(t *testing.T) {
 				}
 				_, err = watch.Validate(ctx, api, "watchEvents", "watchId", active)
 				return err
-			})
+			}})
 		}}}
 		api = setup(t, db, d, &cfg)
 		type row = map[string]any

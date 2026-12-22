@@ -89,26 +89,59 @@ func (my WriteInput) Value(column string) (any, bool) {
 	return v, ok
 }
 
-// InsertDefaults supplies optional scalar values or relation IDs by physical column once per
-// insert batch. A supplied value (including null) wins. Filled fields pass
-// through the same create policy and validation as client input. The resolver
-// must be concurrency-safe and return a read-only map. A nil value rejects omission of that field.
-func (my *Schema) InsertDefaults(table, description string, resolve func(context.Context) map[string]any) error {
-	t := my.Table(table)
-	if t == nil || !t.Supports("create") || description == "" || resolve == nil || t.schema.model.insertDefaults != nil {
-		return fmt.Errorf("invalid or repeated insert defaults on %s", table)
+// WriteHooks configures standard writes. Defaults are applied before policy,
+// input and final-state errors are public, AfterInsert errors are private.
+type WriteHooks struct {
+	InsertDefaults func(context.Context) map[string]any
+	ValidateInput  func(context.Context, WriteInput) error
+	AfterInsert    func(context.Context, Runner, []any) error
+	ValidateRows   func(context.Context, Runner, []any) error
+}
+
+// merge registers each stage at most once. Failure leaves the receiver intact.
+func (my *WriteHooks) merge(h WriteHooks) error {
+	if (h.InsertDefaults == nil && h.ValidateInput == nil && h.AfterInsert == nil && h.ValidateRows == nil) ||
+		h.InsertDefaults != nil && my.InsertDefaults != nil || h.ValidateInput != nil && my.ValidateInput != nil ||
+		h.AfterInsert != nil && my.AfterInsert != nil || h.ValidateRows != nil && my.ValidateRows != nil {
+		return errors.New("empty or repeated write hook")
 	}
-	t.schema.model.insertDefaults = resolve
-	t.schema.write.Args["insert"].Description += " " + description
+	if h.InsertDefaults != nil {
+		my.InsertDefaults = h.InsertDefaults
+	}
+	if h.ValidateInput != nil {
+		my.ValidateInput = h.ValidateInput
+	}
+	if h.AfterInsert != nil {
+		my.AfterInsert = h.AfterInsert
+	}
+	if h.ValidateRows != nil {
+		my.ValidateRows = h.ValidateRows
+	}
+	return nil
+}
+
+// OnWrite registers each stage once and publishes its description in the schema.
+func (my *Schema) OnWrite(table, description string, h WriteHooks) error {
+	t := my.Table(table)
+	insert := h.InsertDefaults != nil || h.AfterInsert != nil
+	if t == nil || description == "" || !t.Supports("create") && (insert || !t.Supports("update")) || t.schema.model.write.merge(h) != nil {
+		return fmt.Errorf("invalid or repeated write hooks on %s", table)
+	}
+	if h.InsertDefaults != nil {
+		t.schema.write.Args["insert"].Description += " " + description
+	}
+	if h.ValidateInput != nil || h.AfterInsert != nil || h.ValidateRows != nil {
+		t.schema.write.Description += " " + description
+	}
 	return nil
 }
 
 func (my *tableSchema) defaults(ctx context.Context) (map[string]any, error) {
 	m := my.model
-	if m.insertDefaults == nil {
+	if m.write.InsertDefaults == nil {
 		return nil, nil
 	}
-	defaults := maps.Clone(m.insertDefaults(ctx))
+	defaults := maps.Clone(m.write.InsertDefaults(ctx))
 	for col, value := range defaults {
 		name := my.name(col)
 		if link := my.bindings[col]; link != "" {
@@ -137,49 +170,6 @@ func (my *tableSchema) defaults(ctx context.Context) (map[string]any, error) {
 		}
 	}
 	return defaults, nil
-}
-
-// ValidateInput attaches one pure, concurrency-safe check to standard writes.
-// The context carries the authenticated identity of this operation.
-// Both the description and errors are public. The check sees supplied values,
-// not database defaults or the previous row. Keep persistent constraints in SQL.
-func (my *Schema) ValidateInput(table, description string, check func(context.Context, WriteInput) error) error {
-	t := my.Table(table)
-	if t == nil || !t.Supports("create") && !t.Supports("update") || description == "" || check == nil || t.schema.model.validateInput != nil {
-		return fmt.Errorf("invalid or repeated input validation on %s", table)
-	}
-	t.schema.model.validateInput = check
-	t.schema.write.Description += " " + description
-	return nil
-}
-
-// AfterInsert runs once per successful standard insert batch, after nested
-// inserts and before commit. The keys have no guaranteed order. Use only the
-// supplied runner for side effects and apply the appropriate tenant and row
-// scopes. Later failures or enclosing savepoints can roll these writes back.
-// Do not retain or modify keys. Errors are reported privately.
-func (my *Schema) AfterInsert(table, description string, run func(context.Context, Runner, []any) error) error {
-	t := my.Table(table)
-	if t == nil || !t.Supports("create") || description == "" || run == nil || t.schema.model.afterInsert != nil {
-		return fmt.Errorf("invalid or repeated insert handler on %s", table)
-	}
-	t.schema.model.afterInsert = run
-	t.schema.write.Description += " " + description
-	return nil
-}
-
-// ValidateRows checks the final state of standard inserts and updates once
-// per table after all mutation roots succeed. Keys may repeat or have been
-// deleted later. Use the supplied runner, enforce scope, and return only
-// public errors. ExecuteOn callers must roll back on any error.
-func (my *Schema) ValidateRows(table, description string, check func(context.Context, Runner, []any) error) error {
-	t := my.Table(table)
-	if t == nil || !t.Supports("create") && !t.Supports("update") || description == "" || check == nil || t.schema.model.validateRows != nil {
-		return fmt.Errorf("invalid or repeated row validation on %s", table)
-	}
-	t.schema.model.validateRows = check
-	t.schema.write.Description += " " + description
-	return nil
 }
 
 type rowCheck struct {
@@ -308,7 +298,7 @@ func (my *Schema) CompareAndSwap(table, name, column, from, to string, after fun
 		return fmt.Errorf("invalid conditional mutation %q", name)
 	}
 	m, d := t.model, my.engine.dialect
-	if m.View != nil || !m.hasSingleID() || column == m.key || m.exposed[column].scalar != gql.String || unionKeyType(m.columns[column].Type) != "text" || m.columns[column].Generated || m.derivedSource(column) != "" || m.exposed[column].writable || m.Arrays[column].Type != nil {
+	if m.guard != nil || m.View != nil || !m.hasSingleID() || column == m.key || m.exposed[column].scalar != gql.String || catalog.KeyType(m.columns[column].Type) != "text" || m.columns[column].Generated || m.derivedSource(column) != "" || m.exposed[column].writable || m.Arrays[column].Type != nil {
 		return fmt.Errorf("invalid guarded column %s.%s", table, column)
 	}
 	ensureMap(&m.transitions)[name] = transition{column, from}
@@ -406,7 +396,7 @@ func (my *Table) Column(name string) (typ string, external bool) {
 	case "tinytext", "mediumtext", "longtext":
 		typ = "text"
 	default:
-		typ = unionKeyType(kind)
+		typ = catalog.KeyType(kind)
 	}
 	return typ, m.TextInputs[name].Load != nil
 }

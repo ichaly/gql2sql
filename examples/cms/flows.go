@@ -107,7 +107,7 @@ func registerFlows(cfg *engine.Config, collections map[string]cmsmeta.Collection
 		if s.ReadOnly() {
 			return nil
 		}
-		if err := s.ValidateInput("app_flows", "手动流程目标集合不可重复。确认表单的字段名必须唯一，不得覆盖 collection、keys。", func(_ context.Context, in engine.WriteInput) error {
+		if err := s.OnWrite("app_flows", "手动流程目标集合不可重复。确认表单的字段名必须唯一，不得覆盖 collection、keys。", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 			if location, _ := in.Value("location"); location != nil {
 				if key, ok := location.(string); !ok || !slices.Contains(locations, key) {
 					return errors.New("invalid flow location")
@@ -133,10 +133,10 @@ func registerFlows(cfg *engine.Config, collections map[string]cmsmeta.Collection
 				return err
 			}
 			return nil
-		}); err != nil {
+		}}); err != nil {
 			return err
 		}
-		if err := s.ValidateInput("app_operations", "输出键在流程内唯一，使用字母或下划线开头的标识符，最多 64 个字符。", func(_ context.Context, in engine.WriteInput) error {
+		if err := s.OnWrite("app_operations", "输出键在流程内唯一，使用字母或下划线开头的标识符，最多 64 个字符。", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 			if value, _ := in.Value("output_key"); value != nil {
 				key, ok := value.(string)
 				if !ok || key == "__proto__" || !outputKeyPattern.MatchString(key) {
@@ -144,10 +144,10 @@ func registerFlows(cfg *engine.Config, collections map[string]cmsmeta.Collection
 				}
 			}
 			return nil
-		}); err != nil {
+		}}); err != nil {
 			return err
 		}
-		return s.ValidateRows("app_operations", "操作类型必须由当前租户的扩展提供。", func(ctx context.Context, r engine.Runner, ids []any) error {
+		return s.OnWrite("app_operations", "操作类型必须由当前租户的扩展提供。", engine.WriteHooks{ValidateRows: func(ctx context.Context, r engine.Runner, ids []any) error {
 			tenant := ctx.Value(identity{}).(session).tenant
 			for part := range slices.Chunk(ids, 200) {
 				query := "SELECT 1 FROM app_operations o LEFT JOIN app_extensions e ON e.tenant_id=o.tenant_id AND e.operation_key=o.kind AND e.kind='operation' WHERE o.tenant_id=" + d.Bind(1) + " AND o.id IN (" + catalog.BindRows(d, len(part), 1, 1) + ") AND e.id IS NULL LIMIT 1"
@@ -161,7 +161,7 @@ func registerFlows(cfg *engine.Config, collections map[string]cmsmeta.Collection
 				}
 			}
 			return nil
-		})
+		}})
 	})
 	events := make([]string, len(steps))
 	for i, s := range steps {

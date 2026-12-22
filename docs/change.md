@@ -2,6 +2,8 @@
 
 可选模块 `gitee.com/ichaly/gql2sql/extensions/trigger` 只维护和读取数据版本。所有跟踪的表共用一张内部表 `__gql2sql_revisions`。仅使用[按时间缓存](cache.md#没有触发器时)时无需安装本模块。
 
+有原生 SQL 或外部系统写入时，按下文安装数据库触发器。所有写入都经过 [dbhooks](dbhooks.md) 时，也可以[由应用推进版本](#由应用推进版本)，无需创建触发器。
+
 ## 安装和使用
 
 先建业务表。将允许跟踪的物理表和实际租户列传给迁移任务，普通表省略 `Tenant`。以下示例中商品按商户隔离，品牌为全局字典。
@@ -30,6 +32,32 @@ cfg.Revision = read
 ```
 
 `Open` 只读核验实际触发器和全局就绪行。运行账号需要读取相关元数据和版本表的权限。校验失败时先修复再启用。只需要版本通知时可直接调用 `read(ctx, db, gql2sql.Dependency{Table: "products", Tenant: merchantID})`，无需设置 `cfg.Revision`。返回的字符串只用于判断是否变化。
+
+## 由应用推进版本
+
+多个进程都通过写入钩子修改相同的表时，可用 `trigger.Manual` 创建共享版本源。它复用 `__gql2sql_revisions`，每张表使用一个带 `hook:` 前缀的全局版本。租户仍按原有权限隔离，任一租户写入会让该表所有租户的缓存失效。
+
+```go
+clock, err := trigger.Manual(ctx, db, dialect, gql2sql.Resource{Table: "notes"})
+if err != nil {
+    return err
+}
+```
+
+在发布迁移任务中执行 `clock.Migrate(ctx)`，检查返回错误。这个调用只建立版本表和缺失的版本记录，不创建触发器。运行时按同样的表清单创建版本源，连接到表规则和引擎。
+
+```go
+notes, err := dbhooks.New("notes", dbhooks.Invalidate(clock))
+if err != nil {
+    return err
+}
+cfg.Writes = gqlhooks.New(notes)
+cfg.Revision = clock.Revision
+```
+
+每个写进程都要使用同一套表规则。每张表第一次写入成功后，在同一事务中推进一次版本。回滚时两个修改一起撤销。缺少版本记录时，查询直读，受管写入失败。多表版本一次读取，参见[跨进程验证](../tests/graphjin/hook_clock_test.go)。
+
+直接 SQL、未接入的实例或数据库级联写入无法被应用钩子自动发现。这类表使用数据库触发器。不要在同一张表混用两种版本源。切换来源时先协调所有写入方和读端，并更换缓存命名空间。
 
 ## 补齐多表依赖
 

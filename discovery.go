@@ -146,7 +146,7 @@ func numeric(c catalog.Column) bool {
 	t := scalar(c.Type)
 	return c.Type == "money" || t == gql.Int || t == gql.Float || c.Type == "int8" || c.Type == "bigint" || strings.HasPrefix(c.Type, "decimal") || strings.HasPrefix(c.Type, "numeric")
 }
-func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
+func infer(r *Resource, cols []catalog.Column, hidden map[string]bool, managed []string) error {
 	// Preserve explicit empty allowlists. Populate only unspecified capabilities.
 	reserve := func(names *[]string) bool {
 		if *names != nil {
@@ -184,7 +184,7 @@ func infer(r *Resource, cols []catalog.Column, hidden map[string]bool) error {
 		if groups && typ != jsonColumn && r.Arrays[c.Name].Table == "" && r.TextInputs[c.Name].Key == nil {
 			r.Groups = append(r.Groups, c.Name)
 		}
-		if _, embedded := r.JSONRows[c.Name]; writes && !embedded && r.derivedSource(c.Name) == "" && !c.Primary && !c.Generated && !slices.Contains(r.Presets, c.Name) {
+		if _, embedded := r.JSONRows[c.Name]; writes && !slices.Contains(managed, c.Name) && !embedded && r.derivedSource(c.Name) == "" && !c.Primary && !c.Generated && !slices.Contains(r.Presets, c.Name) {
 			r.Writable = append(r.Writable, c.Name)
 		}
 		if sums && !c.Primary && numeric(c) {

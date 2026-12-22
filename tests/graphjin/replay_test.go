@@ -903,7 +903,7 @@ func checkWriteValidation(t *testing.T, db *sql.DB, dialect catalog.Dialect, cas
 	const rule = "ID must exceed 1006. Email must be a single address of 1–100 characters. User 1007 needs a nonblank full name."
 	cfg := engine.Config{Discovery: &engine.Discovery{}, Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Extensions: []engine.Extension{
 		func(s *engine.Schema) error {
-			return s.ValidateInput("users", rule, func(_ context.Context, in engine.WriteInput) error {
+			return s.OnWrite("users", rule, engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 				id, _ := in.Value("id")
 				raw, _ := id.(string)
 				if n, err := strconv.ParseInt(raw, 10, 64); err != nil || n <= 1006 {
@@ -924,7 +924,7 @@ func checkWriteValidation(t *testing.T, db *sql.DB, dialect catalog.Dialect, cas
 					}
 				}
 				return nil
-			})
+			}})
 		},
 	}}
 	ctx := t.Context()

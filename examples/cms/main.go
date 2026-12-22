@@ -80,7 +80,7 @@ func validateLanguages(s *engine.Schema) error {
 	if s.ReadOnly() {
 		return nil
 	}
-	if err := s.ValidateInput("app_translation_settings", "请选择内容语言的公开字段。", func(_ context.Context, in engine.WriteInput) error {
+	if err := s.OnWrite("app_translation_settings", "请选择内容语言的公开字段。", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 		for _, key := range []string{"language_field", "language_direction_field"} {
 			if value, ok := in.Value(key); ok && value != nil {
 				field, _ := value.(string)
@@ -90,10 +90,10 @@ func validateLanguages(s *engine.Schema) error {
 			}
 		}
 		return nil
-	}); err != nil {
+	}}); err != nil {
 		return err
 	}
-	return s.ValidateInput("app_languages", "语言标识使用规范的 BCP 47 形式，例如 pt-BR。", func(_ context.Context, in engine.WriteInput) error {
+	return s.OnWrite("app_languages", "语言标识使用规范的 BCP 47 形式，例如 pt-BR。", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 		if value, ok := in.Value("code"); ok {
 			code, _ := value.(string)
 			tag, err := language.Parse(code)
@@ -102,7 +102,7 @@ func validateLanguages(s *engine.Schema) error {
 			}
 		}
 		return nil
-	})
+	}})
 }
 
 func main() {

@@ -9,7 +9,7 @@ import (
 )
 
 func (my *model) checksPatch(patch map[string]any) bool {
-	return my.validateRows != nil || slices.ContainsFunc(my.Acyclic, func(col string) bool {
+	return my.write.ValidateRows != nil || slices.ContainsFunc(my.Acyclic, func(col string) bool {
 		_, ok := patch[col]
 		return ok
 	})
@@ -23,7 +23,7 @@ func (my *model) trackWrites[V any](ctx context.Context, ids []any, patch map[st
 			my.trackRows(ctx, col, ids)
 		}
 	}
-	if my.validateRows != nil {
+	if my.write.ValidateRows != nil {
 		my.trackRows(ctx, "", ids)
 	}
 }
@@ -31,7 +31,7 @@ func (my *model) trackWrites[V any](ctx context.Context, ids []any, patch map[st
 func (my rowCheck) validate(ctx context.Context, e *Engine, r Runner) error {
 	m := my.model
 	if my.column == "" {
-		return m.validateRows(ctx, r, my.ids)
+		return m.write.ValidateRows(ctx, r, my.ids)
 	}
 	tree := Tree{Table: m.Table, Key: m.key, Parent: my.column, Tenant: m.Tenant}
 	for batch := range slices.Chunk(my.ids, actionBatch) {

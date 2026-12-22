@@ -99,7 +99,7 @@ func commentMentions(d catalog.Dialect, notices mailWake) engine.Extension {
 			return nil
 		}
 		comments, articles := s.Table("app_comments"), s.Table("app_articles")
-		return s.AfterInsert("app_comments", "新评论中用 @账号ID 提及能查看文章和评论的用户，同一条评论只通知每人一次。", func(ctx context.Context, r engine.Runner, ids []any) error {
+		return s.OnWrite("app_comments", "新评论中用 @账号ID 提及能查看文章和评论的用户，同一条评论只通知每人一次。", engine.WriteHooks{AfterInsert: func(ctx context.Context, r engine.Runner, ids []any) error {
 			sender, _ := ctx.Value(identity{}).(session)
 			if sender.id == "" {
 				return unavailable
@@ -177,7 +177,7 @@ func commentMentions(d catalog.Dialect, notices mailWake) engine.Extension {
 				}
 			}
 			return nil
-		})
+		}})
 	}
 }
 

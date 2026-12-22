@@ -1,5 +1,7 @@
 # 关联写入
 
+[写入生命周期](dbhooks.md)补充约定。子行与父行共享事务，回退保存点时一同丢弃后登记的通知和失效标记。受管表可嵌套新增，禁止通过关联改绑、关联更新或集合编辑绕过受管目标的主键和版本检查。
+
 [计划与统一数据](README.md) · [自省类型定义](schema.md) · [三库基线](../graphjin-cases.md)
 
 批量新增由引擎传递父键，目标可见性检查与显式连接相同。即使指定 `returnRows: false`，不可见的父行仍使整笔写入回滚。`TestChildInsert` 用独立 SQL 核对结果。[本轮复核](core-review.md#engine-paths)

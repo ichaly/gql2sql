@@ -16,14 +16,14 @@ import (
 // Resolve the next edge after every mutation has registered its inputs.
 func (my *tableSchema) relatedUpdates() {
 	root := my.write.Args
-	if root["changes"] == nil || !my.model.allows("list") {
+	if my.model.guard != nil || root["changes"] == nil || !my.model.allows("list") {
 		return
 	}
 	var fields gql.InputObjectConfigFieldMap
 	for name, rel := range my.relations {
 		t := rel.target
 		target := t.write.Args
-		if t.embedded != nil || rel.array != noArray || rel.pivot != nil || len(rel.keys) == 0 || rel.walk != nil || target["changes"] == nil || !t.model.allows("list") {
+		if t.model.guard != nil || t.embedded != nil || rel.array != noArray || rel.pivot != nil || len(rel.keys) == 0 || rel.walk != nil || target["changes"] == nil || !t.model.allows("list") {
 			continue
 		}
 		args := gql.InputObjectConfigFieldMap{"update": {Type: target["update"].Type, Description: "修改已关联记录的指定列。不能变更当前连接键。"}}

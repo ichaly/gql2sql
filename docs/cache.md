@@ -22,6 +22,8 @@ query Product($id: ID!) {
 
 ## 没有触发器时
 
+所有写入都在同一进程并经过同一组[写入钩子](dbhooks.md#缓存失效)时，在表上登记 `dbhooks.Invalidate()`，设置 `cfg.Writes = hooks` 和 `cfg.Revision = hooks.Revision`。多个进程共用数据库且全部接入钩子时使用[应用推进的共享版本](change.md#由应用推进版本)。只要查询涉及一张没有版本的表，就绕过结果缓存。
+
 允许短暂旧数据的普通字典可以显式设置有效期。例如以下配置让国家列表最多沿用 5 秒内的查询结果。
 
 ```go

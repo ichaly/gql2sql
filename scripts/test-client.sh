@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/../tests"
 pnpm install --frozen-lockfile
 node --test client/contract.mjs
+go -C ../extensions/dbhooks test -tags graphql_client -race -count=1 -run "^TestHooksClient$" .
 go -C ../examples/modules test -tags graphql_client -race -count=1 -run '^TestModulesClient$' .
 (cd .. && go test -tags graphql_client -race -count=1 -run "^(TestWatch(History|ActionReview|FlowReview|Snooze)|TestSpecification|TestAggregateExpression|TestScalarExpression|TestNestedJSONMember|TestWindowFields|TestWindowArguments|TestPatternComparison|TestRelationMatch|TestResourceFieldTypes|TestResourceWithoutSortableColumns|TestGuideClient|TestWriteGuideClient|TestProductGuideClient|TestProjectionGuideClient|TestGraphQLClient|TestFileClient|TestCMSClient|TestServicesClient|TestPolygon|TestSQLitePoint|TestMultiColumnSearch)$" .)
 if [ -n "${GQL2SQL_TEST_POSTGRES:-}" ]; then

@@ -60,7 +60,7 @@ func (my JSONRows) compile(schema *Schema, parent *model, column string) (*table
 	if err != nil {
 		return nil, err
 	}
-	child.embedded = &embeddedSource{column: column, projection: strings.Join(projection, ","), text: unionKeyType(parent.columns[column].Type) == "text"}
+	child.embedded = &embeddedSource{column: column, projection: strings.Join(projection, ","), text: catalog.KeyType(parent.columns[column].Type) == "text"}
 	if parent.exposed[column].writable {
 		paths := make([]string, 0, len(m.Fields))
 		fields := gql.InputObjectConfigFieldMap{}

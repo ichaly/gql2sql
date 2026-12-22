@@ -40,15 +40,15 @@ func TestAgentRepair(t *testing.T) {
 			},
 			Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
 			Extensions: []engine.Extension{func(s *engine.Schema) error {
-				if err := s.ValidateInput("repair_payments", "只接受已登记的付款编号", func(_ context.Context, in engine.WriteInput) error {
+				if err := s.OnWrite("repair_payments", "只接受已登记的付款编号", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 					if ref, _ := in.Value("reference"); ref != "DEEPORG-PAY-001" {
 						return errors.New("unknown payment reference")
 					}
 					return nil
-				}); err != nil {
+				}}); err != nil {
 					return err
 				}
-				return s.AfterInsert("repair_payments", "登记新增付款", func(context.Context, engine.Runner, []any) error { calls++; return nil })
+				return s.OnWrite("repair_payments", "登记新增付款", engine.WriteHooks{AfterInsert: func(context.Context, engine.Runner, []any) error { calls++; return nil }})
 			}},
 		})
 		if err != nil {

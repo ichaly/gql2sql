@@ -177,10 +177,10 @@ func TestManualOrderTextKeys(t *testing.T) {
 		exec(t, db, "INSERT INTO cards VALUES('001','A',1),('1','A',2),('图文专栏','A',3),('weekly-news-2026','A',4),('hidden','B',5)")
 		var written []any
 		cfg := engine.Config{Resources: []engine.Resource{{Name: "Card", Table: "cards", Tenant: "tenant", Fields: []string{"id", "manual_rank"}, Writable: []string{"manual_rank"}, SortField: "manual_rank"}}, Policy: policy, Extensions: []engine.Extension{func(s *engine.Schema) error {
-			return s.ValidateRows("cards", "核对实际调整的记录。", func(_ context.Context, _ engine.Runner, ids []any) error {
+			return s.OnWrite("cards", "核对实际调整的记录。", engine.WriteHooks{ValidateRows: func(_ context.Context, _ engine.Runner, ids []any) error {
 				written = slices.Clone(ids)
 				return nil
-			})
+			}})
 		}}}
 		api := setup(t, db, d, &cfg)
 		ctx := context.WithValue(t.Context(), identity{}, "A")

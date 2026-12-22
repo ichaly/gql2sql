@@ -11,7 +11,13 @@ import (
 	gql "github.com/gql-go/graphql"
 )
 
+func validVersion(value any) bool {
+	v, _ := value.(int)
+	return v > 0 && v < 1<<31-1
+}
+
 type changeSet struct {
+	versions []int
 	ids      []any
 	patches  []map[string]any
 	columns  map[string][]int
@@ -25,6 +31,9 @@ func (my *tableSchema) parseChanges(items []any, restore, intermediate bool) (*c
 		return nil, errors.New("changes requires 1 to 200 rows")
 	}
 	batch := &changeSet{internal: restore}
+	if h := my.model.guard; h != nil && h.Version != "" {
+		batch.versions = make([]int, len(items))
+	}
 	patches := make([]map[string]any, len(items))
 	ids := make([]any, len(items))
 	keys := make(map[string]bool, len(items))
@@ -32,6 +41,12 @@ func (my *tableSchema) parseChanges(items []any, restore, intermediate bool) (*c
 	guarded := false
 	for i, item := range items {
 		row := item.(map[string]any)
+		if batch.versions != nil {
+			if !validVersion(row["expectedVersion"]) {
+				return nil, batch.at(i, "expectedVersion", errors.New("invalid version"))
+			}
+			batch.versions[i] = row["expectedVersion"].(int)
+		}
 		guarded = guarded || row["expected"] != nil
 		ids[i] = row["id"]
 		key := loaderKey(ids[i])
@@ -118,6 +133,10 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 		}
 		filters = sortedKeys(used)
 	}
+	if batch.versions != nil {
+		filters = append(filters, m.guard.Version)
+		batch.checkVersions(&c.statement, m)
+	}
 	g, err := e.authorize(p.Context, m, m.changeAccess("update", filters, nil, batch))
 	if err != nil {
 		return nil, err
@@ -151,6 +170,18 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 		return nil, err
 	}
 	return my.returnRows(e, p, r, batch.ids, g)
+}
+
+// Keep each version paired with its key on both lock and update.
+func (my *changeSet) checkVersions(s *statement, m *model) {
+	q := s.dialect.Quote
+	var b strings.Builder
+	b.WriteString("CASE " + q(m.key))
+	for i, v := range my.versions {
+		b.WriteString(" WHEN " + s.bind(my.ids[i]) + " THEN " + q(m.guard.Version) + "=" + s.bind(v))
+	}
+	b.WriteString(" ELSE FALSE END")
+	s.conditions = append(s.conditions, b.String())
 }
 
 // Compact only after every target has been authorized and locked. Keep the
@@ -192,24 +223,35 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 	if err := my.bindRows(e, ctx, r, patches, 0, rowLocator{tenant: g.Tenant, at: patchError}); err != nil {
 		return err
 	}
+	effect, err := m.guard.prepare(ctx, r, "update", ids, batch.versions)
+	if err != nil {
+		return e.failed(ctx, err)
+	}
 	for i, row := range patches {
 		if err := m.prepareWrite(ctx, row, g.Match, false); err != nil {
 			return patchError(i, err)
+		}
+		if len(batch.versions) > 1 {
+			row[m.guard.Version] = effect.Versions[i]
 		}
 		for f := range row {
 			columns[f] = append(columns[f], i)
 		}
 	}
-	if inputs == nil || len(m.Derived) > 0 {
+	if inputs == nil || len(batch.versions) > 1 || len(m.Derived) > 0 {
 		inputs = sortedKeys(columns)
 	}
 	// One key per target, then a key/value pair per assigned column.
-	bindings := len(ids) + len(g.Match)
+	bindings := len(ids) + len(g.Match) + len(effect.Values) + 2*len(batch.versions)
 	for _, indices := range columns {
 		bindings += 2 * len(indices)
 	}
 	s := statement{dialect: e.dialect, args: make([]any, 0, bindings)}
-	sets := make([]string, 0, len(inputs))
+	sets := make([]string, 0, len(inputs)+len(effect.Values))
+	// Common fills have one binding for the entire batch.
+	for _, col := range sortedKeys(effect.Values) {
+		sets = append(sets, e.dialect.Quote(col)+"="+s.assignment(m, col, effect.Values[col]))
+	}
 	for _, f := range inputs {
 		indices := columns[f]
 		sets = append(sets, catalog.CaseAssignment(e.dialect, m.key, f, len(indices), func(j int) (string, string) {
@@ -219,7 +261,23 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 	}
 	s.matchIDs(m.key, ids)
 	s.restrict(g.Match)
-	if _, err := r.ExecContext(ctx, "UPDATE "+catalog.TableSQL(e.dialect, m.Table)+" SET "+strings.Join(sets, ",")+s.where(), s.args...); err != nil {
+	if batch.versions != nil {
+		batch.checkVersions(&s, m)
+	}
+	result, err := r.ExecContext(ctx, "UPDATE "+catalog.TableSQL(e.dialect, m.Table)+" SET "+strings.Join(sets, ",")+s.where(), s.args...)
+	if err != nil {
+		return e.failed(ctx, err)
+	}
+	if batch.versions != nil {
+		n, err := result.RowsAffected()
+		if err != nil {
+			return e.failed(ctx, err)
+		}
+		if n != int64(len(ids)) {
+			return errors.New("change target unavailable")
+		}
+	}
+	if err := effect.apply(ctx, r, ids); err != nil {
 		return e.failed(ctx, err)
 	}
 	m.trackWrites(ctx, ids, columns)

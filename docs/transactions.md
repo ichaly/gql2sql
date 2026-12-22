@@ -1,6 +1,8 @@
 # GORM 与事务
 
-普通查询和写入用 `Execute`。需要让 GORM 的更新与 GraphQL 写入一起提交或回滚时，在 GORM 的事务回调中将当前连接传给 `ExecuteOn`。遇到 GraphQL 错误就返回错误，由 GORM 回滚。
+需要两端共用自动填充、软删除、乐观锁、审计和缓存失效时，先配置[写入钩子](dbhooks.md)，混写用 `gormhooks.Transaction`。
+
+普通查询和写入用 `Execute`。以下普通外部事务适用于未启用写入钩子的表。需要让 GORM 的更新与 GraphQL 写入一起提交或回滚时，在 GORM 的事务回调中将当前连接传给 `ExecuteOn`。遇到 GraphQL 错误就返回错误，由 GORM 回滚。
 
 ```go
 err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -24,7 +26,7 @@ err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 2. 读取 GraphQL 结果中的 errors。有错误时从回调返回 error，GORM 会回滚之前的写入；成功返回 nil 时由 GORM 提交。
 3. 需要多条查询共享快照时，由调用方选择事务隔离级别。事务内查询绕过结果缓存。
 
-独立调用 `Execute` 时，引擎自管事务，同一个 mutation 的多个根字段一起提交或回滚。跨服务 mutation 由各服务分别提交。引擎通过数据库驱动执行 SQL，GORM 钩子和软删除语义需在策略或业务动作中明确实现。
+独立调用 `Execute` 时，引擎自管事务，同一个 mutation 的多个根字段一起提交或回滚。跨服务 mutation 由各服务分别提交。引擎直接执行 SQL，不会自动调用 GORM 的模型方法。
 
 [完整示例与回滚断言](../gorm_test.go)
 
@@ -180,9 +182,9 @@ return true, nil
 
 `wake` 是宿主创建的容量为 1 的通道。通知可合并，消费者应读取所有已提交的待办任务，启动时也要检查积压。进程可能在数据库提交后、通知发出前退出，持久化和重试由宿主负责。
 
-只有引擎持有提交权的业务突变可以登记通知。查询、没有执行上下文的调用以及 `ExecuteOn` 传入已有事务时，登记返回错误。外部事务的提交和后续通知由调用方负责。禁止在动作返回后或其他协程中登记。
+引擎自管的业务突变可以直接登记通知。启用写入适配器后，[gormhooks.Transaction](dbhooks.md#gorm-混合事务) 管理的混写也可以登记通知。查询、普通外部事务以及没有事务上下文的调用会返回错误。禁止在动作返回后或其他协程中登记。
 
-全部根字段与清理成功且数据库提交成功后，通知按登记顺序同步执行。请保持回调简短，不复用已完成的事务。单个回调发生 panic 时，引擎向 `OnError` 报告固定错误并继续执行后续通知。此时写入已提交，GraphQL 仍返回成功。参见[独立三库测试](../mutation_scope_test.go)及 [CMS 示例邮件队列](../examples/cms/recovery.go)。
+全部根字段与清理成功且数据库提交成功后，通知按登记顺序同步执行。请保持回调简短，不复用已完成的事务。单个回调发生 panic 时，写入已提交，后续通知继续执行。引擎自管事务会通过已配置的 `OnError` 报告固定错误。由 GORM 管理的事务不会调用引擎的 `OnError`，需要记录失败时请在通知内处理。参见[独立三库测试](../mutation_scope_test.go)及 [CMS 示例邮件队列](../examples/cms/recovery.go)。
 
 [返回模块目录](../README.md)
 
@@ -227,21 +229,22 @@ mutation Move($items: [ParentChange!]!, $parent: ID) {
 
 ## 新增默认值
 
-`Schema.InsertDefaults` 为可选标量和单列关联输入提供按请求计算的默认值。表名和返回映射的键使用数据库物理名。下面的宿主为未填写库存的新商品设置初始库存。
+`WriteHooks.InsertDefaults` 为可选标量和单列关联输入提供按请求计算的默认值。表名和返回映射的键使用数据库物理名。下面的宿主为未填写库存的新商品设置初始库存。
 
 ```go
 func stockDefaults(s *gql2sql.Schema) error {
     if s.ReadOnly() {
         return nil
     }
-    return s.InsertDefaults("products", "未填写库存时使用账号策略值。",
-        func(ctx context.Context) map[string]any {
+    return s.OnWrite("products", "未填写库存时使用账号策略值。", gql2sql.WriteHooks{
+        InsertDefaults: func(ctx context.Context) map[string]any {
             return map[string]any{"stock": 12}
-        })
+        },
+    })
 }
 ```
 
-同一张表只注册一次。回调在每批新增时调用一次，可读取认证阶段加载到上下文中的规则。引擎复制映射后按输入标量解析，不修改宿主返回的值。省略字段才会填入默认值，显式零值、空串和允许的 null 均保留。若策略冲突，可对该列返回 nil，要求调用方显式填写。
+用 `Schema.OnWrite` 登记，同一张表每个阶段只注册一次。回调在每批新增时调用一次，可读取认证阶段加载到上下文中的规则。引擎复制映射后按输入标量解析，不修改宿主返回的值。省略字段才会填入默认值，显式零值、空串和允许的 null 均保留。若策略冲突，可对该列返回 nil，要求调用方显式填写。
 
 - 只允许已公开的可选标量和单列关联新增字段。关联按物理外键返回字符串或整数 ID，例如 `"category_id": int64(2)`。引擎复用 `connect` 批量核对目标可见性。不能返回嵌套操作对象，也不能配置主键、必填字段、数组和 JSON 对象。租户和不可覆盖的预设由 `Grant.Match` 等既有行策略处理。
 - 补齐的字段参与新增授权、输入校验和派生列计算。批量新增在补齐后按实际列集合合并相邻行。省略字段不会被补成 null。嵌套新增按各自的表解析。upsert 仍须通过新增授权，命中旧行时只把调用方提供的字段应用到更新补丁。
@@ -249,27 +252,29 @@ func stockDefaults(s *gql2sql.Schema) error {
 
 ## 写入输入校验
 
-在 `Config.Extensions` 中为可写表注册一次 `Schema.ValidateInput`。例如，新增记录及提供标题的更新都不允许空白标题。
+在 `Config.Extensions` 中用 `Schema.OnWrite` 登记 `WriteHooks.ValidateInput`。例如，新增记录及提供标题的更新都不允许空白标题。
 
 ```go
 func validateEntries(s *gql2sql.Schema) error {
     if s.ReadOnly() {
         return nil
     }
-    return s.ValidateInput("entries", "标题不能为空白。", func(ctx context.Context, in gql2sql.WriteInput) error {
-        value, supplied := in.Value("title")
-        title, _ := value.(string)
-        if (in.Creating || supplied) && strings.TrimSpace(title) == "" {
-            return errors.New("标题不能为空白。")
-        }
-        return nil
+    return s.OnWrite("entries", "标题不能为空白。", gql2sql.WriteHooks{
+        ValidateInput: func(ctx context.Context, in gql2sql.WriteInput) error {
+            value, supplied := in.Value("title")
+            title, _ := value.(string)
+            if (in.Creating || supplied) && strings.TrimSpace(title) == "" {
+                return errors.New("标题不能为空白。")
+            }
+            return nil
+        },
     })
 }
 ```
 
 校验说明追加到自省中的表突变描述。回调返回的错误对客户端可见，请只提供安全的提示。回调须并发安全，不做 I/O，不保留或修改值。表名和列名使用数据库物理名。`Value` 的第二个返回值表示本次是否提供，显式传 null 时返回 `nil, true`。
 
-回调首参是本次请求的 `context.Context`。原有回调需增加这个参数。宿主可以读取认证时已加载的规则，避免逐行查询。对于已注册的 JSON 成员，`in.Value("specs.weight_grams")` 可读取补丁中的成员。显式置空和删除都返回 `nil, true`，省略返回 `nil, false`。
+回调首参是本次请求的 `context.Context`。宿主可以读取认证时已加载的规则，避免逐行查询。对于已注册的 JSON 成员，`in.Value("specs.weight_grams")` 可读取补丁中的成员。显式置空和删除都返回 `nil, true`，省略返回 `nil, false`。
 
 授权和关联绑定完成后，标准新增、更新、批量变化、嵌套写入及 upsert 的实际写入分支共用同一路径。新增看到提供的列、已补齐的新增默认值与已绑定的关联键，更新只看到补丁。通用更新命中多条记录也只校验一次补丁。校验时尚未填入策略预设、派生列或数据库默认值，不会额外读取旧行。需要验证整行最终值的规则用数据库约束。自定义动作中的 SQL 由宿主自行校验。
 
@@ -277,7 +282,7 @@ func validateEntries(s *gql2sql.Schema) error {
 
 ## 事务内结果校验
 
-跨行约束可用数据库约束直接表达时优先在库内实现。需要核对多个根字段执行后的最终状态时，在 `Config.Extensions` 中用 `Schema.ValidateRows(table, description, check)` 为可写表注册一次检查。说明进入表突变的自省。回调签名为 `func(context.Context, gql2sql.Runner, []any) error`。
+跨行约束可用数据库约束直接表达时优先在库内实现。需要核对多个根字段执行后的最终状态时，在 `Config.Extensions` 中用 `s.OnWrite(table, description, gql2sql.WriteHooks{ValidateRows: check})` 为可写表注册一次检查。说明进入表突变的自省。回调签名为 `func(context.Context, gql2sql.Runner, []any) error`。
 
 - 所有根字段成功后，按首次写入顺序为每张命中表调用一次，先于事务清理和提交。可在同一突变里互换两行的值。单个根字段的回读仍反映该步的结果。
 - 主键来自标准新增与修改，包括嵌套、批改、upsert 实际写入和关闭回读。多次命中同一键会重复，后续删除的键可能已查不到。单独删除、自定义动作里的 SQL、触发器副作用不会单独登记。不要修改或保留传入切片。
@@ -288,14 +293,16 @@ func validateEntries(s *gql2sql.Schema) error {
 
 ## 新增后的事务内处理
 
-可写实例可以在扩展里用一次 `Schema.AfterInsert` 注册按批处理。说明会出现在表突变的自省里。以下示例把处理逻辑交给宿主的 `recordNewEntries`。
+可写实例可以在扩展里用一次 `WriteHooks.AfterInsert` 注册按批处理。说明会出现在表突变的自省里。以下示例把处理逻辑交给宿主的 `recordNewEntries`。
 
 ```go
 func registerEntries(s *gql2sql.Schema) error {
     if s.ReadOnly() {
         return nil
     }
-    return s.AfterInsert("entries", "新增后登记条目。", recordNewEntries)
+    return s.OnWrite("entries", "新增后登记条目。", gql2sql.WriteHooks{
+        AfterInsert: recordNewEntries,
+    })
 }
 ```
 

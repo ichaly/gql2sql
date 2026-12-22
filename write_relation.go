@@ -75,7 +75,7 @@ func (my *tableSchema) addChildren() {
 		target := rel.target
 		fk := rel.keys[0].child
 		back := target.bindings[fk]
-		if target.write.Args["changes"] != nil && my.model.allows("list") && my.model.hasSingleID() && (back != "" || target == my && slices.Contains(my.selfKeys, fk)) {
+		if target.model.guard == nil && target.write.Args["changes"] != nil && my.model.allows("list") && my.model.hasSingleID() && (back != "" || target == my && slices.Contains(my.selfKeys, fk)) {
 			ensureMap(&attach)[name] = inputField(target.attachment(), "将已有记录绑定至父记录，任一不可用时回滚。")
 			if target == my {
 				parent["returning"] = inputArg(my.where, "自关联 attach 或 detach 后，从本次写入的父行及移入、移出的子行中筛选回读结果。省略时只返回父行。")

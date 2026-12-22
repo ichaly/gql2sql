@@ -1238,7 +1238,7 @@ func (my *rowPlan) predicates(ctx context.Context, join joinCondition, search in
 		}
 		// Drivers disagree on non-numeric ID comparisons. Check decimal syntax
 		// without narrowing unsigned or lossless integer keys.
-		if unionKeyType(m.columns[m.key].Type) == "int" {
+		if catalog.KeyType(m.columns[m.key].Type) == "int" {
 			var err error
 			positionID, _ := page.boundary.(string)
 			if strings.HasPrefix(positionID, "-") {

@@ -52,7 +52,7 @@ func TestJSONMerge(t *testing.T) {
 		var records *engine.Table
 		cfg.Extensions = []engine.Extension{func(s *engine.Schema) error {
 			records = s.Table("records")
-			return s.ValidateInput("records", "A supplied weight must be positive.", func(ctx context.Context, in engine.WriteInput) error {
+			return s.OnWrite("records", "A supplied weight must be positive.", engine.WriteHooks{ValidateInput: func(ctx context.Context, in engine.WriteInput) error {
 				if ctx.Value(checkMember{}) == nil {
 					return nil
 				}
@@ -60,7 +60,7 @@ func TestJSONMerge(t *testing.T) {
 					return errors.New("invalid weight")
 				}
 				return nil
-			})
+			}})
 		}}
 		type restricted struct{}
 		cfg.Policy = func(ctx context.Context, a engine.Access) (engine.Grant, error) {

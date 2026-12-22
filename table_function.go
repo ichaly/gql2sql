@@ -109,7 +109,7 @@ func (my *tableSchema) functionResult(name string, f TableFunction, cols []catal
 	if err := r.checkView(cols); err != nil {
 		return nil, err
 	}
-	if err := infer(&r, cols, nil); err != nil {
+	if err := infer(&r, cols, nil, nil); err != nil {
 		return nil, err
 	}
 	m, err := describe(cols, r, base.analytics, false)

@@ -9,6 +9,9 @@
 | 从连接池构建引擎 | [`gql2sql.New(ctx, db, dialect, config)`](guide/connect.md) |
 | 执行查询或突变 | [`engine.Execute(ctx, document, name, variables)`](operations.md) |
 | 复用宿主事务 | [`engine.ExecuteOn(ctx, runner, document, name, variables)`](transactions.md) |
+| 登记写入回调 | [`schema.OnWrite(table, description, hooks)`](transactions.md#写入输入校验) |
+| 接入受管写入 | [`cfg.Writes = gqlhooks.New(notes)`](dbhooks.md#配置一张表) |
+| 提交后通知 | [`gql2sql.AfterCommit(ctx, notify)`](transactions.md#事务提交后通知) |
 | 接收快照 | [`engine.Subscribe(ctx, document, name, variables)`](subscriptions.md) |
 | 使用 HTTP、SSE 或 WebSocket | [将引擎挂到 `/graphql`](http.md) |
 
@@ -38,6 +41,9 @@
 | --- | --- |
 | [新增一条或多条](guide/write.md#新增一件商品) | `insert` |
 | [修改指定记录](guide/write.md#修改指定记录) | `id` 与 `update` |
+| [受管表更新或软删除](dbhooks.md#用版本更新和删除) | `id` 与 `update` 或 `delete: true`。启用乐观锁后必填 `expectedVersion` |
+| [受管表批量修改](dbhooks.md#批量修改) | `changes` 每项传 `id`、`patch` 及已启用的 `expectedVersion` |
+| [恢复和永久清理](dbhooks.md#恢复和永久清理) | 需要软删除标记，`restore` 与 `purge` 按操作单独开放和授权 |
 | [按条件更新或删除](operations.md#写入) | `where` 与 `update` 或 `delete: true`，用 `expectedCount` 检查数量 |
 | [批量修改不同记录](operations.md#写入) | `changes` |
 | [同时写入关联记录](operations.md#关联写入) | 在 `insert` 或 `update` 中使用关系名，如 `category: {connect: 8}` |

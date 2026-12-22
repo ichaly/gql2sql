@@ -51,7 +51,7 @@ type Array struct {
 // A declared list stored in text has the same public type as a JSON list.
 // Keep the physical column type intact for dialect-specific SQL.
 func (my *Resource) fieldKind(c catalog.Column) string {
-	if _, rows := my.JSONRows[c.Name]; (rows || my.Arrays[c.Name].Type != nil) && unionKeyType(c.Type) == "text" {
+	if _, rows := my.JSONRows[c.Name]; (rows || my.Arrays[c.Name].Type != nil) && catalog.KeyType(c.Type) == "text" {
 		return "json"
 	}
 	return c.Type
@@ -96,9 +96,9 @@ func (my Array) matches(target *model, key string, unique []catalog.UniqueKey) b
 		}
 	}
 	if my.Type == gql.Int || my.Type == bigInt {
-		return unionKeyType(c.Type) == "int"
+		return catalog.KeyType(c.Type) == "int"
 	}
-	return my.Type == gql.String && unionKeyType(c.Type) == "text"
+	return my.Type == gql.String && catalog.KeyType(c.Type) == "text"
 }
 
 func (my Array) decode(v any) (any, error) {

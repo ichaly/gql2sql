@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"iter"
 	"maps"
 	"math"
@@ -178,6 +179,21 @@ func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) 
 		ensureMap(&g.Match)[alternativesKey] = branches
 		g.MatchAny = nil
 	}
+	if h := m.guard; h != nil {
+		if !a.Custom && (a.Action == "create" || a.Action == "update" || a.Action == "delete" || a.Action == "restore" || a.Action == "purge") && fixesDerived(g.Match, h.Managed) {
+			return Grant{}, errors.New("managed column conflicts with scope")
+		}
+		if col := h.Hidden; col != "" {
+			if g.Match[col] != nil {
+				return Grant{}, errors.New("invalid visibility scope")
+			}
+			var match any
+			if !a.Custom && (a.Action == "restore" || a.Action == "purge") {
+				match = notNull{}
+			}
+			ensureMap(&g.Match)[col] = match
+		}
+	}
 	if m.Tenant != "" {
 		ensureMap(&g.Match)[m.Tenant] = g.Tenant
 	}
@@ -216,7 +232,7 @@ func (my Access) normalizeMatch(ctx context.Context, e *Engine, m *model, tenant
 			}
 			match[col] = scope
 		case IDSet:
-			if !my.matchesExistingRows() || len(set) > 200 || unionKeyType(m.columns[col].Type) != "int" {
+			if !my.matchesExistingRows() || len(set) > 200 || catalog.KeyType(m.columns[col].Type) != "int" {
 				return nil, errors.New("invalid integer scope")
 			}
 			match[col] = sortedSet(append(IDSet{}, set...))
@@ -233,7 +249,7 @@ func (my Access) normalizeMatch(ctx context.Context, e *Engine, m *model, tenant
 			ops := inequalityOps
 			switch value := set.Value.(type) {
 			case string:
-				if unionKeyType(column.Type) != "text" {
+				if catalog.KeyType(column.Type) != "text" {
 					return nil, errors.New("invalid text scope")
 				}
 				ops = patternOps
@@ -277,7 +293,7 @@ func (my Access) normalizeMatch(ctx context.Context, e *Engine, m *model, tenant
 }
 
 func (my Access) matchesExistingRows() bool {
-	return my.conditional || my.standardRead() || !my.Custom && (my.Action == "update" || my.Action == "delete")
+	return my.conditional || my.standardRead() || !my.Custom && (my.Action == "update" || my.Action == "delete" || my.Action == "restore" || my.Action == "purge")
 }
 
 func fixesDerived(scope map[string]any, columns []string) bool {
@@ -310,8 +326,10 @@ func (my Access) standardRead() bool {
 }
 
 func (my Access) readSet(column, kind string, n int) bool {
-	return my.standardRead() && n <= 200 && unionKeyType(column) == kind
+	return my.standardRead() && n <= 200 && catalog.KeyType(column) == kind
 }
+
+type notNull struct{}
 
 func (my *statement) restrict(match map[string]any) {
 	my.conditions = my.appendScope(my.conditions, "", match)
@@ -356,6 +374,8 @@ func (my *statement) appendScope(out []string, prefix string, match map[string]a
 			out = append(out, my.inList(col, values))
 		case OneOf:
 			out = append(out, my.inList(col, values))
+		case notNull:
+			out = append(out, col+" IS NOT NULL")
 		case nil:
 			out = append(out, col+" IS NULL")
 		default:

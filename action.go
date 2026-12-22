@@ -183,28 +183,6 @@ func actionPositions(ids []any) (map[string]int, error) {
 	return positions, nil
 }
 
-// AfterCommit registers a synchronous notification from a mutation resolver.
-// Call it before returning from the resolver. External transactions must be
-// observed by their owner. Persist any durable work in the transaction itself.
-func AfterCommit(ctx context.Context, notify func()) error {
-	scope := executionFrom(ctx)
-	if scope == nil || !scope.owned || notify == nil {
-		return errors.New("after commit requires an engine-owned mutation and callback")
-	}
-	scope.committed = append(scope.committed, notify)
-	return nil
-}
-
-// A committed write cannot be reported as rolled back or safely retried.
-func (my *Engine) notifyCommitted(ctx context.Context, notify func()) {
-	defer func() {
-		if recover() != nil && my.report != nil {
-			my.report(ctx, errors.New("after commit callback panicked"))
-		}
-	}()
-	notify()
-}
-
 func (my Action) keyArgs() gql.FieldConfigArgument {
 	args := make(gql.FieldConfigArgument, len(my.Args)+1)
 	maps.Copy(args, my.Args)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"gitee.com/ichaly/gql2sql/catalog"
 	"maps"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ func (my *tableSchema) operandKind(f string) string {
 		return "Time"
 	case c.Type == "uuid":
 		return "UUID"
-	case unionKeyType(c.Type) == "text" || c.Type == "longtext" || c.Type == "mediumtext" || c.Type == "tinytext":
+	case catalog.KeyType(c.Type) == "text" || c.Type == "longtext" || c.Type == "mediumtext" || c.Type == "tinytext":
 		return "Text"
 	}
 	return ""

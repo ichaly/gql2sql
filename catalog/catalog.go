@@ -15,6 +15,20 @@ type Column struct {
 	Required, Default, Primary, Generated, View bool
 }
 
+// KeyType returns the comparable key family for an SQL type, or "" if unsupported.
+func KeyType(name string) string {
+	typ, _, _ := strings.Cut(name, "(")
+	switch typ {
+	case "smallint", "bigint", "int", "integer", "int2", "int4", "int8", "tinyint", "mediumint":
+		return "int"
+	case "varchar", "text", "character varying", "char", "bpchar", "character":
+		return "text"
+	case "uuid":
+		return "uuid"
+	}
+	return ""
+}
+
 // BindRows returns comma-separated tuples of positional placeholders for
 // a VALUES clause, or one tuple for IN. Numbering starts after offset.
 func BindRows(d Dialect, rows, width, offset int) string {

@@ -26,7 +26,7 @@ const guide = [
     relations: '关联查询', many: '多对多关系', stats: '分组与聚合', subscriptions: '实时订阅'
   }),
   group('应用集成', {
-    http: 'HTTP 与错误处理', transactions: 'GORM 与事务', auth: 'Casbin 权限', cache: '查询缓存', change: '版本与触发器'
+    http: 'HTTP 与错误处理', transactions: 'GORM 与事务', dbhooks: '写入钩子', auth: 'Casbin 权限', cache: '查询缓存', change: '版本与触发器'
   }),
   group('数据库', { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite', catalog: '元数据与类型' })
 ]

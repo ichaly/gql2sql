@@ -27,6 +27,12 @@ sh scripts/test-client.sh
 
 脚本安装测试依赖并校验根引擎和扩展。[多实例示例](../docs/modules.md)的三个入口分别用真实自省重建 Schema，校验并执行文档里的查询。无需安装 CMS 前端。未提供临时数据库时只验 SQLite。三库运行见下文。
 
+## 写入钩子
+
+`go -C extensions/dbhooks test -race ./...` 默认运行 SQLite。设置临时库环境变量后，同一组用例覆盖 PostgreSQL、MySQL 和 SQLite。`scripts/test-client.sh` 对照[写入指南](../docs/dbhooks.md)执行标准客户端验证。`scripts/test.sh` 还使用 `go list -deps` 检查核心与两个适配器的生产依赖方向。
+
+[组合回归](../extensions/dbhooks/composition_test.go)覆盖单独填充、差异审计、恢复与清理、版本批改和 200 行 SQL 预算。独立跨进程测试 `go -C tests/graphjin test -race -run '^TestHookClock$' .` 使用同一个临时 SQLite 文件和两个进程。共享版本在三库执行 `TestManualClock`。
+
 ## CMS
 
 [前端](../examples/cms/ui/src/App.vue)及搜索单元测试随示例维护。独立启动 CMS 的方法见[本机体验](../docs/cms.md#本机体验)。

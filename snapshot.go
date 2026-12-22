@@ -15,7 +15,7 @@ import (
 // Only the listed same-name columns can be copied, under both tables' policies.
 func (my *Schema) Restore(table, history, owner string, columns ...string) error {
 	t, h := my.Table(table), my.Table(history)
-	if t == nil || t.schema.write.Args["changes"] == nil || t.schema.write.Args["restore"] != nil || len(columns) == 0 {
+	if t == nil || t.schema.model.guard != nil || t.schema.write.Args["changes"] == nil || t.schema.write.Args["restore"] != nil || len(columns) == 0 {
 		return fmt.Errorf("invalid snapshot target %s", table)
 	}
 	if h == nil || !h.ReadOnly() || !h.Supports("list") || h.schema.model.analytics ||
@@ -23,8 +23,8 @@ func (my *Schema) Restore(table, history, owner string, columns ...string) error
 		return fmt.Errorf("invalid snapshot source %s for %s", history, table)
 	}
 	m, source := t.schema.model, h.schema.model
-	kind := unionKeyType(m.columns[m.key].Type)
-	if kind == "" || kind != unionKeyType(source.columns[owner].Type) || (m.Tenant == "") != (source.Tenant == "") {
+	kind := catalog.KeyType(m.columns[m.key].Type)
+	if kind == "" || kind != catalog.KeyType(source.columns[owner].Type) || (m.Tenant == "") != (source.Tenant == "") {
 		return fmt.Errorf("incompatible snapshot owner %s.%s", history, owner)
 	}
 	e := my.engine

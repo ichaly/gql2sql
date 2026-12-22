@@ -33,7 +33,7 @@ func TestWatchSnooze(t *testing.T) {
 				return g, err
 			},
 			Extensions: []engine.Extension{func(s *engine.Schema) error {
-				return s.ValidateInput("watch_events", "暂缓至将来的 Unix 毫秒时间，传 null 立即恢复。", func(_ context.Context, in engine.WriteInput) error {
+				return s.OnWrite("watch_events", "暂缓至将来的 Unix 毫秒时间，传 null 立即恢复。", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 					if value, ok := in.Value("snoozed_until"); ok && value != nil {
 						text, _ := value.(string)
 						if until, err := strconv.ParseInt(text, 10, 64); err != nil || until <= time.Now().UnixMilli() {
@@ -41,7 +41,7 @@ func TestWatchSnooze(t *testing.T) {
 						}
 					}
 					return nil
-				})
+				}})
 			}},
 		})
 		checkWatchGuide(t, api, "Snooze")

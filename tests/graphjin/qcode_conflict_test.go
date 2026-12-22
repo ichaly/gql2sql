@@ -63,11 +63,11 @@ func checkConflictInputs(t *testing.T, db *sql.DB, d database, docs, sqlDocs map
 	var staged, committed []string
 	cfg.Extensions = []engine.Extension{func(s *engine.Schema) error {
 		for _, table := range []string{"infer_users", "infer_profiles"} {
-			if err := s.AfterInsert(table, "Report inserted keys.", func(ctx context.Context, _ engine.Runner, ids []any) error {
+			if err := s.OnWrite(table, "Report inserted keys.", engine.WriteHooks{AfterInsert: func(ctx context.Context, _ engine.Runner, ids []any) error {
 				event := table + fmt.Sprint(ids)
 				staged = append(staged, event)
 				return engine.AfterCommit(ctx, func() { committed = append(committed, event) })
-			}); err != nil {
+			}}); err != nil {
 				return err
 			}
 		}

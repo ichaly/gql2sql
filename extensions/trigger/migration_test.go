@@ -269,3 +269,61 @@ func TestDependencyGraph(t *testing.T) {
 		}
 	})
 }
+
+func TestManualClock(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		ctx := t.Context()
+		exec(t, db, "CREATE TABLE manual_notes(id INTEGER PRIMARY KEY, org VARCHAR(30))")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE manual_notes") })
+		resource := engine.Resource{Table: "manual_notes", Tenant: "org"}
+		clock, err := trigger.Manual(ctx, db, d, resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := clock.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		peer, err := trigger.Manual(ctx, db, d, resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func() string {
+			t.Helper()
+			p := &probe{Runner: db}
+			token, err := peer.Revision(ctx, p, engine.Dependency{Table: resource.Table, Tenant: "a"})
+			if err != nil || token == "" || p.n != 1 {
+				t.Fatal(err, token, p.n)
+			}
+			return token
+		}
+		first := read()
+		exec(t, db, "INSERT INTO manual_notes VALUES(1,'a')")
+		if err := clock.Migrate(ctx); err != nil || read() != first {
+			t.Fatal("unexpected trigger or version reset", err)
+		}
+		for _, commit := range []bool{false, true} {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := clock.Advance(ctx, tx, resource.Table); err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+			if commit {
+				err = tx.Commit()
+			} else {
+				err = tx.Rollback()
+			}
+			if err != nil || (read() != first) != commit {
+				t.Fatal("incorrect commit visibility", err)
+			}
+		}
+		if err := clock.Advance(ctx, db, "other"); err == nil {
+			t.Fatal("accepted unknown table")
+		}
+		if _, err := trigger.Open(ctx, db, d, resource); err == nil {
+			t.Fatal("manual clock registered as database trigger")
+		}
+	})
+}

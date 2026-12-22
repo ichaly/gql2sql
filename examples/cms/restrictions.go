@@ -16,7 +16,7 @@ func validateRoles(s *engine.Schema) error {
 	if s.ReadOnly() {
 		return nil
 	}
-	return s.ValidateInput("app_roles", "角色名称不能包含控制字符或首尾空白。", func(_ context.Context, in engine.WriteInput) error {
+	return s.OnWrite("app_roles", "角色名称不能包含控制字符或首尾空白。", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 		if value, ok := in.Value("name"); ok {
 			name, _ := value.(string)
 			if name == "" || strings.TrimSpace(name) != name || strings.ContainsFunc(name, unicode.IsControl) {
@@ -24,7 +24,7 @@ func validateRoles(s *engine.Schema) error {
 			}
 		}
 		return nil
-	})
+	}})
 }
 
 const roleDDL = `CREATE TABLE app_roles(id INTEGER PRIMARY KEY,tenant_id VARCHAR(20) NOT NULL,name VARCHAR(20) NOT NULL,description TEXT,icon VARCHAR(64),parent_id INTEGER,builtin SMALLINT NOT NULL DEFAULT 0,

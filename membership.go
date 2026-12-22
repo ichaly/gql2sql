@@ -16,7 +16,7 @@ type lockingDialect interface{ LockRows() string }
 
 func editableMany(d catalog.Dialect, p *model, r Many, unique []catalog.UniqueKey) error {
 	_, locks := d.(lockingDialect)
-	if _, ok := d.(catalog.UniqueKeys); !ok || !locks || !publicField(r.Set) {
+	if _, ok := d.(catalog.UniqueKeys); !ok || p.guard != nil || !locks || !publicField(r.Set) {
 		return errors.New("invalid membership mutation or unsupported dialect")
 	}
 	tenant := p.Tenant

@@ -36,7 +36,7 @@ func panelLayout(d catalog.Dialect) engine.Extension {
 		if s.ReadOnly() {
 			return nil
 		}
-		return s.ValidateRows("app_panels", "同一仪表盘内手动定位的面板不能重叠。", func(ctx context.Context, r engine.Runner, ids []any) error {
+		return s.OnWrite("app_panels", "同一仪表盘内手动定位的面板不能重叠。", engine.WriteHooks{ValidateRows: func(ctx context.Context, r engine.Runner, ids []any) error {
 			who, _ := ctx.Value(identity{}).(session)
 			for part := range slices.Chunk(ids, 200) {
 				where := "a.tenant_id=" + d.Bind(1) + " AND a.id IN (" + catalog.BindRows(d, len(part), 1, 1) + ")"
@@ -69,6 +69,6 @@ func panelLayout(d catalog.Dialect) engine.Extension {
 				}
 			}
 			return nil
-		})
+		}})
 	}
 }

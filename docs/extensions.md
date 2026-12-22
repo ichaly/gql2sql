@@ -163,7 +163,7 @@ stream, err := active["summary"].Resume(ctx, api, "summary", "watchEvents", "wat
 
 普通订阅直接调用 `Engine.Subscribe`。需要额外核对根参数的宿主使用 `PrepareSubscription` 返回的只读 `Field` 和 `Args`，检查后调用同一对象的 `Start(ctx)`。准备与启动之间如实例已停用，启动会失败。
 
-[事务示例](../watch_test.go)通过 `Schema.ValidateRows` 一次读取当前租户的全部启用配置，校验最终状态，失败时整个突变回滚。并发写入时宿主还需对同一作用域串行化变更。宿主应确保来源编号和数据库比较规则一致，不能用区分大小写的编号图检查忽略大小写的匹配。
+[事务示例](../watch_test.go)通过 `WriteHooks.ValidateRows` 一次读取当前租户的全部启用配置，校验最终状态，失败时整个突变回滚。并发写入时宿主还需对同一作用域串行化变更。宿主应确保来源编号和数据库比较规则一致，不能用区分大小写的编号图检查忽略大小写的匹配。
 
 ## 持久化订阅事件
 

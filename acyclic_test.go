@@ -27,7 +27,7 @@ func TestAcyclic(t *testing.T) {
 		}
 		var called int
 		cfg.Extensions = []engine.Extension{func(s *engine.Schema) error {
-			return s.ValidateRows("units", "校验记录。", func(_ context.Context, _ engine.Runner, ids []any) error { called += len(ids); return nil })
+			return s.OnWrite("units", "校验记录。", engine.WriteHooks{ValidateRows: func(_ context.Context, _ engine.Runner, ids []any) error { called += len(ids); return nil }})
 		}}
 		cfg.Discovery.Overrides[0].Acyclic = []string{"trunk_ref"}
 		api := setup(t, db, d, &cfg)

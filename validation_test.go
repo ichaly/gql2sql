@@ -23,7 +23,7 @@ func TestValidateInput(t *testing.T) {
 		invalid := errors.New("missing title")
 		type verified struct{}
 		validate := func(s *engine.Schema) error {
-			return s.ValidateInput("entries", rule, func(ctx context.Context, in engine.WriteInput) error {
+			return s.OnWrite("entries", rule, engine.WriteHooks{ValidateInput: func(ctx context.Context, in engine.WriteInput) error {
 				if ctx.Value(verified{}) != "A" {
 					return errors.New("missing authenticated identity")
 				}
@@ -33,7 +33,7 @@ func TestValidateInput(t *testing.T) {
 					return invalid
 				}
 				return nil
-			})
+			}})
 		}
 		cfg := engine.Config{Policy: policy, Extensions: []engine.Extension{validate}, Authenticate: func(ctx context.Context, _ engine.Runner) (context.Context, error) {
 			return context.WithValue(ctx, verified{}, ctx.Value(identity{})), nil
@@ -89,11 +89,11 @@ func TestInsertDefaults(t *testing.T) {
 		type source struct{}
 		var calls int
 		defaults := func(s *engine.Schema) error {
-			return s.InsertDefaults("entries", "Policy defaults.", func(ctx context.Context) map[string]any {
+			return s.OnWrite("entries", "Policy defaults.", engine.WriteHooks{InsertDefaults: func(ctx context.Context) map[string]any {
 				calls++
 				values, _ := ctx.Value(source{}).(map[string]any)
 				return values
-			})
+			}})
 		}
 		cfg := engine.Config{Policy: func(ctx context.Context, a engine.Access) (engine.Grant, error) {
 			if a.Action == "create" && ctx.Value(identity{}) == "B" && slices.Contains(a.Inputs, "score") {
@@ -101,12 +101,12 @@ func TestInsertDefaults(t *testing.T) {
 			}
 			return policy(ctx, a)
 		}, Extensions: []engine.Extension{defaults, func(s *engine.Schema) error {
-			return s.ValidateInput("entries", "No negative score.", func(_ context.Context, in engine.WriteInput) error {
+			return s.OnWrite("entries", "No negative score.", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 				if n, _ := in.Value("score"); n != nil && n.(int) < 0 {
 					return errors.New("negative score")
 				}
 				return nil
-			})
+			}})
 		}}}
 		e := setup(t, db, d, &cfg)
 		base := context.WithValue(t.Context(), identity{}, "A")
@@ -160,12 +160,12 @@ func TestChangeInputPath(t *testing.T) {
 		exec(t, db, "INSERT INTO stories VALUES(1,'A','one'),(2,'A','two'),(3,'A','three'),(4,'B','other')")
 		ctx := context.WithValue(t.Context(), identity{}, "A")
 		api := setup(t, db, d, &engine.Config{Policy: policy, Extensions: []engine.Extension{func(s *engine.Schema) error {
-			return s.ValidateInput("stories", "Check title.", func(_ context.Context, in engine.WriteInput) error {
+			return s.OnWrite("stories", "Check title.", engine.WriteHooks{ValidateInput: func(_ context.Context, in engine.WriteInput) error {
 				if v, _ := in.Value("title"); v == "invalid" {
 					return invalidStory{}
 				}
 				return nil
-			})
+			}})
 		}}})
 		for _, tc := range []struct{ args, path string }{
 			{`changes:[{id:2,patch:{title:"ok"}},{id:2,patch:{title:"other"}}]`, `["changes",1,"id"]`},

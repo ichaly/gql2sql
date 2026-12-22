@@ -664,8 +664,8 @@ func (my *Schema) linkJSONRows(t *tableSchema) error {
 		}
 		for name, j := range def.Joins {
 			target := my.tables[j.Table]
-			kind := unionKeyType(child.model.columns[j.Column].Type)
-			if target == nil || target.model.key == "" || !target.model.allows("list") || !identifier.MatchString(name) || kind == "" || kind != unionKeyType(target.model.columns[target.model.key].Type) {
+			kind := catalog.KeyType(child.model.columns[j.Column].Type)
+			if target == nil || target.model.key == "" || !target.model.allows("list") || !identifier.MatchString(name) || kind == "" || kind != catalog.KeyType(target.model.columns[target.model.key].Type) {
 				return fmt.Errorf("invalid JSON row relation %s.%s", col, name)
 			}
 			if err = child.addRelation(name, tableRelation{target: target, keys: []joinKey{{j.Column, target.model.key}}}); err != nil {

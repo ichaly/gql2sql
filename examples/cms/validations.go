@@ -101,10 +101,10 @@ func validateSite(s *engine.Schema) error {
 		}
 		return nil
 	}
-	if err := s.ValidateInput("app_accounts", "主题颜色使用 #RRGGBB。", validateTheme); err != nil {
+	if err := s.OnWrite("app_accounts", "主题颜色使用 #RRGGBB。", engine.WriteHooks{ValidateInput: validateTheme}); err != nil {
 		return err
 	}
-	return s.ValidateInput("app_site_settings", "标志和主题颜色使用 #RRGGBB。登录页外观可选 auto、light 或 dark。", func(ctx context.Context, in engine.WriteInput) error {
+	return s.OnWrite("app_site_settings", "标志和主题颜色使用 #RRGGBB。登录页外观可选 auto、light 或 dark。", engine.WriteHooks{ValidateInput: func(ctx context.Context, in engine.WriteInput) error {
 		if value, ok := in.Value("default_appearance"); ok {
 			text, _ := value.(string)
 			if !slices.Contains(appearances, text) {
@@ -118,7 +118,7 @@ func validateSite(s *engine.Schema) error {
 			}
 		}
 		return validateTheme(ctx, in)
-	})
+	}})
 }
 
 func validateContent(s *engine.Schema) error {
@@ -141,14 +141,14 @@ func validateContent(s *engine.Schema) error {
 					return fmt.Errorf("invalid default target %s.%s", collection, field)
 				}
 			}
-			if err := s.InsertDefaults(name, "缺省字段使用当前账号的策略默认值。", func(ctx context.Context) map[string]any {
+			if err := s.OnWrite(name, "缺省字段使用当前账号的策略默认值。", engine.WriteHooks{InsertDefaults: func(ctx context.Context) map[string]any {
 				who, _ := ctx.Value(identity{}).(session)
 				return who.defaults[collection]
-			}); err != nil {
+			}}); err != nil {
 				return err
 			}
 		}
-		if err := s.ValidateInput(name, "按当前账号的有效策略校验写入字段。", func(ctx context.Context, in engine.WriteInput) error {
+		if err := s.OnWrite(name, "按当前账号的有效策略校验写入字段。", engine.WriteHooks{ValidateInput: func(ctx context.Context, in engine.WriteInput) error {
 			who, _ := ctx.Value(identity{}).(session)
 			if collection == "panels" {
 				if err := checkPanelRange(in); err != nil {
@@ -173,7 +173,7 @@ func validateContent(s *engine.Schema) error {
 				}
 			}
 			return nil
-		}); err != nil {
+		}}); err != nil {
 			return err
 		}
 	}

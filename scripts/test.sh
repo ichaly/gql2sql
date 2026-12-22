@@ -1,6 +1,18 @@
 #!/bin/sh
 # 三个数据库都使用临时存储。宿主机只绑定回环地址。
 set -eu
+# 只检查生产依赖。组合测试可以同时导入两个适配器。
+check_dependencies() {
+  deps=$(go -C "$1" list -deps "$2")
+  if printf '%s\n' "$deps" | grep -E "$3"; then
+    echo "上列依赖越过 $1/$2 的模块边界" >&2
+    exit 1
+  fi
+}
+check_dependencies . . '^(gitee.com/ichaly/gql2sql/extensions/|gorm.io/)'
+check_dependencies extensions/dbhooks . '^(gitee.com/ichaly/gql2sql$|gorm.io/)'
+check_dependencies extensions/dbhooks ./gorm '^gitee.com/ichaly/gql2sql$'
+check_dependencies extensions/dbhooks ./gql2sql '^gorm.io/'
 (cd extensions/console/ui && pnpm install --frozen-lockfile && pnpm build)
 pg=''
 mysql=''
@@ -47,26 +59,13 @@ for host in examples/console examples/modules; do
 done
 (
   cd tests/graphjin
-  go test -race -count=1 -run "^Test(WorkspaceComposition|OpenAPIWrites)$" .
+  go test -race -count=1 -run "^Test(WorkspaceComposition|OpenAPIWrites|HookClock)$" .
 )
-(
-  cd extensions/cache
-  go test -race -count=1 ./...
-  go vet ./...
-  go build ./...
-)
-(
-  cd extensions/trigger
-  go test -race -count=1 ./...
-  go vet ./...
-  go build ./...
-)
-(
-  cd extensions/migrate
-  go test -race -count=1 ./...
-  go vet ./...
-  go build ./...
-)
+for module in cache dbhooks trigger migrate; do
+  go -C "extensions/$module" test -race -count=1 ./...
+  go -C "extensions/$module" vet ./...
+  go -C "extensions/$module" build ./...
+done
 (
   cd extensions/openapi
   go test -race -count=1 ./...

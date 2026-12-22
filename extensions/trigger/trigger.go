@@ -134,16 +134,20 @@ func Migrate(ctx context.Context, db *sql.DB, d catalog.Dialect, resources ...en
 	if err != nil {
 		return err
 	}
+	return p.migrate(ctx, db)
+}
+
+func (my *plan) migrate(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	finish, err := p.lock(ctx, conn)
+	finish, err := my.lock(ctx, conn)
 	if err != nil {
 		return err
 	}
-	err = p.ensure(ctx, conn, true)
+	err = my.ensure(ctx, conn, true)
 	return errors.Join(err, finish(err == nil))
 }
 

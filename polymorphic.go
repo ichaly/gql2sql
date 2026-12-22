@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"gitee.com/ichaly/gql2sql/catalog"
 	"github.com/ettle/strcase"
@@ -28,19 +27,6 @@ type unionField struct {
 	branches []unionBranch
 }
 
-func unionKeyType(name string) string {
-	typ, _, _ := strings.Cut(name, "(")
-	switch typ {
-	case "smallint", "bigint", "int", "integer", "int2", "int4", "int8", "tinyint", "mediumint":
-		return "int"
-	case "varchar", "text", "character varying", "char", "bpchar", "character":
-		return "text"
-	case "uuid":
-		return "uuid"
-	}
-	return ""
-}
-
 func (my *tableSchema) linkUnions(tables map[string]*tableSchema) error {
 	m := my.model
 	if len(m.Polymorphic) == 0 {
@@ -52,7 +38,7 @@ func (my *tableSchema) linkUnions(tables map[string]*tableSchema) error {
 		if !my.available(name) || slices.Contains(filterOperators, name) || m.spatial(name) {
 			return fmt.Errorf("invalid or conflicting union field %s.%s", m.Table, name)
 		}
-		if id == kind || !identifier.MatchString(id) || !identifier.MatchString(kind) || m.exposed[kind].scalar != gql.String || unionKeyType(m.columns[kind].Type) != "text" || m.exposed[id].scalar == nil || len(spec.Targets) == 0 || m.exposed[id].writable || m.exposed[kind].writable {
+		if id == kind || !identifier.MatchString(id) || !identifier.MatchString(kind) || m.exposed[kind].scalar != gql.String || catalog.KeyType(m.columns[kind].Type) != "text" || m.exposed[id].scalar == nil || len(spec.Targets) == 0 || m.exposed[id].writable || m.exposed[kind].writable {
 			return fmt.Errorf("%s.%s requires read-only discriminator and key columns and registered targets", m.Table, name)
 		}
 		u := unionField{kind: kind, id: id}
@@ -63,7 +49,7 @@ func (my *tableSchema) linkUnions(tables map[string]*tableSchema) error {
 				return fmt.Errorf("invalid union target %s.%s[%q]", m.Table, name, tag)
 			}
 			key := target.model.columns[target.model.key]
-			if unionKeyType(key.Type) == "" || unionKeyType(m.columns[id].Type) != unionKeyType(key.Type) {
+			if catalog.KeyType(key.Type) == "" || catalog.KeyType(m.columns[id].Type) != catalog.KeyType(key.Type) {
 				return fmt.Errorf("incompatible union key %s.%s", m.Table, id)
 			}
 			u.branches = append(u.branches, unionBranch{tag, target})
