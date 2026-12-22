@@ -759,7 +759,7 @@ func (my *Schema) buildTables(ctx context.Context, metadata catalog.ColumnReader
 	}
 	for _, m := range models {
 		for _, op := range m.Operations {
-			if !slices.Contains(standardOperations, op) && !(m.guard != nil && m.guard.Hidden != "" && (op == "restore" || op == "purge")) {
+			if !slices.Contains(standardOperations, op) && !(m.guard != nil && m.guard.Hidden != "" && targetsDeleted(op)) {
 				return fmt.Errorf("unknown operation %s.%s", m.Name, op)
 			}
 		}

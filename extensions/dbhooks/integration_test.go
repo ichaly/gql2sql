@@ -92,16 +92,22 @@ func testDatabases(t *testing.T, run func(*testing.T, *sql.DB, catalog.Dialect))
 
 type counting struct {
 	engine.Runner
-	queries atomic.Int32
-	execs   atomic.Int32
+	queries      atomic.Int32
+	execs        atomic.Int32
+	queryParams  atomic.Int32
+	updateParams atomic.Int32
 }
 
 func (my *counting) QueryContext(ctx context.Context, sql string, args ...any) (*sql.Rows, error) {
 	my.queries.Add(1)
+	my.queryParams.Store(int32(len(args)))
 	return my.Runner.QueryContext(ctx, sql, args...)
 }
 func (my *counting) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	my.execs.Add(1)
+	if strings.HasPrefix(query, "UPDATE ") {
+		my.updateParams.Store(int32(len(args)))
+	}
 	return my.Runner.ExecContext(ctx, query, args...)
 }
 

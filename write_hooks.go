@@ -9,6 +9,12 @@ import (
 	"gitee.com/ichaly/gql2sql/catalog"
 )
 
+func targetsDeleted(op string) bool { return op == "restore" || op == "purge" }
+
+func changesExistingRow(op string) bool {
+	return op == "update" || op == "delete" || targetsDeleted(op)
+}
+
 // WritePlugin declares table rules before input types are inferred. Begin
 // receives nil on reads to isolate inherited transactions. Only owners finish.
 type WritePlugin interface {
@@ -26,6 +32,8 @@ type WriteGuard struct {
 	Prepare         func(context.Context, Runner, string, []any, []int) (WriteEffect, error)
 }
 
+// WriteEffect applies trusted assignments. After requests the affected keys,
+// including generated IDs when the caller discards the result.
 type WriteEffect struct {
 	Values   map[string]any
 	Versions []int
@@ -80,9 +88,11 @@ func (my *WriteGuard) prepare(ctx context.Context, tx Runner, op string, ids []a
 	return effect, nil
 }
 
-func (my WriteEffect) apply(ctx context.Context, r Runner, ids []any) error {
+func (my WriteEffect) apply(ctx context.Context, e *Engine, r Runner, ids []any) error {
 	if my.After != nil {
-		return my.After(ctx, r, ids)
+		if err := my.After(ctx, r, ids); err != nil {
+			return e.failed(ctx, err)
+		}
 	}
 	return nil
 }

@@ -3,14 +3,19 @@ package dbhooks_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	engine "gitee.com/ichaly/gql2sql"
 	"gitee.com/ichaly/gql2sql/catalog"
+	"gitee.com/ichaly/gql2sql/dialect/mysql"
+	"gitee.com/ichaly/gql2sql/dialect/postgres"
+	"gitee.com/ichaly/gql2sql/dialect/sqlite"
 	"gitee.com/ichaly/gql2sql/extensions/dbhooks"
 	gormhooks "gitee.com/ichaly/gql2sql/extensions/dbhooks/gorm"
 	gqlhooks "gitee.com/ichaly/gql2sql/extensions/dbhooks/gql2sql"
@@ -25,6 +30,7 @@ func TestVersionedChanges(t *testing.T) {
 		const changes = `mutation{notes(changes:[{id:2,expectedVersion:1,patch:{title:"b"}},{id:1,expectedVersion:2,patch:{title:"a"}}],orderBy:{id:asc}){id title revision}}`
 		for _, doc := range []string{
 			strings.Replace(changes, "expectedVersion:2", "expectedVersion:1", 1),
+			strings.NewReplacer("expectedVersion:2", "expectedVersion:1", "expectedVersion:1", "expectedVersion:2").Replace(changes),
 			strings.Replace(changes, "id:1", "id:2", 1),
 			strings.Replace(changes, "expectedVersion:2", "expectedVersion:0", 1),
 			strings.Replace(changes, "changes:", "expectedVersion:2,changes:", 1),
@@ -231,15 +237,24 @@ func TestAutoFillOnly(t *testing.T) {
 	})
 }
 
+func batchDocuments(mixed bool) (insert, update string) {
+	var list, changes []string
+	for i := 1; i <= 200; i++ {
+		list = append(list, fmt.Sprintf(`{id:%d,title:"old"}`, i))
+		v := 1
+		if mixed && i%2 == 0 {
+			v = 2
+		}
+		changes = append(changes, fmt.Sprintf(`{id:%d,expectedVersion:%d,patch:{title:"new"}}`, i, v))
+	}
+	return "mutation{notes(insert:[" + strings.Join(list, ",") + "],returnRows:false){id}}", "mutation{notes(changes:[" + strings.Join(changes, ",") + "],returnRows:false){id}}"
+}
+
 func TestVersionBatchSQL(t *testing.T) {
 	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
 		f := newHookFixture(t, db, d)
-		var list, changes []string
-		for i := 1; i <= 200; i++ {
-			list = append(list, fmt.Sprintf(`{id:%d,title:"old"}`, i))
-			changes = append(changes, fmt.Sprintf(`{id:%d,expectedVersion:1,patch:{title:"new"}}`, i))
-		}
-		f.check(t, "a", "mutation{notes(insert:["+strings.Join(list, ",")+"],returnRows:false){id}}", `{"notes":[]}`)
+		insert, update := batchDocuments(false)
+		f.check(t, "a", insert, `{"notes":[]}`)
 		ctx := asActor(t, "b")
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
@@ -249,9 +264,13 @@ func TestVersionBatchSQL(t *testing.T) {
 		r := &counting{Runner: tx}
 		var owner dbhooks.Transaction
 		ctx = owner.Bind(ctx, r)
-		success(t, f.api.ExecuteOn(ctx, r, "mutation{notes(changes:["+strings.Join(changes, ",")+"],returnRows:false){id}}", "", nil))
+		success(t, f.api.ExecuteOn(ctx, r, update, "", nil))
 		if r.queries.Load() != 1 || r.execs.Load() != 2 {
 			t.Fatal("unexpected batch SQL", r.queries.Load(), r.execs.Load())
+		}
+		// A patch pair and target key per row, two fills and one shared version.
+		if q, w := r.queryParams.Load(), r.updateParams.Load(); q != 201 || w != 200*3+3 {
+			t.Fatal("unexpected lock or UPDATE bindings", q, w)
 		}
 		var n, audits int
 		if err := tx.QueryRow("SELECT (SELECT COUNT(*) FROM hook_notes WHERE title='new' AND revision=2 AND update_by='b'),(SELECT COUNT(*) FROM hook_events WHERE verb='update' AND revision=2)").Scan(&n, &audits); err != nil || n != 200 || audits != 200 {
@@ -262,5 +281,191 @@ func TestVersionBatchSQL(t *testing.T) {
 		}
 		owner.Finish(false, nil)
 		f.physical(t, 200, "old a a 1 0 create/a/1")
+	})
+}
+
+// A discard-only insert needs generated keys only for work that consumes them.
+func TestGeneratedBatchKeys(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		key := "INTEGER PRIMARY KEY"
+		switch d.(type) {
+		case postgres.Dialect:
+			key = "SERIAL PRIMARY KEY"
+		case mysql.Dialect:
+			key = "INTEGER PRIMARY KEY AUTO_INCREMENT"
+		}
+		exec(t, db, "CREATE TABLE hook_articles(id "+key+",title VARCHAR(60) NOT NULL,created TIMESTAMP NOT NULL)")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE hook_articles") })
+		var rows []string
+		for i := range 200 {
+			rows = append(rows, fmt.Sprintf(`{title:"item%d"}`, i))
+		}
+		doc := "mutation{articles(insert:[" + strings.Join(rows, ",") + "],returnRows:false){id}}"
+		for _, audit := range []bool{false, true} {
+			opts := []dbhooks.Option{dbhooks.AutoFill("created", dbhooks.Now)}
+			var keys []any
+			if audit {
+				opts = append(opts, dbhooks.After(func(_ context.Context, _ dbhooks.Runner, e dbhooks.Event) error {
+					keys = slices.Clone(e.IDs)
+					return nil
+				}))
+			}
+			table, err := dbhooks.New("hook_articles", opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := setup(t, db, d, &engine.Config{Writes: gqlhooks.New(table), Policy: func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil }, Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "hook_articles", PublicName: "articles"}}}})
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			r := &counting{Runner: tx}
+			var owner dbhooks.Transaction
+			ctx := owner.Bind(t.Context(), r)
+			data := success(t, api.ExecuteOn(ctx, r, doc, "", nil))
+			if got, _ := json.Marshal(data); string(got) != `{"articles":[]}` {
+				t.Fatal(string(got))
+			}
+			if !audit && (r.queries.Load() != 0 || r.execs.Load() != 1) {
+				t.Fatal("unnecessary key reads or split batch", r.queries.Load(), r.execs.Load())
+			}
+			var n, titles, stamps int
+			if err := tx.QueryRow("SELECT COUNT(*),COUNT(DISTINCT title),COUNT(DISTINCT created) FROM hook_articles").Scan(&n, &titles, &stamps); err != nil || n != 200 || titles != 200 || stamps != 1 {
+				t.Fatal(n, titles, stamps, err)
+			}
+			if audit {
+				if len(keys) != 200 {
+					t.Fatal("missing keys", len(keys))
+				}
+				if err := tx.QueryRow("SELECT COUNT(*) FROM hook_articles WHERE id IN "+catalog.BindRows(d, 1, len(keys), 0), keys...).Scan(&n); err != nil || n != 200 {
+					t.Fatal("wrong generated keys", n, err)
+				}
+			}
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			owner.Finish(false, nil)
+			if err := db.QueryRow("SELECT COUNT(*) FROM hook_articles").Scan(&n); err != nil || n != 0 {
+				t.Fatal(err, n)
+			}
+		}
+	})
+}
+
+func BenchmarkVersionBatch(b *testing.B) {
+	for _, mixed := range []bool{false, true} {
+		b.Run(fmt.Sprintf("mixed=%t", mixed), func(b *testing.B) {
+			db := database(b, "sqlite", ":memory:")
+			db.SetMaxOpenConns(1)
+			f := newHookFixture(b, db, sqlite.Dialect{})
+			ctx := asActor(b, "writer")
+			insert, update := batchDocuments(mixed)
+			success(b, f.api.Execute(ctx, insert, "", nil))
+			expected := "1"
+			if mixed {
+				exec(b, db, "UPDATE hook_notes SET revision=2 WHERE id%2=0")
+				expected = "2-id%2"
+			}
+			for b.Loop() {
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+				var owner dbhooks.Transaction
+				success(b, f.api.ExecuteOn(owner.Bind(ctx, tx), tx, update, "", nil))
+				if err := tx.Rollback(); err != nil {
+					b.Fatal(err)
+				}
+				owner.Finish(false, nil)
+			}
+			var n, events int
+			if err := db.QueryRow("SELECT COUNT(*),(SELECT COUNT(*) FROM hook_events) FROM hook_notes WHERE revision="+expected+" AND title='old'").Scan(&n, &events); err != nil || n != 200 || events != 200 {
+				b.Fatal(err, n, events)
+			}
+		})
+	}
+}
+
+// A non-unit step must preserve the plugin's requested version for each key.
+type customVersions struct{ gqlhooks.Plugin }
+
+func (my customVersions) Guards() (map[string]engine.WriteGuard, error) {
+	return map[string]engine.WriteGuard{"hook_custom": {
+		Version: "revision", Managed: []string{"revision"},
+		Prepare: func(_ context.Context, _ engine.Runner, _ string, _ []any, expected []int) (engine.WriteEffect, error) {
+			if len(expected) != 2 {
+				return engine.WriteEffect{}, errors.New("need two versions")
+			}
+			return engine.WriteEffect{Versions: []int{expected[0] + 1, expected[1] + 5}}, nil
+		},
+	}}, nil
+}
+
+func TestCustomVersions(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE hook_custom(id INTEGER PRIMARY KEY,title VARCHAR(60) NOT NULL,revision INTEGER NOT NULL)")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE hook_custom") })
+		exec(t, db, "INSERT INTO hook_custom VALUES (1,'first',7),(2,'second',3)")
+		cfg := engine.Config{Writes: customVersions{}, NumericScalars: true,
+			Policy:    func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{}, nil },
+			Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "hook_custom", PublicName: "records"}}},
+		}
+		f := hookFixture{api: setup(t, db, d, &cfg)}
+		const doc = `mutation{records(changes:[{id:2,expectedVersion:3,patch:{title:"b"}},{id:1,expectedVersion:7,patch:{title:"a"}}],orderBy:{id:asc}){title revision}}`
+		f.check(t, "", doc, `{"records":[{"revision":12,"title":"a"},{"revision":4,"title":"b"}]}`)
+		f.check(t, "", doc, "")
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM hook_custom WHERE (id=1 AND revision=12 AND title='a') OR (id=2 AND revision=4 AND title='b')").Scan(&n); err != nil || n != 2 {
+			t.Fatal(n, err)
+		}
+	})
+}
+
+// A hook can change a locked row in the same transaction. The UPDATE must
+// still compare every old version and roll the entire batch back.
+func TestVersionRecheck(t *testing.T) {
+	testDatabases(t, func(t *testing.T, db *sql.DB, d catalog.Dialect) {
+		exec(t, db, "CREATE TABLE hook_recheck(id INTEGER PRIMARY KEY,title VARCHAR(60) NOT NULL,revision INTEGER NOT NULL,org VARCHAR(12) NOT NULL,removed TIMESTAMP NULL)")
+		t.Cleanup(func() { exec(t, db, "DROP TABLE hook_recheck") })
+		exec(t, db, "INSERT INTO hook_recheck VALUES (1,'first',1,'a',NULL),(2,'second',1,'a',NULL),(3,'other',1,'b',NULL),(4,'gone',1,'a',CURRENT_TIMESTAMP)")
+		var changed, applied bool
+		table, err := dbhooks.New("hook_recheck", dbhooks.Version("revision"), dbhooks.SoftDelete("removed"), dbhooks.Invalidate(),
+			dbhooks.Before(func(ctx context.Context, r dbhooks.Runner, _ dbhooks.Event) error {
+				_, err := r.ExecContext(ctx, "UPDATE hook_recheck SET revision=revision+1 WHERE id=1")
+				changed = err == nil
+				return err
+			}),
+			dbhooks.After(func(context.Context, dbhooks.Runner, dbhooks.Event) error { applied = true; return nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := engine.Config{Writes: gqlhooks.New(table),
+			Policy:    func(context.Context, engine.Access) (engine.Grant, error) { return engine.Grant{Tenant: "a"}, nil },
+			Discovery: &engine.Discovery{Overrides: []engine.Resource{{Table: "hook_recheck", Tenant: "org", PublicName: "records"}}},
+		}
+		f := hookFixture{api: setup(t, db, d, &cfg)}
+		rev := table.Revision()
+		const doc = `mutation{records(changes:[{id:%d,expectedVersion:%d,patch:{title:"b"}},{id:1,expectedVersion:1,patch:{title:"a"}}]){id}}`
+		for _, id := range []int{3, 4} {
+			f.check(t, "", fmt.Sprintf(doc, id, 1), "")
+			if changed || applied || rev != table.Revision() {
+				t.Fatal("out-of-scope batch reached hooks", id)
+			}
+		}
+		for _, version := range []int{1, 2} {
+			if version == 2 {
+				exec(t, db, "UPDATE hook_recheck SET revision=2 WHERE id=2")
+			}
+			changed = false
+			f.check(t, "", fmt.Sprintf(doc, 2, version), "")
+			if !changed || applied || rev != table.Revision() {
+				t.Fatal("incorrect hook lifecycle", changed, applied)
+			}
+			var n int
+			if err := db.QueryRow("SELECT COUNT(*) FROM hook_recheck WHERE (id=1 AND revision=1 AND title='first') OR (id=2 AND revision="+d.Bind(1)+" AND title='second') OR (id=3 AND revision=1 AND title='other') OR (id=4 AND revision=1 AND title='gone' AND removed IS NOT NULL)", version).Scan(&n); err != nil || n != 4 {
+				t.Fatal(n, err)
+			}
+		}
 	})
 }

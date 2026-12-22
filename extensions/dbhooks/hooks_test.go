@@ -117,7 +117,8 @@ func TestRuleCombinations(t *testing.T) {
 
 func TestRuleConflicts(t *testing.T) {
 	for _, opts := range [][]dbhooks.Option{
-		{}, {nil}, {dbhooks.SoftDelete("")}, {dbhooks.Version("v"), dbhooks.SoftDelete("v")},
+		{}, {nil}, {dbhooks.SoftDelete("")}, {dbhooks.Version("a"), dbhooks.Version("b")},
+		{dbhooks.SoftDelete("a"), dbhooks.SoftDelete("b")}, {dbhooks.Version("v"), dbhooks.SoftDelete("v")},
 		{dbhooks.AutoFill("stamp", nil)}, {dbhooks.AutoFill("stamp", dbhooks.Now, "read")},
 		{dbhooks.Invalidate(), dbhooks.Invalidate()}, {dbhooks.Before(nil)}, {dbhooks.After(nil)},
 		{dbhooks.Snapshots(nil)}, {dbhooks.Actor(nil)},

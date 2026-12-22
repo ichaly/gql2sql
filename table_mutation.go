@@ -224,8 +224,9 @@ type tableWrite struct {
 
 func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]*resultRow, error) {
 	w := tableWrite{tableSchema: my, discard: p.Args["returnRows"] == false}
-	r := executionFrom(p.Context).runner
-	if my.model.guard != nil && executionFrom(p.Context).lifecycle == nil {
+	scope := executionFrom(p.Context)
+	r := scope.runner
+	if my.model.guard != nil && scope.lifecycle == nil {
 		return nil, errors.New("managed transaction required")
 	}
 	if err := w.validate(p); err != nil {
@@ -242,7 +243,7 @@ func (my *tableSchema) writeTable(e *Engine, p gql.ResolveParams) ([]*resultRow,
 		return my.changeBatch(e, p, r, filter, nil)
 	}
 	selected := p.Args["id"] != nil || filter != nil
-	if (w.op == "update" || w.op == "delete" || w.op == "restore" || w.op == "purge") != selected {
+	if changesExistingRow(w.op) != selected {
 		return nil, errors.New("update and delete require a selector, insert and upsert forbid one")
 	}
 	if !selected && p.Args["expectedVersion"] != nil {
@@ -548,10 +549,7 @@ func (my *tableSchema) changeRows(ctx context.Context, e *Engine, runner Runner,
 	if op == "update" || op == "restore" {
 		my.model.trackWrites(ctx, ids, patch)
 	}
-	if err := effect.apply(ctx, runner, ids); err != nil {
-		return e.failed(ctx, err)
-	}
-	return nil
+	return effect.apply(ctx, e, runner, ids)
 }
 
 // Lock an existing, writable key before choosing the single write statement.
@@ -864,7 +862,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 	if err != nil {
 		return nil, e.failed(ctx, err)
 	}
-	validate := m.write.ValidateRows != nil || len(m.Acyclic) > 0 || m.guard != nil
+	validate := m.write.ValidateRows != nil || len(m.Acyclic) > 0 || effect.After != nil
 	leaf := m.write.AfterInsert == nil && !validate && !hasChildren && (batch.parent != "" || batch.discard)
 	for i := range rows {
 		if order != nil {
@@ -875,9 +873,7 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 			return nil, batch.at(i, err)
 		}
 		maps.Copy(row, presets[i])
-		if effect.Values != nil {
-			maps.Copy(row, effect.Values)
-		}
+		maps.Copy(row, effect.Values)
 		ids[i] = row[m.key]
 	}
 	if order != nil {
@@ -925,8 +921,8 @@ func (my *tableSchema) insertRows(e *Engine, ctx context.Context, r Runner, batc
 			return nil, e.failed(ctx, err)
 		}
 	}
-	if err := effect.apply(ctx, r, ids); err != nil {
-		return nil, e.failed(ctx, err)
+	if err := effect.apply(ctx, e, r, ids); err != nil {
+		return nil, err
 	}
 	return ids, nil
 }

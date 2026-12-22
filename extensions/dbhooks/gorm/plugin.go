@@ -135,7 +135,8 @@ func prepare(db *gorm.DB, t *dbhooks.Table, action string) error {
 			return errors.New("missing primary key")
 		}
 		ids = []any{id}
-		where := clause.Where{Exprs: []clause.Expression{clause.Eq{Column: clause.Column{Name: key.DBName}, Value: id}}}
+		where := clause.Where{Exprs: make([]clause.Expression, 1, 3)}
+		where.Exprs[0] = clause.Eq{Column: clause.Column{Name: key.DBName}, Value: id}
 		if version != "" {
 			v := int(fields[version].ReflectValueOf(s.Context, s.ReflectValue).Int())
 			expected = []int{v}
@@ -165,41 +166,46 @@ func prepare(db *gorm.DB, t *dbhooks.Table, action string) error {
 	}
 	a.write = w
 	if action == "create" {
-		if !s.ReflectValue.CanSet() {
-			return errors.New("writable model required")
+		return fillModel(s, managed, w.Values)
+	}
+	if action == "update" {
+		patch, ok := s.Dest.(map[string]any)
+		if !ok || len(patch) == 0 {
+			return errors.New("use Updates with a nonempty column map")
 		}
-		for _, col := range managed {
-			if _, ok := w.Values[col]; !ok {
-				if _, zero := fields[col].ValueOf(s.Context, s.ReflectValue); !zero {
-					return fmt.Errorf("invalid create column %s", col)
-				}
+		for k, v := range patch {
+			f := fields[k]
+			if f == nil || f == key || !f.Updatable || t.Manages(k) {
+				return fmt.Errorf("invalid update column %s", k)
+			}
+			w.Values[k] = v
+		}
+	}
+	if w.Values != nil {
+		s.AddClause(clause.Assignments(w.Values))
+		if action == "delete" || action == "restore" {
+			s.AddClause(clause.Update{})
+			s.Build(db.Callback().Update().Clauses...)
+		}
+	}
+	return nil
+}
+
+func fillModel(s *gorm.Statement, managed []string, values map[string]any) error {
+	if !s.ReflectValue.CanSet() {
+		return errors.New("writable model required")
+	}
+	fields := s.Schema.FieldsByDBName
+	for _, col := range managed {
+		if _, ok := values[col]; !ok {
+			if _, zero := fields[col].ValueOf(s.Context, s.ReflectValue); !zero {
+				return fmt.Errorf("invalid create column %s", col)
 			}
 		}
-		for k, v := range w.Values {
-			if err := fields[k].Set(s.Context, s.ReflectValue, v); err != nil {
-				return err
-			}
-		}
-	} else {
-		if action == "update" {
-			patch, ok := s.Dest.(map[string]any)
-			if !ok || len(patch) == 0 {
-				return errors.New("use Updates with a nonempty column map")
-			}
-			for k, v := range patch {
-				f := fields[k]
-				if f == nil || f == key || !f.Updatable || t.Manages(k) {
-					return fmt.Errorf("invalid update column %s", k)
-				}
-				w.Values[k] = v
-			}
-		}
-		if w.Values != nil {
-			s.AddClause(clause.Assignments(w.Values))
-			if action == "delete" || action == "restore" {
-				s.AddClause(clause.Update{})
-				s.Build(db.Callback().Update().Clauses...)
-			}
+	}
+	for k, v := range values {
+		if err := fields[k].Set(s.Context, s.ReflectValue, v); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -213,6 +219,9 @@ func apply(db *gorm.DB) {
 	a := raw.(*state)
 	if db.RowsAffected != 1 && !(a.allowNoop && db.RowsAffected == 0) {
 		db.AddError(dbhooks.ErrConflict)
+		return
+	}
+	if !a.write.NeedsAfter() {
 		return
 	}
 	s := db.Statement

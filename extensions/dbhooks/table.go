@@ -108,9 +108,12 @@ func New(table string, options ...Option) (*Table, error) {
 	return t, nil
 }
 
-func (my *rules) manage(name string) error {
-	if name == "" || my.Manages(name) {
+func (my *rules) manage(name string, target *string) error {
+	if name == "" || my.Manages(name) || target != nil && *target != "" {
 		return fmt.Errorf("missing or duplicate managed column %q", name)
+	}
+	if target != nil {
+		*target = name
 	}
 	my.columns = append(my.columns, name)
 	return nil
@@ -127,23 +130,11 @@ func Actor(resolve func(context.Context) string) Option {
 }
 
 func Version(column string) Option {
-	return func(t *rules) error {
-		if t.version != "" {
-			return errors.New("repeated version")
-		}
-		t.version = column
-		return t.manage(column)
-	}
+	return func(t *rules) error { return t.manage(column, &t.version) }
 }
 
 func SoftDelete(column string) Option {
-	return func(t *rules) error {
-		if t.deleted != "" {
-			return errors.New("repeated deletion column")
-		}
-		t.deleted = column
-		return t.manage(column)
-	}
+	return func(t *rules) error { return t.manage(column, &t.deleted) }
 }
 
 func Now(_ context.Context, e Event) (any, error) { return e.At, nil }
@@ -160,7 +151,7 @@ func AutoFill(column string, resolve Value, actions ...string) Option {
 		actions = []string{"create"}
 	}
 	return func(t *rules) error {
-		if err := t.manage(column); err != nil {
+		if err := t.manage(column, nil); err != nil {
 			return err
 		}
 		if t.fills == nil {
@@ -226,6 +217,7 @@ func (my *Table) DeletedColumn() string    { return my.deleted }
 func (my *Table) NeedsLock() bool          { return my.version == "" || my.read != nil || len(my.before) > 0 }
 func (my *Table) Columns() []string        { return slices.Clone(my.columns) }
 func (my *rules) Manages(name string) bool { return slices.Contains(my.columns, name) }
+
 func (my *Table) Revision() string {
 	if my.prefix == "" {
 		return ""
@@ -258,6 +250,12 @@ type Write struct {
 	Values   map[string]any
 	Versions []int
 	event    Event
+}
+
+// NeedsAfter reports whether a successful write has work left in the transaction.
+func (my *Write) NeedsAfter() bool {
+	t := my.table
+	return t.read != nil || len(t.after) > 0 || t.clock != nil || t.prefix != ""
 }
 
 func (my *Table) snapshot(ctx context.Context, tx Runner, ids []any) ([]map[string]any, error) {

@@ -135,7 +135,6 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 	}
 	if batch.versions != nil {
 		filters = append(filters, m.guard.Version)
-		batch.checkVersions(&c.statement, m)
 	}
 	g, err := e.authorize(p.Context, m, m.changeAccess("update", filters, nil, batch))
 	if err != nil {
@@ -148,7 +147,7 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 		return nil, err
 	}
 	c.restrict(g.Match)
-	c.matchIDs(m.key, ids)
+	batch.matchTargets(&c.statement, m)
 	found, err := my.lockMatchingKeys(p.Context, e, r, &c.statement, condition, 0)
 	if err != nil {
 		return nil, err
@@ -172,16 +171,19 @@ func (my *tableSchema) changeBatch(e *Engine, p gql.ResolveParams, r Runner, fil
 	return my.returnRows(e, p, r, batch.ids, g)
 }
 
-// Keep each version paired with its key on both lock and update.
-func (my *changeSet) checkVersions(s *statement, m *model) {
-	q := s.dialect.Quote
-	var b strings.Builder
-	b.WriteString("CASE " + q(m.key))
-	for i, v := range my.versions {
-		b.WriteString(" WHEN " + s.bind(my.ids[i]) + " THEN " + q(m.guard.Version) + "=" + s.bind(v))
+// Lock and UPDATE must match the same keys. Within this exact key set
+// the assignment expression is also an equality test for the old versions.
+func (my *changeSet) matchTargets(s *statement, m *model) {
+	s.matchIDs(m.key, my.ids)
+	if my.versions != nil {
+		s.conditions = append(s.conditions, my.bindVersions(s, m, my.versions))
 	}
-	b.WriteString(" ELSE FALSE END")
-	s.conditions = append(s.conditions, b.String())
+}
+
+func (my *changeSet) bindVersions(s *statement, m *model, versions []int) string {
+	return catalog.BindAssignment(s.dialect, m.key, m.guard.Version, len(my.ids), &s.args, func(i int) (any, any) {
+		return my.ids[i], versions[i]
+	})
 }
 
 // Compact only after every target has been authorized and locked. Keep the
@@ -231,14 +233,11 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 		if err := m.prepareWrite(ctx, row, g.Match, false); err != nil {
 			return patchError(i, err)
 		}
-		if len(batch.versions) > 1 {
-			row[m.guard.Version] = effect.Versions[i]
-		}
 		for f := range row {
 			columns[f] = append(columns[f], i)
 		}
 	}
-	if inputs == nil || len(batch.versions) > 1 || len(m.Derived) > 0 {
+	if inputs == nil || len(m.Derived) > 0 {
 		inputs = sortedKeys(columns)
 	}
 	// One key per target, then a key/value pair per assigned column.
@@ -247,7 +246,16 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 		bindings += 2 * len(indices)
 	}
 	s := statement{dialect: e.dialect, args: make([]any, 0, bindings)}
-	sets := make([]string, 0, len(inputs)+len(effect.Values))
+	sets := make([]string, 0, len(inputs)+len(effect.Values)+min(1, len(batch.versions)))
+	if len(batch.versions) > 1 {
+		col := e.dialect.Quote(m.guard.Version)
+		set := col + "=" + col + "+1"
+		// Plugins that assign custom versions must keep each value with its key.
+		if !slices.EqualFunc(batch.versions, effect.Versions, func(old, next int) bool { return next == old+1 }) {
+			set = batch.bindVersions(&s, m, effect.Versions)
+		}
+		sets = append(sets, set)
+	}
 	// Common fills have one binding for the entire batch.
 	for _, col := range sortedKeys(effect.Values) {
 		sets = append(sets, e.dialect.Quote(col)+"="+s.assignment(m, col, effect.Values[col]))
@@ -259,11 +267,8 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 			return s.bind(ids[i]), s.assignment(m, f, patches[i][f])
 		}))
 	}
-	s.matchIDs(m.key, ids)
+	batch.matchTargets(&s, m)
 	s.restrict(g.Match)
-	if batch.versions != nil {
-		batch.checkVersions(&s, m)
-	}
 	result, err := r.ExecContext(ctx, "UPDATE "+catalog.TableSQL(e.dialect, m.Table)+" SET "+strings.Join(sets, ",")+s.where(), s.args...)
 	if err != nil {
 		return e.failed(ctx, err)
@@ -277,8 +282,8 @@ func (my *tableSchema) applyChanges(ctx context.Context, e *Engine, r Runner, ba
 			return errors.New("change target unavailable")
 		}
 	}
-	if err := effect.apply(ctx, r, ids); err != nil {
-		return e.failed(ctx, err)
+	if err := effect.apply(ctx, e, r, ids); err != nil {
+		return err
 	}
 	m.trackWrites(ctx, ids, columns)
 	return nil

@@ -27,9 +27,13 @@ func (my Plugin) Guards() (map[string]engine.WriteGuard, error) {
 				if err != nil {
 					return engine.WriteEffect{}, err
 				}
-				return engine.WriteEffect{Values: w.Values, Versions: w.Versions, After: func(ctx context.Context, r engine.Runner, keys []any) error {
-					return w.Apply(ctx, r, keys)
-				}}, nil
+				effect := engine.WriteEffect{Values: w.Values, Versions: w.Versions}
+				if w.NeedsAfter() {
+					effect.After = func(ctx context.Context, r engine.Runner, keys []any) error {
+						return w.Apply(ctx, r, keys)
+					}
+				}
+				return effect, nil
 			},
 		}
 	}

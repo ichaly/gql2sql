@@ -180,7 +180,7 @@ func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) 
 		g.MatchAny = nil
 	}
 	if h := m.guard; h != nil {
-		if !a.Custom && (a.Action == "create" || a.Action == "update" || a.Action == "delete" || a.Action == "restore" || a.Action == "purge") && fixesDerived(g.Match, h.Managed) {
+		if !a.Custom && (a.Action == "create" || changesExistingRow(a.Action)) && fixesDerived(g.Match, h.Managed) {
 			return Grant{}, errors.New("managed column conflicts with scope")
 		}
 		if col := h.Hidden; col != "" {
@@ -188,7 +188,7 @@ func (my *Engine) grant(ctx context.Context, m *model, a Access) (Grant, error) 
 				return Grant{}, errors.New("invalid visibility scope")
 			}
 			var match any
-			if !a.Custom && (a.Action == "restore" || a.Action == "purge") {
+			if !a.Custom && targetsDeleted(a.Action) {
 				match = notNull{}
 			}
 			ensureMap(&g.Match)[col] = match
@@ -293,7 +293,7 @@ func (my Access) normalizeMatch(ctx context.Context, e *Engine, m *model, tenant
 }
 
 func (my Access) matchesExistingRows() bool {
-	return my.conditional || my.standardRead() || !my.Custom && (my.Action == "update" || my.Action == "delete" || my.Action == "restore" || my.Action == "purge")
+	return my.conditional || my.standardRead() || !my.Custom && changesExistingRow(my.Action)
 }
 
 func fixesDerived(scope map[string]any, columns []string) bool {
